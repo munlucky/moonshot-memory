@@ -204,11 +204,12 @@ test('normal writes leave all three queries read-only without directory enumerat
     progress:'progress',next_action:'continue',evidence_ids:[id]}))
   assert.equal(indexed(p=>resume(p,{task_id:'T'})).checks[0].id,id)
   const {proposal_id:note}=withProject(f.binding,p=>propose(p,{task_id:'T',request_id:'p',
-    kind:'decision',basis:'observed',claim:'lookup decision',evidence_ids:[id]}))
+    kind:'decision',basis:'observed',claim:'lookup decision',topics:['topicmatch'],evidence_ids:[id]}))
   assert.equal(indexed(p=>recall(p,query)).wiki.length,0)
   const {wiki_id:wiki}=withProject(f.binding,p=>approve(p,note,review(p,note).digest))
   assert.equal(indexed(p=>recall(p,query)).wiki[0].id,wiki)
   assert.equal(indexed(p=>read(p,{ids:[wiki]})).records[0].id,wiki)
+  assert.equal(indexed(p=>recall(p,{query:'topicmatch'})).evidence[0].id,id)
   withProject(f.binding,p=>close(p,'T',head))
   assert.equal(indexed(p=>resume(p,{})).status,'none')
   withProject(f.binding,p=>p.deleteRecord(wiki,p.deleteRecord(wiki).digest))
@@ -243,4 +244,70 @@ test('upgrade from the file catalogue and recover a rolled-back writer after pub
     assert.equal(f.fast({query:'pending'}).evidence[0].id,fresh.id)
     assert.deepEqual(f.fast({query:'upgrade'}),f.strict({query:'upgrade'}))
   } finally {db.close()}
+})
+
+test('task events survive restart, isolate neighbors and project, and propagate only reviewed topics',async t=>{
+  const {reviewTask}=await import('../dist/domain/knowledge.js')
+  const {prepare,shared}=await import('../dist/adapters/git/packet.js')
+  const f=fixture(t)
+  const write=fn=>withProject(f.binding,fn)
+  const get=(id,window=0)=>withQuery(f.binding,p=>read(p,{ids:[id],window}))
+  const event=(host,event_id,session_id='s1')=>({host,event_id,session_id})
+  const origin={event:event('codex','check'),topics:['독립검색']}
+  const counter=join(f.root,'runs')
+  const command=[process.execPath,'-e',"require('fs').appendFileSync(process.argv[1],'1')",counter]
+  const run=()=>check(f.binding,'T',[],command,undefined,'test',origin)
+  const first=run()
+  assert.deepEqual(run(),first)
+  assert.equal(readFileSync(counter,'utf8'),'1')
+  assert.throws(()=>check(f.binding,'T',[],command,undefined,'other',origin),/CONFLICT/)
+  const e=first.evidence_id
+  assert.equal(f.fast({query:'독립검색'}).evidence[0].id,e)
+  const h={request_id:'h',task_id:'T',progress:'중단',failed_attempts:['실패'],next_action:'재개',
+    evidence_ids:[e],event:event('codex','pause'),topics:['재연결']}
+  const saved=write(p=>handoff(p,h))
+  assert.equal(f.fast({query:'재연결'}).evidence[0].id,e)
+  assert.throws(()=>write(p=>handoff(p,{...h,request_id:'other'})),/CONFLICT/)
+  assert.throws(()=>write(p=>handoff(p,{...h,topics:['변경']})),/CONFLICT/)
+  write(p=>handoff(p,{...h,task_id:'T2',event:event('codex','parallel'),request_id:'parallel',evidence_ids:[]}))
+  assert.equal(withQuery(f.binding,p=>resume(p,{})).status,'choose_task')
+  const next=write(p=>handoff(p,{...h,previous_id:saved.handoff_id,request_id:'next',
+    event:event('claude','pause','s2'),progress:'재개'}))
+  assert.equal(withQuery(f.binding,p=>resume(p,{task_id:'T'})).handoffs[0].id,next.handoff_id)
+  const decision={request_id:'d',task_id:'T',kind:'decision',basis:'user_statement',claim:'기본값 유지',
+    event:event('agy','user','s2'),topics:['정책검색'],evidence_ids:[e]}
+  const {proposal_id:id}=write(p=>propose(p,decision))
+  assert.deepEqual(get(id).unavailable_ids,[id])
+  assert.deepEqual(get(e,2).records.map(r=>r.id),[e,saved.handoff_id])
+  assert.deepEqual(write(p=>reviewTask(p,'T')).pending,[id])
+  assert.deepEqual(f.fast({query:'정책검색'}).evidence,[])
+  assert.deepEqual(f.fast({query:'정책검색'}).wiki,[])
+  const draft=write(p=>review(p,id))
+  assert.deepEqual(draft.event,decision.event)
+  const {wiki_id:w}=write(p=>approve(p,id,draft.digest))
+  assert.equal(get(w).records[0].origin.basis,'user_statement')
+  assert.equal(f.fast({query:'정책검색'}).evidence[0].id,e)
+  assert.equal(f.fast({query:'정책검색'}).wiki[0].id,w)
+  assert.deepEqual(f.fast({query:'정책검색',task_id:'T2'}).wiki,[])
+  const correction={...decision,request_id:'c',kind:'correction',target_id:w,basis:'observed',
+    event:event('qwen','correct','s3'),topics:['새정책'],claim:'기본값 변경'}
+  const c=write(p=>propose(p,correction)).proposal_id
+  assert.equal(f.fast({query:'정책검색'}).wiki[0].id,w)
+  write(p=>approve(p,c,review(p,c).digest))
+  withProject(f.binding,p=>assert.deepEqual(p.diagnostics,[]),true)
+  assert.equal(write(p=>propose(p,decision)).proposal_id,id)
+  assert.deepEqual(write(p=>handoff(p,h)),saved)
+  assert.deepEqual(write(p=>reviewTask(p,'T')).pending,[])
+  assert.deepEqual(f.fast({query:'정책검색'}).evidence,[])
+  assert.equal(f.fast({query:'새정책'}).evidence[0].id,e)
+  const {records}=write(p=>prepare(p,[e,saved.handoff_id,w]))
+  for (const r of records) {
+    for (const key of ['topics','event','basis','command_digest']) assert.equal(key in r,false)
+    assert.throws(()=>shared({...r,event:decision.event}),/INVALID_PACKET/)
+  }
+  const second=join(f.root,'another')
+  mkdirSync(second)
+  const other=bind(second)
+  assert.deepEqual(withQuery(other,p=>recall(p,{query:'새정책'})).wiki,[])
+  assert.throws(()=>withProject(other,p=>propose(p,decision)),/INVALID_REFERENCE/)
 })

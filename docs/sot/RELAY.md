@@ -32,7 +32,7 @@ Relay의 작업 계약, 실행 원장, 검증, Jev 판단, 복구와 랜딩은 R
 
 사건 중복 키는 project_id, runId, eventType, id다. snapshot은 as_of 제외 정규화 내용 해시로 식별한다. 확정 검사 ID의 내용이 바뀌면 덮어쓰지 않고 충돌을 보고한다. snapshot의 시각이 같아 선후가 불명확하면 새로 조회한다. timeline 배열의 마지막 사건을 현재 실행 상태로 간주하지 않는다.
 
-미정착 검사는 unsettled, 정착한 시간 초과는 timed_out, 나머지는 호스트 passed로 구분한다. 타임라인에는 감시 파일 해시와 전체 진단 문맥이 없으므로 기본 comparison은 unknown이다. 명령 원문, stdout·stderr, 로그 경로, 프롬프트, workerSignal 본문, 오류 텍스트, lastJevReport, 질문과 답 본문은 복사하지 않는다. 실패 원인과 해결 과정은 검토한 설명과 근거 ID를 연결한 별도 제안에 남긴다. 자동 수집 정보만으로 주제 검색이나 원인 분석을 보장하지 않는다.
+미정착 검사는 unsettled, 정착한 시간 초과는 timed_out, 나머지는 호스트 passed로 구분한다. 타임라인에는 감시 파일 해시와 전체 진단 문맥이 없으므로 기본 comparison은 unknown이다. 명령 원문, stdout·stderr, 로그 경로, 프롬프트, workerSignal 본문, 오류 텍스트, lastJevReport, 질문과 답 본문은 복사하지 않는다. 실패 원인과 해결 과정은 검토한 설명과 근거 ID를 연결한 별도 제안에 남긴다. 자동 수집 정보만으로 주제 검색이나 원인 분석을 보장하지 않는다. 가져온 검사 ID를 참조하는 승인 위키의 topics는 해당 근거에도 색인한다. 사본 원문과 가져오기 확인 digest는 바꾸지 않는다.
 
 ## 2. 실전 과제 R1 · 캐시 만료 경계 수정
 

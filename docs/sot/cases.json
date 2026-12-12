@@ -1,5 +1,6 @@
 {
   "routing": [
+    {"prompt":"사용자가 정한 캐시 정책을 검토해 줘.","tool":"memory_propose","input":{"task_id":"T","request_id":"d","kind":"decision","claim":"캐시 유지","basis":"user_statement","evidence_ids":[],"event":{"host":"claude","session_id":"S","event_id":"D"},"topics":["만료"]}},
     {
       "prompt": "T1의 두 인계 중 H2를 선택해서 보여줘.",
       "tool": "memory_resume",
@@ -362,6 +363,7 @@
     }
   ],
   "invalid": [
+    {"tool":"memory_handoff","input":{"task_id":"T","request_id":"r","progress":"p","next_action":"n","evidence_ids":[],"event":{"host":"codex","session_id":"S","event_id":"E","stdout":"x"}}},
     {"tool":"memory_resume","input":{"handoff_id":"H2","run_id":"R2"}},
     {
       "tool": "memory_resume",

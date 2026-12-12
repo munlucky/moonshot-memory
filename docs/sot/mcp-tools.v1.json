@@ -169,7 +169,7 @@
     },
     {
       "name": "memory_recall",
-      "description": "Find past decisions, lessons or failures by topic. Searches approved wiki and primary evidence independently. Use memory_read for details. To resume a task use memory_resume.",
+      "description": "For each work objective, find past decisions, lessons or failures by topic and compare with current instructions and code. Searches approved wiki and primary evidence independently. Use memory_read for details. To resume a task use memory_resume.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -367,6 +367,7 @@
                   "maxItems": 12,
                   "uniqueItems": true
                 },
+                "origin": {"type":"object","additionalProperties":false,"required":["host","session_id","event_id","task_id"],"properties":{"host":{"enum":["codex","claude","agy","qwen"]},"session_id":{"type":"string"},"event_id":{"type":"string"},"task_id":{"type":"string"},"basis":{"enum":["observed","user_statement","hypothesis"]}}},
                 "excerpt": {"type":"string","minLength":1,"maxLength":1600},
                 "truncated": {
                   "type": "boolean"
@@ -415,6 +416,8 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "event": {"type":"object","additionalProperties":false,"required":["host","session_id","event_id"],"properties":{"host":{"enum":["codex","claude","agy","qwen"]},"session_id":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$"},"event_id":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$"}}},
+          "topics": {"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":64,"pattern":"\\S"}},
           "request_id": {
             "type": "string",
             "minLength": 1,
@@ -465,6 +468,8 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "event": {"type":"object","additionalProperties":false,"required":["host","session_id","event_id"],"properties":{"host":{"enum":["codex","claude","agy","qwen"]},"session_id":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$"},"event_id":{"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$"}}},
+          "topics": {"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":64,"pattern":"\\S"}},
           "request_id": {
             "type": "string",
             "minLength": 1,

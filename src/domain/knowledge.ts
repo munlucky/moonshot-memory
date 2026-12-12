@@ -1,9 +1,9 @@
-import { base, inputDigest, requestId, requireThat, reviewDigest, validator,
+import { metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
   type Note, type Wiki } from './records.js'
 import type { Project } from '../store/project.js'
 
 const tool = 'memory_propose'
-const validate = validator<{
+const validate = validator<Context & {
   request_id:string, task_id:string, kind:Note['category'], claim:string,
   basis:Note['basis'], evidence_ids:string[], target_id?:string
 }>(tool)
@@ -44,7 +44,7 @@ export function propose(p: Project, data: unknown) {
       requireThat(e?.record.kind === 'evidence','INVALID_REFERENCE')
       return {relation:'evidence' as const,dst,expected_digest:e.digest}
     })
-    note = {...base(p.binding.project_id,task_id,claim,id), kind:'note', input_digest:digest,
+    note = {...base(p.binding.project_id,task_id,claim,id), kind:'note', ...metadata(input), input_digest:digest,
       request_id, category, basis, claim, target_id, refs}
     p.save(note)
   }
@@ -71,22 +71,41 @@ function material(p: Project, id: string) {
   }
   const before = target && target.record.kind === 'wiki' ? target.record.body : ''
   const body = note.claim.replace(/\r\n?/g,'\n')
-  const digest = reviewDigest(refs,body)
+  const digest = reviewDigest(refs,body,note)
   return {note,refs,digest,before,body,evidence,missing:missing(p,note)}
 }
 
 export function review(p: Project, id: string) {
   const {note,refs,digest,before,body,evidence,missing} = material(p,id)
-  const terms = new Set(body.normalize().split(/\s+/).filter(Boolean))
+  const terms = new Set([body,...(note.topics ?? [])].join(' ').normalize().split(/\s+/).filter(Boolean))
   const related = []
   for (const {record:r} of p.entries.values()) {
     if (r.id === id || (r.kind !== 'wiki' && r.kind !== 'note' && r.kind !== 'evidence')) continue
-    if (r.task_id === note.task_id || r.summary.normalize().split(/\s+/).some(t => terms.has(t))) {
+    if (r.task_id === note.task_id || [r.summary,...('topics' in r ? r.topics ?? [] : [])].join(' ').normalize().split(/\s+/).some(t => terms.has(t))) {
       related.push({id:r.id,kind:r.kind,review:p.review(r),summary:r.summary})
     }
   }
-  return {proposal_id:id,category:note.category,basis:note.basis,target_id:note.target_id,
+  return {proposal_id:id,task_id:note.task_id,...metadata(note),category:note.category,basis:note.basis,target_id:note.target_id,
     diff:{before,after:body},refs,evidence,related,missing,digest}
+}
+
+export function reviewTask(p: Project, task_id:string) {
+  requireThat(task_id && [...task_id].length<=128)
+  const records = [...p.entries.values()].map(e=>e.record).filter(r=>r.task_id===task_id)
+    .sort((a,b)=>a.recorded_at.localeCompare(b.recorded_at) || a.id.localeCompare(b.id))
+  const approved = new Set(records.flatMap(r=>r.kind==='wiki'
+    ? r.refs.filter(ref=>ref.relation==='proposal').map(ref=>ref.dst) : []))
+  const events = records.map(r=>({
+    id:r.id,kind:r.kind,at:r.recorded_at,summary:r.summary,refs:r.refs,review:p.review(r),
+    session_id:r.session_id,...('event' in r && metadata(r)),
+    ...('run_id' in r && {run_id:r.run_id}),
+    ...(r.kind==='evidence' && {source:r.source,observed:r.observed}),
+    ...(r.kind==='handoff' && {failed_attempts:r.failed_attempts,next_action:r.next_action}),
+    ...(r.kind==='note' && {basis:r.basis,category:r.category,target_id:r.target_id}),
+    ...(r.kind==='wiki' && {category:r.type})
+  }))
+  const pending = records.filter(r=>r.kind==='note' && !approved.has(r.id)).map(r=>r.id)
+  return {project_id:p.binding.project_id,task_id,events,pending}
 }
 
 export function approve(p: Project, id: string, digest: string) {
@@ -100,7 +119,8 @@ export function approve(p: Project, id: string, digest: string) {
   const {note,refs,digest:actual,body,missing} = material(p,id)
   requireThat(actual === digest && !missing.length,'CONFLICT',3)
   const record = base(p.binding.project_id,note.task_id,body)
-  p.save({...record,kind:'wiki',type:note.category,title:body,body,refs,
+  p.save({...record,kind:'wiki',...metadata(note),
+    ...(note.event || note.topics ? {basis:note.basis} : {}),type:note.category,title:body,body,refs,
     review_digest:digest,verified:[{by:'user',at:record.recorded_at}]})
   return {wiki_id:record.id,status:'approved'}
 }

@@ -1,4 +1,4 @@
-import { validator, type RecordV1 } from '../domain/records.js'
+import { sessionKey, validator, type RecordV1 } from '../domain/records.js'
 import { compare } from '../domain/check.js'
 import type { RecallView } from '../store/recall-index.js'
 
@@ -84,18 +84,19 @@ export function read(p: RecallView, data: unknown) {
   const unavailable_ids: string[] = []
   for (const id of ids) {
     const r = p.lookup(id)?.record
-    if (!r || r.kind === 'closure' || r.kind === 'relay_snapshot') unavailable_ids.push(id)
+    if (!r || r.kind === 'note' || r.kind === 'closure' || r.kind === 'relay_snapshot') unavailable_ids.push(id)
     else requested.push(r)
   }
   const selected = new Set(requested)
   for (const r of requested) {
-    if (!window || !r.session_id) continue
+    const session = sessionKey(r)
+    if (!window || !session) continue
     if (r.kind==='wiki') continue
     const adjacent = (before:boolean) => p.db.prepare(`SELECT id FROM docs
-      WHERE session_id=? AND kind IN ('evidence','handoff','note')
+      WHERE session_id=? AND task_id=? AND kind IN ('evidence','handoff')
       AND (recorded_at,id) ${before?'<':'>'} (?,?)
       ORDER BY ${before?'recorded_at DESC,id DESC':'recorded_at,id'} LIMIT ?`)
-      .all(r.session_id!,r.recorded_at,r.id,window)
+      .all(session,r.task_id,r.recorded_at,r.id,window)
     for (const row of [...adjacent(true).reverse(),...adjacent(false)]) {
       const event = p.lookup(String(row.id))
       if (event) selected.add(event.record)
@@ -106,7 +107,9 @@ export function read(p: RecallView, data: unknown) {
     const body = r.kind === 'wiki' ? r.body : r.kind === 'handoff'
       ? [r.progress,...r.failed_attempts,r.next_action].join('\n') : r.summary
     const chars = [...body]
-    return {...inspect(r,new Set(),new Set()),excerpt:chars.slice(0,1600).join(''),truncated:chars.length>1600}
+    const origin = 'event' in r && r.event
+      ? {...r.event,task_id:r.task_id,...(r.kind==='wiki' && {basis:r.basis})} : undefined
+    return {...inspect(r,new Set(),new Set()),...(origin && {origin}),excerpt:chars.slice(0,1600).join(''),truncated:chars.length>1600}
   })
   return {records,unavailable_ids,truncated:selected.size > records.length || records.some(r => r.truncated)}
 }

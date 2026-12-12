@@ -31,6 +31,7 @@ research/는 조사 이력이다. v0 스키마, 전역 MEMORY.md, 직접 경로 
 moonmem init
 moonmem bind --project <id> --root <checkout>
 moonmem doctor
+moonmem setup <codex|claude|agy|qwen> [--dry-run | --apply <digest> | --restore <digest> | --diagnose]
 moonmem launch <codex|claude|agy|qwen>
 moonmem serve [binding-id]
 moonmem check --task T1 --watch src/cache.ts --watch test/cache.ts -- npm test
@@ -41,6 +42,7 @@ moonmem read
 moonmem propose
 moonmem close --task T1 --head <handoff-id>
 moonmem relay import --run <run-id> --task T1
+moonmem review --task T1
 moonmem review <proposal-id>
 moonmem approve <proposal-id> --digest <review-digest>
 moonmem delete <id> --json
@@ -48,11 +50,20 @@ moonmem delete <id> --digest <confirmation-digest> --json
 moonmem reindex
 moonmem export --ids <ids> --dry-run
 moonmem export --ids <ids> --digest <export-digest>
-moonmem import --from <local-share-checkout>
+moonmem import --from <local-share-checkout> [--trust <digest>]
+moonmem send --ids <ids> --to <checkout> --remote <name> (--dry-run | --digest <digest>)
+moonmem receive --from <checkout> --remote <name> [--trust <digest>]
 ```
 
 init은 로컬 데이터 디렉터리만 만든다.
-bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 같은 프로젝트의 다른 worktree도 각각 등록한다. serve 외의 명령은 현재 경로에서 가장 가까운 등록 루트를 찾아 사용한다. 일치하지 않으면 중단한다. doctor는 실제 바인딩, Node 버전, FTS5, 파일 접근, 색인 상태를 검사한다. 모든 데이터 명령은 --json을 지원한다. 종료 코드는 성공 0, 잘못된 입력 2, 바인딩·버전 충돌 3, 저장 실패 4다. check는 종료 정보를 정상 저장한 경우 피검사 명령의 성공·실패를 별도 결과 필드와 종료 코드로 전달한다.
+bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 같은 프로젝트의 다른 worktree도 각각 등록한다. init, bind, setup, serve를 제외한 명령은 현재 경로에서 가장 가까운 등록 루트를 찾아 사용한다. 일치하지 않으면 중단한다. doctor는 실제 바인딩, Node 버전, FTS5, 파일 접근, 색인 상태를 검사한다. 모든 데이터 명령은 --json을 지원한다. 종료 코드는 성공 0, 잘못된 입력 2, 바인딩·버전 충돌 3, 저장 실패 4다. check는 종료 정보를 정상 저장한 경우 피검사 명령의 성공·실패를 별도 결과 필드와 종료 코드로 전달한다.
+
+### 작업 사건과 검토
+
+- check에 선택 인수 `--host codex --session S1 --event E1`을 함께 주고 `--topic 캐시`를 반복할 수 있다. 명령은 직접 실행하며 종료 결과만 관찰로 저장한다. 같은 검사 사건 재전송은 저장된 결과를 반환한다. 새 검사는 새 사건 ID를 쓴다. 동시 실행 자체의 단일 수행을 보장하지 않는다.
+- handoff와 propose에는 [사건 출처와 주제](sot/CLIENTS.md)를 선택적으로 넣는다. 사용자 결정은 basis=user_statement인 검토 제안이다. 검토자가 출처와 문안을 확인해 승인한다. 에이전트의 서술을 실제 검사로 기록하지 않는다.
+- 작업 경계의 `review --task T1`은 세션을 가로질러 해당 프로젝트 작업의 사건, 실패와 재검사, 인계·종료, 제안과 승인·정정 참조를 시간순으로 모은다. 미승인 제안은 검토에서만 확인한다. 종합은 조회나 자동 승인 경로에서 실행하지 않는다.
+- 선택 필드가 없으면 기존 v1 해시를 유지한다. 검색 주제는 원본에 저장해 FTS 본문에 색인한다. 공유본에서는 사건·주제와 로컬 검사 요청 해시를 제외한다.
 
 ## 4. 원본과 파생 저장물
 
@@ -138,6 +149,12 @@ CLI와 MCP의 세 조회 도구는 [withQuery](../src/store/recall-index.ts)를 
 
 dry-run digest가 검토 후 달라지면 내보내기를 중단한다. 커밋과 전송은 사용자 선택이다. 가져올 때 ff-only로 받은 개인 checkout에서 manifest와 경로·링크·버전·해시·프로젝트를 검사한다. 동일 ID·해시는 생략하고 다른 내용은 보류한다. 가져온 위키는 수신자가 신뢰한 버전만 승인한다. 패킷 전체를 사전 검사한 뒤 레코드 단위로 반영하고 중단 시 같은 패킷으로 재개한다. Git 이력은 코드 변경이나 실행 중 프로세스를 이동시키지 않는다.
 
+원격 명령은 초기 커밋이 있는 독립 개인 checkout에서 현재 브랜치와 같은 이름의 원격 브랜치를 사용한다. 매번 명시한 Git 원격 이름 하나만 선택한다. fetch와 push 주소가 같아야 한다. 사용자에게 원격 주소와 자격 증명을 출력하지 않는다. 원격의 비공개 여부는 사용자가 확인한다.
+
+- send 미리보기는 네트워크를 사용하지 않는다. export 목적지 digest와 원격 이름·주소·브랜치·HEAD를 묶는다. 확인 후 fetch한 끝이 HEAD와 같을 때만 검토한 패킷으로 단일 커밋을 만들어 강제 옵션 없이 전송한다. 로컬 미전송 커밋을 함께 보내지 않는다.
+- receive는 fetch 후 로컬 끝의 후손이고 패킷 파일 추가만 있는 경우 ff-only로 갱신한다. checkout 갱신과 기억 반영은 별개다. 프로젝트의 모든 패킷을 검증하고 새 기록과 누락 근거를 검토용으로 반환한다. --trust는 같은 목적지와 커밋에만 적용한다. 기존 오프라인 import의 위키 신뢰 절차는 유지한다.
+- 분기, 미커밋 변경, 원격 오류 시 자동 병합·재설정하지 않는다. 송신 후 로컬 갱신 중단 시 receive로 재동기화한다. 새 PC에서는 같은 project_id로 bind 후 receive와 신뢰 확인을 거친다. 복원 범위는 송신한 축약 기록에 한정한다.
+
 ## 8. 구현 순서와 종료 조건
 
 ### Windows 로컬 MVP 마감 기준
@@ -170,3 +187,8 @@ dry-run digest가 검토 후 달라지면 내보내기를 중단한다. 커밋�
 계약 자체 검사는 루트에서 `py -3 docs/sot/verify.py`로 실행한다. Python jsonschema는 문서 검사용이다. 구현 후 CI는 typecheck, build, 단위·통합, 실제 stdio 협상과 패키지 설치를 검증한다. 모델 평가에서는 같은 작업 시작점·모델·도구·시간 한도를 맞춰 무기억, 수동 인계, 위키만, 근거만, 병용을 비교한다. 작업 성공과 실패 전환, 근거 적중, 호출 수·토큰, 1천/1만 문서의 cold/warm p95를 각각 기록한다. 성능 개선은 측정 후에만 주장한다.
 
 출시를 막는 사례는 프로젝트 간 노출, 무단 쓰기·승인, 변경된 근거의 matched 오판, 확정 기록의 복원 실패, Relay 상태 오판, 네 CLI 중 하나라도 핵심 흐름 미검증이다.
+## 9. 로컬 설치와 이력 선별
+
+검증할 main 전체 SHA를 고정해 별도 빌드에서 게이트를 통과한 뒤 패키지와 SHA-256을 만든다. 설치 전 커밋과 해시를 대조한다. 버전별 설치 경로, 데이터 홈, 선택 공유 checkout을 분리한다. PATH와 호스트 설정은 별도 선택이며 복원 시 기억 원본을 보존한다. [도입 절차](sot/ROLLOUT.md)를 따른다.
+
+history는 현재 바인딩의 정확한 Git 루트에서만 동작한다. main의 첫 부모 이력을 SHA로 조사하고 증분 기준은 명시적 확인 후 저장한다. 본문·로그·사용자 자료를 자동 수집하지 않는다. 후보별로 출처와 현재 검사, 기존 결정을 대조한 뒤에만 기존 propose 경로를 사용한다. 승인, 실행 원장 가져오기, 배포, 외부 호출은 이력 등록 도구의 권한 밖이다.

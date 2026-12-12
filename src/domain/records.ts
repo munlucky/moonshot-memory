@@ -25,7 +25,21 @@ const common = {
   recorded_at: time, producer: text(), summary: text(), refs: z.array(ref),
   session_id: text(128).optional()
 }
+const identifier = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
+export const context = z.strictObject({
+  event:z.strictObject({host:z.enum(['codex','claude','agy','qwen']),
+    session_id:identifier,event_id:identifier}).optional(),
+  topics:z.array(text(64).regex(/\S/)).min(1).max(8).refine(v=>new Set(v).size===v.length).optional()
+})
+export type Context = z.infer<typeof context>
+export function metadata(value:Context) {
+  return {event:value.event,topics:value.topics}
+}
+export function sessionKey(r:RecordV1) {
+  return 'event' in r && r.event ? JSON.stringify([r.event.host,r.event.session_id]) : r.session_id
+}
 const check = z.strictObject({
+  ...context.shape, command_digest:digest.optional(),
   ...common, kind: z.literal('evidence'), source: z.literal('check'), label: text(),
   observed_at: time, observed: z.enum(['passed','failed']), exit_code: z.number().int(),
   watched: z.array(z.strictObject({ path: text(), sha256: digest })),
@@ -36,28 +50,33 @@ const snapshot = z.strictObject({...common,kind:z.literal('relay_snapshot'),...s
 export type Snapshot = z.infer<typeof snapshot>
 export type RelayCheck = z.infer<typeof relay>
 const handoff = z.strictObject({
+  ...context.shape,
   ...common, kind: z.literal('handoff'), request_id: text(128), input_digest: digest,
   progress: text(), next_action: text(), failed_attempts: z.array(text()).max(12)
 })
 export function handoffDigest(r: z.infer<typeof handoff>) {
   const {request_id,task_id,progress,next_action,failed_attempts,refs} = r
-  return inputDigest('memory_handoff',{request_id,task_id,progress,next_action,failed_attempts,
+  return inputDigest('memory_handoff',{...metadata(r),request_id,task_id,progress,next_action,failed_attempts,
     evidence_ids:refs.filter(x=>x.relation==='evidence').map(x=>x.dst),
     previous_id:refs.find(x=>x.relation==='previous')?.dst})
 }
 const category = z.enum(['lesson','decision','preference','correction'])
 const note = z.strictObject({
+  ...context.shape,
   ...common, kind:z.literal('note'), request_id:text(128), input_digest:digest,
   category, basis:z.enum(['observed','user_statement','hypothesis']), claim:text(), target_id:uuid.optional()
 })
 const wiki = z.strictObject({
+  basis:note.shape.basis.optional(),
+  ...context.shape,
   ...common, kind:z.literal('wiki'), type:category, title:text(), body:z.string().min(1),
   verified:z.array(z.strictObject({by:text(), at:time})).min(1), review_digest:digest
 })
 export type Note = z.infer<typeof note>
 export type Wiki = z.infer<typeof wiki>
-export function reviewDigest(refs: Wiki['refs'], body: string) {
-  return inputDigest('approve', [refs.map(r => [r.relation,r.dst,r.expected_digest]), body])
+export function reviewDigest(refs: Wiki['refs'], body: string, origin:Context & {basis?:Note['basis']} = {}) {
+  const extra = origin.event || origin.topics ? [{...metadata(origin),basis:origin.basis}] : []
+  return inputDigest('approve', [refs.map(r => [r.relation,r.dst,r.expected_digest]), body,...extra])
 }
 export const schema = z.union([
   check, relay, snapshot, handoff, note, wiki, z.strictObject({ ...common, kind: z.literal('closure') })
@@ -71,12 +90,12 @@ export const schema = z.union([
     const correction = (r.kind === 'wiki' ? r.type : r.category) === 'correction'
     const valid = r.kind === 'wiki'
       ? count('proposal') === 1 && count('supersedes') === Number(correction) &&
-        r.refs.every(x => x.expected_digest) && r.review_digest === reviewDigest(r.refs,r.body) &&
+        r.refs.every(x => x.expected_digest) && r.review_digest === reviewDigest(r.refs,r.body,r) &&
         r.title === r.summary && r.summary === r.body
       : !count('proposal') && !count('supersedes') && (!correction || r.target_id) &&
         r.id === requestId(r.project_id,'memory_propose',r.request_id) &&
         r.summary === r.claim && r.input_digest === inputDigest('memory_propose',{
-          request_id:r.request_id,task_id:r.task_id,kind:r.category,basis:r.basis,
+          ...metadata(r),request_id:r.request_id,task_id:r.task_id,kind:r.category,basis:r.basis,
           claim:r.claim,target_id:r.target_id,evidence_ids:r.refs.map(ref=>ref.dst)
         })
     if (!valid || count('evidence') > 12 || count('previous') || count('closes'))

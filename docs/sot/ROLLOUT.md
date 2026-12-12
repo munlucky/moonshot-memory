@@ -1,0 +1,102 @@
+# 검증된 main의 로컬 도입
+
+## 1. 배포 후보와 설치
+
+[반영 규칙](../../CONTRIBUTING.md)에 따라 검증 트리와 main의 단일 부모 관계를 확인하고 반영한 뒤 시작한다. 과거 계획의 SHA를 설치 대상으로 사용하지 않는다. Windows PowerShell 7, Node 24, npm, Git과 py -3의 jsonschema가 필요하다. 실행 전 아래 상태를 확인한다. 다른 버전이 있으면 설치 경로와 소유자를 확인한다. 사용자 PATH나 설정을 통째로 교체하지 않는다.
+
+~~~powershell
+git status --short --branch
+git worktree list
+Get-Command moonmem.cmd -All -ErrorAction SilentlyContinue
+npm.cmd list -g moonshot-memory --depth=0
+$env:MOONSHOT_MEMORY_HOME
+$env:MOONSHOT_MEMORY_SHARE
+$sha = git rev-parse refs/heads/main
+$out = Join-Path $env:LOCALAPPDATA "moonmem-build-$sha"
+$prefix = Join-Path $env:LOCALAPPDATA 'Programs/MoonshotMemory'
+npm.cmd run release -- build $sha $out
+if ($LASTEXITCODE) { throw '빌드 실패' }
+~~~
+
+출력 폴더는 저장소 밖의 새 경로여야 한다. 빌드 도구는 main SHA를 재확인하고 추적한 Git blob만 새 폴더에 준비한다. npm ci, SOT 검증, typecheck, 전체 시험, stdio, 패키지 시험 후 허용 파일 목록을 검사한다. 기존 dist와 의존성은 유지한다. 빌드 직후 출력한 SHA-256과 커밋을 별도로 보존한다. 같은 폴더의 release.json만으로 출처를 신뢰하지 않는다.
+
+~~~powershell
+$hash = Read-Host '확인한 패키지 SHA-256'
+npm.cmd --no-update-notifier run release -- install $sha $out $hash $prefix
+if ($LASTEXITCODE) { throw '설치 실패' }
+$version = Join-Path $prefix $sha
+$cli = Join-Path $version 'node_modules/.bin/moonmem.cmd'
+~~~
+
+설치는 tgz 해시를 확인하고 스크립트를 끈 오프라인 npm 설치 후 JS·계약 파일의 해시와 bin을 대조한다. installed.json에 SHA, Node·패키지 버전, 파일 해시와 경로를 남긴다. 기존 같은 SHA의 설치본은 일치할 때만 재사용한다. 실패한 새 폴더는 활성화하지 않는다. 기존 데이터 홈과 공유 checkout은 유지한다.
+
+## 2. 선택 활성화와 복구
+
+~~~powershell
+$pathPlan = & ./scripts/moonmem-path.ps1 -VersionRoot $version
+if ($pathPlan.status -eq 'preview') {
+  & ./scripts/moonmem-path.ps1 -VersionRoot $version -Apply $pathPlan.digest
+}
+& $cli setup codex --diagnose
+& $cli setup codex --dry-run
+~~~
+
+PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Scope Process를 사용한다. 새 PowerShell에서 Get-Command moonmem.cmd -All로 우선순위를 대조한다. 호스트별로 [설정 계약](CLIENTS.md)을 따라 필요한 경우에만 setup HOST --apply DIGEST를 실행한다. 기존 동명 설정은 자동 대체하지 않는다. 이전 버전에서 관리한 항목은 해당 설치본의 setup HOST --restore DIGEST로 되돌린 뒤 새 미리보기를 검토한다. PATH와 호스트별 적용 digest를 따로 보관한다. 복원 시 새 설정을 먼저 되돌리고 이전 설치본의 설정을 재적용한다.
+
+~~~powershell
+& $cli setup codex --restore <호스트-적용-digest>
+& ./scripts/moonmem-path.ps1 -VersionRoot $version -Restore $pathPlan.digest
+~~~
+
+위의 꺾쇠 부분은 실제 값으로 교체한다. 이후 변경한 설정 또는 PATH는 충돌로 보호한다. 이전 버전과 기억 데이터는 삭제하지 않는다. 개인 원격은 선택 사항이다. [공유 절차](../../README.md)에 따라 별도 checkout과 원격을 선택하며 자동 push는 없다.
+
+## 3. 첫 프로젝트 검증과 확대
+
+기존 MOONSHOT_MEMORY_HOME 또는 기본 홈을 유지한다. 각 Git 루트에서 bind --root .와 doctor로 등록된 프로젝트·바인딩, FTS5, diagnostics를 확인한다. 기존 바인딩은 재사용하고 같은 저장소의 다른 checkout만 확인한 --project ID를 지정한다. 상위 폴더 일괄 바인딩을 피한다. 여섯 ID는 서로 달라야 한다.
+
+| 순서와 루트 이름 | 최초 검토할 task | 보존 범위 |
+|---|---|---|
+| 1 moonshot-memory | memory-query, memory-landing, memory-sharing | 조회 경로, 단일 부모, 위키 신뢰. 과거 성능과 현재 검사 구분 |
+| 2 moonshot-relay | relay-settlement, relay-timeline | 제품 개발 판단만 다룬다. 실제 run은 대상 프로젝트에서 relay import와 기존 확인 절차 사용 |
+| 3 moon-blog | blog-editorial, blog-visuals | 편집·검증 방법만 기록한다. 미공개 원고, 영수증, 분석 계정 제외. 발행·배포 금지 |
+| 4 ontology-knowledge-platform | wiki-sync, wiki-review-ui | 개발 결정만 기록한다. Wiki 본문·그래프·DB·대화 제외. 통합 검증 구분 |
+| 5 공인중개사 시험준비 | exam-resume, exam2-data | 문항과 학습 기록 제외. 구조 검사와 원문·법률·의미 검수 구분. 법령 결론 자동 등록 금지 |
+| 6 ai-reunion-saju | saju-report, saju-model-qa | docs/sot의 PRD·SPEC·DESIGN·ADR 확인. 개인정보·상담·결제·리포트 원문 제외. 유료 호출 금지 |
+
+첫 프로젝트에서 아래 절차로 승인한 기억을 새 세션에서 다시 검색한다. Relay 없이 Codex가 남긴 결정을 Claude Code, agy, Qwen이 실제로 찾아 근거를 확인하고 현행 코드에 맞는 검사를 선택하는지 확인한다. 직접 실행과 launch 결과를 구분한다. 그 후에만 나머지 다섯 곳으로 확대한다.
+
+~~~text
+moonmem history scan
+moonmem history register --task memory-query
+moonmem history register --task memory-query --apply <등록검토값>
+moonmem review <proposal-id>
+moonmem approve <proposal-id> --digest <승인검토값>
+moonmem history report
+moonmem history scan --apply <조사검토값>
+~~~
+
+1. scan은 현재 브랜치·HEAD·변경 여부, worktree 수, 미병합 브랜치 끝, 첫 부모 SHA 목록과 최초 후보의 출처·허용 파일을 표시한다. 커밋 메시지·원문 데이터는 수집하지 않는다. 해당 프로젝트의 작업 규칙과 관련 diff, 최신 기준 문서를 직접 대조한다. 초기 13건은 등록 목표가 아니다. 폐기·생성물·중복 변경은 제외하고 이유를 조사 보고에 남긴다. 추가 결정은 기존 check와 propose로 선별한다.
+2. 커밋이 병합되지 않았거나 파일이 없으면 보류한다. squash 등으로 대체된 경우 추적 파일의 변경 내용을 확인한 뒤 register에 --source 전체SHA를 명시한다. main 조상과 대상 경로 변경을 확인한다. 미리보기와 적용에 같은 인수를 쓴다. 대상 파일과 현재 main의 Git 차이만 자동 검사한다. 실제 동작·화면·모델 검사는 NOT_RUN이며 파일 일치가 과거 판단의 정확성을 증명하지 않는다.
+3. 안전하게 격리 가능한 동작 검사는 별도로 check --task TASK --watch 소스 --watch 시험 -- 실행파일 인수로 실행한다. 예를 들어 memory-query는 빌드 후 node --test test/recall-index.test.mjs를 사용한다. register에 --ids 근거ID,근거ID로 동일 작업의 성공·감시 일치 근거를 연결할 수 있다. 외부 서비스나 실데이터가 필요하면 실행하지 않는다.
+4. 기존 위키와 관련 근거를 대조한다. 같은 결정은 duplicate로 생략한다. 변경된 경우 --target 기존위키ID로 정정한다. 고정 문안이 실제 판단과 다르면 적용하지 않고 기존 propose로 검토 문안을 직접 작성한다. --apply는 검사와 제안까지만 수행한다. 사용자가 확인한 경우에만 별도 approve를 실행한다. 중단 시 report에서 근거와 대기 ID를 먼저 확인한다. INDEX_PENDING이면 doctor와 reindex로 대조한다.
+5. 마지막 조사 범위를 검토한 뒤 scan --apply로 데이터 홈 history 아래 프로젝트별 기준 SHA를 저장한다. 다음 scan은 신규 SHA와 후보별 보류·승인 상태를 보여준다. 이력이 달라지면 공통 조상부터 대조하고 공통점이 없으면 전체를 다시 조사한다. 조사 범위 확인은 전체 이력 등록 완료를 의미하지 않는다.
+6. 새 프로세스의 report로 열린 인계, 대기 제안, 승인 위키 검색 여부와 연결 근거의 현재 비교를 확인한다. 다음 프로젝트의 루트에서 history isolate --ids 위키ID,근거ID를 실행한다. 마지막 프로젝트는 첫 프로젝트에서 대조한다. 검색어 일치만으로 격리를 판정하지 않는다.
+
+## 검증 상태
+
+격리 설치 시험은 임시 홈과 Git 저장소 6개, 합성 이력, 설치한 CLI와 SDK stdio를 사용한다. PATH는 Process 범위에서만 시험한다. 기존 설정 복원과 승인 전 비노출, 승인 후 새 프로세스 조회 및 다음 프로젝트의 ID 차단을 확인한다.
+
+2026-12-13 Windows, Node 24.18.0에서 위 시험을 통과했다. 프로젝트마다 첫 후보 한 건을 등록했다. 별도 임시 main에서 만든 패키지도 새 경로에 설치해 moonmem.cmd init을 확인했다. npm 11.16.0은 --offline을 지정해도 npm 자체 업데이트 조회를 시도했다. 외부 실행과 내부 설치에서 알림을 끈 뒤 설치 로그에 HTTP 요청이 없었다.
+
+같은 환경에서 a958bb6의 추적 소스를 별도로 빌드하고 MOONSHOT_MEMORY_BENCH_PREVIOUS에 해당 CLI 경로를 지정해 `node research/recall-benchmark.mjs`를 실행했다. 기존 형식의 같은 기록과 ID로 두 stdio 연결을 번갈아 호출했다. 단위는 ms다.
+
+| 기록 수 | 빌드 | 첫 연결 포함 1회 | 반복 20회 p50 | 반복 p95 |
+|---|---|---:|---:|---:|
+| 1,000 | a958bb6 | 492.3 | 10.9 | 12.2 |
+| 1,000 | 설치·이력 추가 | 529.0 | 11.0 | 13.3 |
+| 10,000 | a958bb6 | 522.0 | 17.5 | 18.2 |
+| 10,000 | 설치·이력 추가 | 528.5 | 17.3 | 18.7 |
+
+반복 조회와 인계 저장 직후 recall, read, resume 결과는 모두 일치했다. 반복 p95는 각각 1.1ms와 0.5ms 증가했다. 첫 연결은 규모별 한 번만 측정했다.
+
+실제 main 반영·개인 설치·사용자 PATH 변경·네 호스트 실제 호출·첫 프로젝트의 에이전트 간 재사용·추가 다섯 프로젝트 이력 조사 및 승인·외부 원격 송수신·실서비스와 모델 평가·Linux 실증은 NOT_RUN이다. 이 결과를 실사용 출시 승인으로 해석하지 않는다.

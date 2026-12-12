@@ -1,5 +1,4 @@
 import { realpathSync } from 'node:fs'
-import { relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -32,21 +31,26 @@ export async function serve(args: string[]) {
     trace.finish('ok')
     return {tools:catalog}
   })
+  let pinned: ReturnType<typeof forServer> | undefined
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
     const query = queries.get(params.name)
     const trace = timing('mcp',query || services.has(params.name) ? params.name : 'unknown')
     try {
       requireThat(args.length < 2,'UNBOUND',3)
-      const binding = trace.measure('binding', () => forServer(args[0]))
+      let root: string | undefined
       if (server.getClientCapabilities()?.roots) {
         try {
           const {roots} = await trace.measureAsync('roots', () => server.listRoots())
-          if (roots.length === 1) {
-            const root = realpathSync.native(fileURLToPath(roots[0]!.uri))
-            requireThat(!relative(root,binding.root),'UNBOUND',3)
-          }
+          requireThat(roots.length === 1)
+          const url = new URL(roots[0]!.uri)
+          requireThat(url.protocol === 'file:' && !url.host && !url.search && !url.hash && !url.pathname.startsWith('//'))
+          root = realpathSync.native(fileURLToPath(url))
         } catch { throw new Fault('UNBOUND',3) }
       }
+      const binding = trace.measure('binding', () => forServer(args[0],root))
+      pinned ??= binding
+      requireThat(binding.binding_id === pinned.binding_id && binding.project_id === pinned.project_id &&
+        binding.root === pinned.root,'UNBOUND',3)
       const service = services.get(params.name)
       requireThat(query || service)
       const validate = (result: Record<string,unknown>) => {

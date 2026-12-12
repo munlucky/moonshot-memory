@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { join, posix } from 'node:path'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
-import { Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
+import { type Context, sessionKey, Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { stage } from './files.js'
 import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, RecallDrift } from './recall-catalog.js'
@@ -137,7 +137,12 @@ export class Project {
       for (const row of rows) {
         if (!this.diagnostics.includes(String(row.relative_path))) remove.run(row.rid!)
       }
-      for (const entry of this.entries.values()) this.index(entry)
+      const linked = new Set<string>()
+      for (const entry of this.entries.values()) {
+        this.index(entry)
+        this.collectTopics(entry.record,linked)
+      }
+      this.refreshTopics(linked)
     }
     db.exec('DROP TABLE IF EXISTS recall_files_v1')
     if (this.diagnostics.length || [...marks].some(([folder,mark])=>directoryMark(this.root,folder)!==mark)) {
@@ -166,10 +171,13 @@ export class Project {
     const deleteText = db.prepare('DELETE FROM search WHERE rowid=?')
     const deleteDoc = db.prepare('DELETE FROM docs WHERE rid=?')
     const affected = new Set<string>()
+    const linked = new Set<string>()
+    const evidence = db.prepare("SELECT dst FROM refs WHERE src=? AND relation='evidence'")
     for (const path of removed) {
       const row = lookup.get(path)
       if (!row) throw new RecallDrift()
       for (const ref of outgoing.all(String(row.id))) affected.add(String(ref.dst))
+      for (const ref of evidence.all(String(row.id))) linked.add(String(ref.dst))
       deleteText.run(row.rid!)
       deleteDoc.run(row.rid!)
     }
@@ -179,9 +187,15 @@ export class Project {
         for (const ref of entry.record.refs) if (ref.relation==='supersedes') affected.add(ref.dst)
       }
       this.index(entry)
+      this.collectTopics(entry.record,linked)
+      if (entry.record.kind==='evidence') linked.add(entry.record.id)
     }
     const refresh = db.prepare("UPDATE docs SET review=CASE WHEN EXISTS(SELECT 1 FROM refs WHERE relation='supersedes' AND dst=docs.id) THEN 'superseded' ELSE 'approved' END WHERE kind='wiki' AND id=?")
-    for (const id of affected) refresh.run(id)
+    for (const id of affected) {
+      refresh.run(id)
+      for (const ref of evidence.all(id)) linked.add(String(ref.dst))
+    }
+    this.refreshTopics(linked)
   }
 
   deleteRecord(id: string, confirm?: string) {
@@ -226,12 +240,46 @@ export class Project {
     return 'not_applicable'
   }
 
+  private collectTopics(r:RecordV1, ids:Set<string>) {
+    if (r.kind!=='wiki' && r.kind!=='handoff') return
+    for (const ref of r.refs) {
+      if (ref.relation==='evidence' && r.topics) ids.add(ref.dst)
+      if (ref.relation==='supersedes') {
+        for (const row of this.db.prepare("SELECT dst FROM refs WHERE src=? AND relation='evidence'").all(ref.dst))
+          ids.add(String(row.dst))
+      }
+    }
+  }
+
+  // Delta reconciliation has no in-memory catalogue. Hydrate only affected sources.
+  private refreshTopics(ids:Set<string>) {
+    if (!ids.size) return
+    const source = this.db.prepare("SELECT rid,id,relative_path,digest FROM docs WHERE id=? AND kind='evidence'")
+    const contributors = this.db.prepare(`SELECT d.id,d.relative_path,d.digest FROM refs r JOIN docs d ON d.id=r.src
+      WHERE r.dst=? AND r.relation='evidence' AND r.expected_digest=?
+      AND (d.kind='handoff' OR (d.kind='wiki' AND d.review='approved')) ORDER BY d.id`)
+    const update = this.db.prepare('UPDATE search SET body=? WHERE rowid=?')
+    const load = (row:Record<string,unknown>) =>
+      this.entries.get(String(row.id)) ?? verifySource(this.root,this.binding.project_id,String(row.relative_path),String(row.digest))
+    for (const id of ids) {
+      const row = source.get(id)
+      if (!row || this.diagnostics.includes(String(row.relative_path))) continue
+      const record = load(row).record
+      const terms = new Set('topics' in record ? record.topics : [])
+      for (const link of contributors.all(id,row.digest!)) {
+        const r = load(link).record
+        if ('topics' in r) for (const topic of r.topics ?? []) terms.add(topic)
+      }
+      update.run([record.summary,...terms].join(' ').normalize(),row.rid!)
+    }
+  }
+
   private index({record: r, digest}: Entry) {
     const result = this.db.prepare(`INSERT INTO docs
       (id,kind,task_id,run_id,session_id,recorded_at,digest,relative_path,review)
       VALUES (?,?,?,?,?,?,?,?,?)`)
       .run(r.id, r.kind, r.task_id, 'run_id' in r ? r.run_id : null,
-        r.session_id ?? null, r.recorded_at, digest, pathOf(r), this.review(r))
+        sessionKey(r) ?? null, r.recorded_at, digest, pathOf(r), this.review(r))
     for (const ref of r.refs) {
       this.db.prepare('INSERT INTO refs VALUES (?,?,?,?)')
         .run(r.id, ref.relation, ref.dst, ref.expected_digest ?? null)
@@ -242,12 +290,23 @@ export class Project {
     }
     this.db.prepare('INSERT INTO search(rowid,title,body) VALUES (?,?,?)')
       .run(result.lastInsertRowid, (r.kind === 'evidence' ? r.label : r.kind === 'wiki' ? r.title : '').normalize(),
-        (r.kind === 'wiki' ? r.body : r.summary).normalize())
+        [r.summary,...('topics' in r ? r.topics ?? [] : [])].join(' ').normalize())
+  }
+
+  requireFreshEvent({event}:Context) {
+    if (event) {
+      for (const {record:prior} of this.entries.values()) {
+        if (prior.kind === 'wiki' || !('event' in prior) || !prior.event) continue
+        requireThat(prior.event.host !== event.host || prior.event.session_id !== event.session_id ||
+          prior.event.event_id !== event.event_id,'CONFLICT',3)
+      }
+    }
   }
 
   save(record: RecordV1) {
     schema.parse(record)
     requireThat(record.project_id === this.binding.project_id)
+    if ('event' in record && record.kind !== 'wiki') this.requireFreshEvent(record)
     const path = join(this.root, pathOf(record))
     requireThat(!existsSync(path), 'CONFLICT', 3)
     const data = encode(record)
@@ -258,6 +317,11 @@ export class Project {
     const entry = {record, digest: hash(data)}
     this.index(entry)
     this.entries.set(record.id, entry)
+    const linked = new Set<string>()
+    this.collectTopics(record,linked)
+    if (record.kind==='evidence' && this.db.prepare("SELECT 1 FROM refs WHERE dst=? AND relation='evidence'").get(record.id))
+      linked.add(record.id)
+    this.refreshTopics(linked)
   }
 }
 

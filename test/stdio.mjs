@@ -36,7 +36,9 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   const data = join(home,'projects',project_id)
   async function connect(binding, explicit, hostRoot) {
     const client = new Client({name:'test',version:'1'},hostRoot ? {capabilities:{roots:{}}} : {})
-    if (hostRoot) client.setRequestHandler(ListRootsRequestSchema,()=>({roots:[{uri:pathToFileURL(hostRoot).href}]}))
+    if (hostRoot) client.setRequestHandler(ListRootsRequestSchema,()=>({
+      roots:[].concat(hostRoot).map(path=>({uri:pathToFileURL(path).href}))
+    }))
     const transport = new StdioClientTransport({
       command:process.execPath,args:[entry,'serve',...(explicit?[explicit]:[])],cwd:temp,
       env:{MOONSHOT_MEMORY_HOME:home, MOONSHOT_MEMORY_BINDING:binding ?? ''}
@@ -71,13 +73,31 @@ test('real stdio: contracts, independent checks, review, correction and isolated
     await c.call('memory_resume',{},'UNBOUND')
     await c.close()
   }
+  const otherRoot = join(temp,'second')
+  mkdirSync(otherRoot)
+  cli(['bind','--root',otherRoot])
+  for (const roots of [[],[root,otherRoot],[otherRoot]]) {
+    const denied = await connect(binding_id,undefined,roots)
+    await denied.call('memory_resume',{},'UNBOUND')
+    await denied.close()
+  }
+  const roots = [root]
+  const direct = await connect(undefined,undefined,roots)
+  await direct.call('memory_resume',{})
+  roots[0] = otherRoot
+  await direct.call('memory_resume',{},'UNBOUND')
+  await direct.call('memory_handoff',{request_id:'blocked',task_id:'T1',progress:'x',next_action:'y'},'UNBOUND')
+  await direct.close()
+  const second = await connect(undefined,undefined,otherRoot)
+  await second.call('memory_resume',{})
+  await second.close()
   const c = await connect(binding_id,undefined,root)
   const call = c.call
   for (const row of cases.invalid) await call(row.tool,row.input,'INVALID_INPUT')
   const file = join(root,'cache')
   function check(code) {
     writeFileSync(file,String(code))
-    return cli(['check','--label','캐시 만료 검사','--task','T1','--watch','cache','--',
+    return cli(['check','--host','codex','--session','S','--event','check-'+code,'--topic','재검증대상','--label','캐시 만료 검사','--task','T1','--watch','cache','--',
       process.execPath,'-e','process.exit('+code+')'],code).evidence_id
   }
   const e1 = check(1)
@@ -95,9 +115,12 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   assert.deepEqual((await call('memory_recall',{...query,task_id:'T2'})).evidence,[])
   await call('memory_recall',{query:'" OR * ../ ; DROP TABLE docs'})
   const proposal = {request_id:'r1',task_id:'T1',kind:'lesson',claim:'캐시 만료 경계 수정',
-    basis:'observed',evidence_ids:[e1,e2]}
+    basis:'observed',evidence_ids:[e1,e2],topics:['경계설정'],event:{host:'claude',session_id:'S2',event_id:'P'}}
   const p1 = await call('memory_propose',proposal)
   assert.equal(p1.status,'pending_review')
+  assert.deepEqual(cli(['review','--task','T1']).pending,[p1.proposal_id])
+  assert.deepEqual((await call('memory_read',{ids:[p1.proposal_id]})).unavailable_ids,[p1.proposal_id])
+  assert.equal((await call('memory_recall',{query:'재검증대상'})).evidence.length,2)
   assert.deepEqual(await call('memory_propose',proposal),p1)
   await call('memory_propose',{...proposal,claim:'다른 주장'},'CONFLICT')
   assert.equal((await call('memory_recall',query)).wiki.length,0)
@@ -112,14 +135,16 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   assert.equal(approve(p1.proposal_id,draft.digest,3).code,'CONFLICT')
   writeFileSync(sourcePath,original)
   const d1 = approve(p1.proposal_id,draft.digest).wiki_id
+  const origin = (await call('memory_read',{ids:[d1]})).records[0].origin
+  assert.deepEqual(origin,{...proposal.event,task_id:'T1',basis:'observed'})
   const ranked = await call('memory_recall',{...query,limit:1})
   assert.deepEqual(ranked.wiki[0].source_ids,[e1,e2])
   assert.equal(ranked.evidence.length,1)
   assert.deepEqual(ranked.missing_source_ids,[])
-  const correction = {...proposal,kind:'correction',target_id:d1,request_id:'r2',
+  const correction = {...proposal,kind:'correction',target_id:d1,request_id:'r2',event:{...proposal.event,event_id:'C'},
     claim:'캐시 만료 경계 재검증',evidence_ids:[e2]}
   const p2 = await call('memory_propose',correction)
-  const other = await call('memory_propose',{...correction,request_id:'r3',claim:'경쟁 정정'})
+  const other = await call('memory_propose',{...correction,event:{...proposal.event,event_id:'C2'},request_id:'r3',claim:'경쟁 정정'})
   const stale = review(other.proposal_id)
   const diff = review(p2.proposal_id)
   assert.equal(diff.diff.before,proposal.claim)

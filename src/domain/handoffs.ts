@@ -1,9 +1,9 @@
-import { base, inputDigest, requestId, requireThat, validator, type Handoff, type RecordV1, type Snapshot } from './records.js'
+import { metadata, type Context, base, inputDigest, requestId, requireThat, validator, type Handoff, type RecordV1, type Snapshot } from './records.js'
 import { compare } from './check.js'
 import type { RecallView } from '../store/recall-index.js'
 import type { Project } from '../store/project.js'
 
-const validate = validator<{
+const validate = validator<Context & {
   request_id:string, task_id:string, progress:string, next_action:string,
   previous_id?:string, evidence_ids:string[], failed_attempts?:string[]
 }>('memory_handoff')
@@ -55,7 +55,7 @@ export function handoff(p: Project, data: unknown) {
       refs.push({relation:'evidence', dst, expected_digest:source.digest})
     }
     const {task_id, request_id, progress, next_action, failed_attempts} = input
-    p.save({...base(p.binding.project_id, task_id, progress, id), kind:'handoff',
+    p.save({...base(p.binding.project_id, task_id, progress, id), kind:'handoff',...metadata(input),
       request_id, input_digest:digest, progress, next_action, failed_attempts, refs})
   }
   return {handoff_id:id, status:'saved'}

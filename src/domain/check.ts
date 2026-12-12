@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { relative, resolve, sep, basename } from 'node:path'
-import { base, hash, requireThat, type Check, type RelayCheck } from './records.js'
+import { context, inputDigest, requestId, type Context, base, hash, requireThat, type Check, type RelayCheck } from './records.js'
 import { inside, type Binding } from '../store/bindings.js'
 import { withProject } from '../store/project.js'
 
@@ -43,10 +43,28 @@ export function compare(check: Check | RelayCheck, root: string, environment?: s
 }
 
 export function check(binding: Binding, task: string, paths: string[], command: string[],
-  environment?: string, label = basename(command[0] ?? '')) {
+  environment?: string, label = basename(command[0] ?? ''), origin:Context = {}) {
   requireThat(command[0] && label && [...label].length <= 1593 && task && [...task].length <= 128)
   requireThat(!environment || /^[a-f0-9]{64}$/.test(environment))
+  requireThat(context.safeParse(origin).success)
   const root = binding.root
+  const id = origin.event ? requestId(binding.project_id,'check',inputDigest('event',origin.event)) : undefined
+  const command_digest = id ? inputDigest('check',{task,paths,command,environment,label,origin,cwd:process.cwd()}) : undefined
+  function result(record:Check) {
+    return {evidence_id:record.id,observed:record.observed,exit_code:record.exit_code,
+      ...compare(record,root,environment)}
+  }
+  if (id) {
+    const prior = withProject(binding,p=>{
+      const old = p.lookup(id)?.record
+      if (old) {
+        requireThat(old.kind==='evidence' && old.source==='check' && old.command_digest===command_digest,'CONFLICT',3)
+        return result(old)
+      }
+      p.requireFreshEvent(origin)
+    })
+    if (prior) return prior
+  }
   const before = paths.map(p => {
     const file = resolve(p)
     requireThat(inside(root, file))
@@ -63,12 +81,12 @@ export function check(binding: Binding, task: string, paths: string[], command: 
   const stable = before.every(w => w.stamp && read(root, w.path) === w.sha256 &&
     revision(root, w.path) === w.stamp)
   const record: Check = {
-    ...base(binding.project_id, task, label + ' ' + observed), kind:'evidence', source:'check',
+    ...base(binding.project_id, task, label + ' ' + observed,id), ...origin, command_digest, kind:'evidence', source:'check',
     label, observed, exit_code, watched: stable ? before.map(({path,sha256}) => ({path,sha256})) : [], refs: [],
     observed_at: new Date().toISOString(), environment_digest: environment
   }
   return withProject(binding, p => {
     p.save(record)
-    return {evidence_id:record.id, observed, exit_code, ...compare(record, root, environment)}
+    return result(record)
   })
 }

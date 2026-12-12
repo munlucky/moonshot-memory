@@ -4,6 +4,8 @@ Node.js 24에서 프로젝트별 검사 결과, 독립 인계와 승인한 지�
 
 ## 설치와 시작
 
+실사용은 [검증한 main의 버전별 설치·복원과 여섯 프로젝트 이력 선별](docs/sot/ROLLOUT.md)을 따른다. 아래는 개발용 설치 예시다.
+
 소스 루트에서 `npm ci`, `npm run build`, `npm pack` 순으로 배포 파일을 만든다. 별도 설치 폴더에서 `npm install --offline --no-audit <tgz의 절대 경로>`로 설치한다. 실행 파일은 해당 폴더의 `node_modules/.bin/moonmem`이다. Windows에서는 `moonmem.cmd`를 쓴다. 이 폴더를 PATH에 넣었다면 작업할 프로젝트 루트에서 다음처럼 시작한다.
 
 ```text
@@ -20,7 +22,9 @@ moonmem resume --task T1
 
 ## 세션과 검토
 
-호스트에 stdio 명령으로 node와 설치한 moonshot-memory/dist/cli/main.js의 절대 경로, serve를 각각 등록한다. 기존 동명 등록과 차이를 먼저 확인한다. 작업 루트에서 `moonmem launch codex`처럼 시작한다. 지원 대상 이름은 codex, claude, agy, qwen이다. 프로젝트 전환 시 세션을 다시 연다.
+설치본에서 `moonmem setup codex --dry-run`으로 사용자 MCP 설정과 작업 지침의 변경 대상을 확인한다. `moonmem setup codex --apply <digest>`로 적용한다. `--diagnose`로 파일을 대조하고 새 세션에서 memory_resume을 호출해 확인한다. 원복은 같은 digest로 `moonmem setup codex --restore <digest>`를 실행한다. claude, agy, qwen도 같은 절차를 사용한다. [호스트별 경로와 제한](docs/sot/CLIENTS.md)을 확인한다. 호스트가 등록한 단일 checkout 루트를 MCP roots로 제공하면 직접 연결한다. roots를 제공하지 않으면 launch를 사용한다.
+
+수동 설정 시 호스트에 stdio 명령으로 node와 설치한 moonshot-memory/dist/cli/main.js의 절대 경로, serve를 각각 등록한다. 기존 동명 등록과 차이를 먼저 확인한다. 작업 루트에서 `moonmem launch codex`처럼 시작한다. 지원 대상 이름은 codex, claude, agy, qwen이다. 프로젝트 전환 시 세션을 다시 연다.
 
 Windows의 Codex 0.177.1에서 기본 등록만 하면 도구가 보여도 호출 시 UNBOUND가 발생했다. Codex config.toml의 기존 `[mcp_servers.moonmem]` 항목에 아래 환경 변수 이름을 추가한다. 기존 env_vars가 있으면 목록에 병합한다. 프로젝트별 ID 값은 저장하지 않는다.
 
@@ -81,7 +85,31 @@ moonmem export --ids <위키ID>,<근거ID> --to <공유루트> --dry-run
 moonmem export --ids <위키ID>,<근거ID> --to <공유루트> --digest <검토값>
 ```
 
-첫 응답의 additions 전체와 manifest.missing_source_ids를 확인한다. 자유문에 기밀이나 개인정보가 있으면 전송하지 않는다. 같은 선택을 반복하면 같은 packet_id를 사용한다. 공유 checkout의 커밋과 전송은 사용자가 선택한다. 프로그램은 push하지 않는다.
+첫 응답의 additions 전체와 manifest.missing_source_ids를 확인한다. 자유문에 기밀이나 개인정보가 있으면 전송하지 않는다. 같은 선택을 반복하면 같은 packet_id를 사용한다. 공유 checkout의 커밋과 전송은 사용자가 선택한다. export는 push하지 않는다.
+
+### 개인 원격으로 보내고 복원하기
+
+공유 전용 비공개 저장소에 초기 커밋과 .gitattributes를 준비한다. 두 PC의 깨끗한 checkout에서 같은 이름의 브랜치를 사용한다. 아래 personal은 사용자가 등록한 원격 이름이다. Git 설정에서 실제 주소와 공개 범위를 확인한다. 송신 checkout에는 Git 커밋 작성자 설정이 필요하다. 원격 명령에서도 --to와 --from 기본값은 MOONSHOT_MEMORY_SHARE다.
+
+```text
+moonmem send --ids <위키ID>,<근거ID> --to <공유루트> --remote personal --dry-run
+moonmem send --ids <위키ID>,<근거ID> --to <공유루트> --remote personal --digest <송신검토값>
+```
+
+미리보기에서 원격 이름, 브랜치, HEAD, additions와 누락 근거를 확인한다. 두 번째 명령은 원격 끝을 확인한 뒤 선택한 패킷만 커밋하고 push한다. export로 미리 파일을 만들 필요가 없다. 패킷이 이미 동일하면 unchanged다. 원격이 앞서 있으면 receive 후 다시 검토한다.
+
+수신 PC의 작업 루트에서 동일한 프로젝트 ID를 등록한다. receive는 패킷 추가만 검증해 공유 checkout을 fast-forward하고, 기억 반영 전 pending과 missing_source_ids를 보여준다. 수신할 모든 기록을 검토한 뒤 해당 digest로 다시 실행한다.
+
+```text
+moonmem bind --root . --project <project_id>
+moonmem receive --from <공유루트> --remote personal
+moonmem receive --from <공유루트> --remote personal --trust <수신검토값>
+moonmem doctor
+```
+
+기존 ID의 충돌은 held로 보류한다. 복원 후 recall과 resume으로 확인한다. 원본 세션, 감시 경로, 미전송 근거는 복원되지 않는다. DIRTY_CHECKOUT 또는 NOT_FAST_FORWARD이면 로컬 변경과 분기를 먼저 확인한다. FETCH_FAILED 또는 PUSH_FAILED이면 접속과 권한, 원격 반영 여부를 확인한다. 송신 후 checkout 갱신만 실패했다면 receive로 동기화한다. 네트워크 없이도 로컬 기억 조회는 가능하다.
+
+### 오프라인 패킷 가져오기
 
 수신 PC에서 같은 project_id를 등록한다. 공유 checkout을 clone하거나 git pull --ff-only로 갱신한 후 작업 프로젝트에서 실행한다.
 

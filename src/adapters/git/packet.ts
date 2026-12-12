@@ -21,6 +21,7 @@ function safeText(text: string) {
 
 export function shared(r: RecordV1): asserts r is Shared {
   requireThat(r.producer === 'moonmem-share' && !r.session_id,'INVALID_PACKET')
+  requireThat(!('event' in r) && !('topics' in r) && !('command_digest' in r) && !('basis' in r),'INVALID_PACKET')
   safeText(r.task_id)
   safeText(r.summary)
   if (r.kind === 'evidence') {
@@ -76,7 +77,7 @@ export function prepare(p: Project, ids: string[]) {
     let value
     if (r.kind === 'handoff') {
       value = {...common,id:requestId(project,'memory_handoff',request_id),kind:r.kind,request_id,
-        input_digest:handoffDigest({...r,request_id,refs}),progress:r.progress,next_action:r.next_action,
+        input_digest:handoffDigest({...r,event:undefined,topics:undefined,request_id,refs}),progress:r.progress,next_action:r.next_action,
         failed_attempts:r.failed_attempts}
     } else if (r.kind === 'wiki') {
       value = {...common,id:derived,kind:r.kind,title:r.title,body:r.body,type:r.type,
