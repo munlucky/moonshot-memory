@@ -12,10 +12,13 @@ import { read, recall } from '../../retrieval/query.js'
 import { forServer } from '../../store/bindings.js'
 import { withProject, type Project } from '../../store/project.js'
 import { timing } from '../../diagnostics/timing.js'
-import { withRecall } from '../../store/recall-index.js'
+import { withQuery, type RecallView } from '../../store/recall-index.js'
 
 const services = new Map<string, (p:Project,data:unknown) => Record<string,unknown>>([
-  ['memory_handoff',handoff], ['memory_resume',resume], ['memory_propose',propose],
+  ['memory_handoff',handoff], ['memory_propose',propose]
+])
+const queries = new Map<string, (p:RecallView,data:unknown) => Record<string,unknown>>([
+  ['memory_resume',resume],
   ['memory_read',read], ['memory_recall',recall]
 ])
 
@@ -30,7 +33,8 @@ export async function serve(args: string[]) {
     return {tools:catalog}
   })
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
-    const trace = timing('mcp',services.has(params.name) ? params.name : 'unknown')
+    const query = queries.get(params.name)
+    const trace = timing('mcp',query || services.has(params.name) ? params.name : 'unknown')
     try {
       requireThat(args.length < 2,'UNBOUND',3)
       const binding = trace.measure('binding', () => forServer(args[0]))
@@ -44,14 +48,14 @@ export async function serve(args: string[]) {
         } catch { throw new Fault('UNBOUND',3) }
       }
       const service = services.get(params.name)
-      requireThat(service)
+      requireThat(query || service)
       const validate = (result: Record<string,unknown>) => {
         trace.measure('schema', () => requireThat(outputs.get(params.name)?.(result),'STORE_ERROR',4))
         return result
       }
-      const structuredContent = params.name==='memory_recall'
-        ? withRecall(binding,p=>validate(recall(p,params.arguments ?? {})),trace)
-        : withProject(binding,p=>validate(service(p,params.arguments ?? {})),false,trace)
+      const structuredContent = query
+        ? withQuery(binding,p=>validate(query(p,params.arguments ?? {})),trace)
+        : withProject(binding,p=>validate(service!(p,params.arguments ?? {})),false,trace)
       const response = trace.measure('response', () => ({structuredContent,content:[{type:'text' as const,text:JSON.stringify(structuredContent)}]}))
       trace.finish('ok')
       return response

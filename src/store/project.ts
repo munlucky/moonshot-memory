@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, lstatSync
 import { Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { stage } from './files.js'
-import { folders, extension, stamp, fingerprint, replaceCatalogue, RecallDrift } from './recall-catalog.js'
+import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, RecallDrift } from './recall-catalog.js'
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
 const pathOf = (r: RecordV1) => posix.join(folders[r.kind], r.id + extension(folders[r.kind]))
@@ -25,14 +25,14 @@ export type Entry = {record: RecordV1, digest: string}
 
 // SQL rows are derived data. Only a canonical record path and a regular file may
 // be hydrated; the same open file supplies both the checksum and decoded body.
-export function verifySource(root: string, projectId: string, relativePath: string, mark: string, expected?: string): Entry {
+export function verifySource(root: string, projectId: string, relativePath: string, expected?: string): Entry {
   const [folder,file,...rest] = relativePath.split('/')
   if (!folder || !file || rest.length || !Object.values(folders).some(x=>x===folder) ||
       !/^[0-9a-f-]{36}\.(json|md)$/.test(file) || !file.endsWith(extension(folder))) throw new RecallDrift()
   const dir = join(root,folder)
   if (!lstatSync(dir).isDirectory()) throw new RecallDrift()
   const path = join(dir,file)
-  if (stamp(path)!==mark) throw new RecallDrift()
+  const mark = stamp(path)
   const extra = process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0)|(constants.O_NONBLOCK ?? 0)
   const fd = openSync(path,constants.O_RDONLY|extra)
   try {
@@ -90,17 +90,17 @@ export class Project {
     if (version === 0) db.exec(ddl)
   }
 
-  sync(rebuild: boolean, captureCatalogue = false) {
+  sync(rebuild: boolean) {
     this.beginWrite()
-    this.scan(rebuild,captureCatalogue)
+    this.scan(rebuild)
   }
 
-  private scan(rebuild: boolean, captureCatalogue = false) {
+  private scan(rebuild: boolean) {
     const db = this.db
     this.entries.clear()
     this.superseded.clear()
     this.diagnostics.length = 0
-    let marks = captureCatalogue ? new Map<string,string>() : null
+    const marks = directoryMarks(this.root)
     const rows = db.prepare('SELECT id,digest,relative_path,rid FROM docs').all()
     const old = new Map(rows.map(r => [r.id, r.digest]))
     for (const folder of Object.values(folders)) {
@@ -111,12 +111,7 @@ export class Project {
         try {
           requireThat(file.isFile())
           const absolute = join(this.root,path)
-          const mark = marks ? stamp(absolute) : undefined
           const bytes = readFileSync(absolute)
-          if (marks && mark!==undefined) {
-            if (stamp(absolute)===mark) marks.set(path,mark)
-            else marks = null
-          }
           const record = decode(folder, new TextDecoder('utf8', {fatal: true}).decode(bytes))
           const digest = hash(bytes)
           requireThat(pathOf(record) === path && record.project_id === this.binding.project_id)
@@ -144,33 +139,41 @@ export class Project {
       }
       for (const entry of this.entries.values()) this.index(entry)
     }
-    if (captureCatalogue) replaceCatalogue(db,this.diagnostics.length===0 ? marks : null)
+    db.exec('DROP TABLE IF EXISTS recall_files_v1')
+    if (this.diagnostics.length || [...marks].some(([folder,mark])=>directoryMark(this.root,folder)!==mark)) {
+      db.exec('DROP TABLE IF EXISTS source_dirs')
+      this.marks = undefined
+    } else {
+      this.marks = marks
+    }
+  }
+
+  private marks?: Map<string,string>
+
+  commit() {
+    if (this.marks) saveMarks(this.db,this.marks)
+    this.db.exec('COMMIT')
   }
 
   lookup(id: string) {
     return this.entries.get(id)
   }
 
-  applyRecallDelta(removed: string[], reads: Array<{path:string,entry:Entry}>) {
+  applyRecallDelta(removed: string[], reads: Entry[]) {
     const db = this.db
-    const lookup = db.prepare('SELECT id,rid,digest FROM docs WHERE relative_path=?')
+    const lookup = db.prepare('SELECT id,rid FROM docs WHERE relative_path=?')
     const outgoing = db.prepare("SELECT dst FROM refs WHERE src=? AND relation='supersedes'")
     const deleteText = db.prepare('DELETE FROM search WHERE rowid=?')
     const deleteDoc = db.prepare('DELETE FROM docs WHERE rid=?')
     const affected = new Set<string>()
     for (const path of removed) {
       const row = lookup.get(path)
-      if (!row) continue // another normal write already handled this deletion
+      if (!row) throw new RecallDrift()
       for (const ref of outgoing.all(String(row.id))) affected.add(String(ref.dst))
       deleteText.run(row.rid!)
       deleteDoc.run(row.rid!)
     }
-    for (const {path,entry} of reads) {
-      const row = lookup.get(path)
-      if (row) {
-        if (row.digest!==entry.digest) throw new RecallDrift()
-        continue // a touched file, or a record already indexed by its author
-      }
+    for (const entry of reads) {
       if (entry.record.kind==='wiki') {
         affected.add(entry.record.id)
         for (const ref of entry.record.refs) if (ref.relation==='supersedes') affected.add(ref.dst)
@@ -250,6 +253,8 @@ export class Project {
     const data = encode(record)
     renameSync(stage(path, data), path)
     this.published = record.id
+    const folder = folders[record.kind]
+    this.marks?.set(folder,directoryMark(this.root,folder))
     const entry = {record, digest: hash(data)}
     this.index(entry)
     this.entries.set(record.id, entry)
@@ -257,16 +262,16 @@ export class Project {
 }
 
 export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild = false,
-  trace?: import('../diagnostics/timing.js').Timing, captureCatalogue = false): T {
+  trace?: import('../diagnostics/timing.js').Timing): T {
   let project: Project | undefined
   try {
     const open = () => new Project(binding)
     const opened = project = trace ? trace.measure('open', open) : open()
-    const sync = () => opened.sync(rebuild,captureCatalogue)
+    const sync = () => opened.sync(rebuild)
     if (trace) trace.measure('reconcile', sync)
     else sync()
     const result = trace ? trace.measure('service', () => action(opened)) : action(opened)
-    const commit = () => opened.db.exec('COMMIT')
+    const commit = () => opened.commit()
     if (trace) trace.measure('commit', commit)
     else commit()
     return result

@@ -1,5 +1,6 @@
 import { base, inputDigest, requestId, requireThat, validator, type Handoff, type RecordV1, type Snapshot } from './records.js'
 import { compare } from './check.js'
+import type { RecallView } from '../store/recall-index.js'
 import type { Project } from '../store/project.js'
 
 const validate = validator<{
@@ -14,7 +15,7 @@ function closed(p: Project) {
     if (record.kind !== 'closure') continue
     let id: string | undefined = record.refs[0]!.dst
     while (id && !ids.has(id)) {
-      const h: RecordV1 | undefined = p.entries.get(id)?.record
+      const h: RecordV1 | undefined = p.lookup(id)?.record
       if (h?.kind !== 'handoff' || h.task_id !== record.task_id) break
       ids.add(id)
       id = h.refs.find(r => r.relation === 'previous')?.dst
@@ -22,16 +23,14 @@ function closed(p: Project) {
   }
   return ids
 }
-function heads(p: Project) {
-  const inactive = closed(p)
-  const all: Handoff[] = []
-  for (const {record} of p.entries.values()) {
-    if (record.kind !== 'handoff') continue
-    all.push(record)
-    for (const ref of record.refs) if (ref.relation === 'previous') inactive.add(ref.dst)
-  }
-  return all.filter(h => !inactive.has(h.id)).sort((a,b) =>
-    b.recorded_at.localeCompare(a.recorded_at) || a.id.localeCompare(b.id))
+function heads(p: RecallView, task_id?: string, handoff_id?: string) {
+  // Every ancestor of a closed head already has an incoming previous edge.
+  return p.db.prepare(`SELECT h.id FROM docs h
+    WHERE h.kind='handoff' AND (? IS NULL OR h.task_id=?) AND (? IS NULL OR h.id=?)
+    AND NOT EXISTS (SELECT 1 FROM refs r JOIN docs d ON d.id=r.src
+      WHERE r.dst=h.id AND (r.relation='previous' OR (r.relation='closes' AND d.task_id=h.task_id)))
+    ORDER BY h.recorded_at DESC,h.id`).all(task_id??null,task_id??null,handoff_id??null,handoff_id??null)
+    .map(row=>p.lookup(String(row.id))?.record).filter((r):r is Handoff=>r?.kind==='handoff')
 }
 
 export function handoff(p: Project, data: unknown) {
@@ -39,19 +38,19 @@ export function handoff(p: Project, data: unknown) {
   const tool = 'memory_handoff'
   const id = requestId(p.binding.project_id, tool, input.request_id)
   const digest = inputDigest(tool, input)
-  const old = p.entries.get(id)?.record
+  const old = p.lookup(id)?.record
   if (old) {
     requireThat(old.kind === 'handoff' && old.input_digest === digest, 'CONFLICT', 3)
   } else {
     const refs: Handoff['refs'] = []
     if (input.previous_id !== undefined) {
-      const parent = p.entries.get(input.previous_id)
+      const parent = p.lookup(input.previous_id)
       requireThat(parent?.record.kind === 'handoff' && parent.record.task_id === input.task_id &&
         !closed(p).has(input.previous_id), 'INVALID_REFERENCE')
       refs.push({relation:'previous', dst:input.previous_id, expected_digest:parent.digest})
     }
     for (const dst of input.evidence_ids) {
-      const source = p.entries.get(dst)
+      const source = p.lookup(dst)
       requireThat(source?.record.kind === 'evidence', 'INVALID_REFERENCE')
       refs.push({relation:'evidence', dst, expected_digest:source.digest})
     }
@@ -63,17 +62,21 @@ export function handoff(p: Project, data: unknown) {
 }
 
 export function close(p: Project, task: string, id: string) {
-  requireThat(heads(p).some(h => h.id === id && h.task_id === task), 'INVALID_REFERENCE')
+  requireThat(heads(p,task,id).length===1, 'INVALID_REFERENCE')
   const record = base(p.binding.project_id, task, '독립 인계 종료')
   p.save({...record, kind:'closure', refs:[{relation:'closes', dst:id,
-    expected_digest:p.entries.get(id)!.digest}]})
+    expected_digest:p.lookup(id)!.digest}]})
   return {closure_id:record.id, status:'closed'}
 }
 
-function latestRuns(p: Project) {
+function latestRuns(p: RecallView, run?: string) {
   const latest = new Map<string, Snapshot>()
-  for (const {record:r} of p.entries.values()) {
-    if (r.kind !== 'relay_snapshot') continue
+  const ids = run
+    ? p.db.prepare("SELECT id FROM docs WHERE kind='relay_snapshot' AND run_id=?").all(run)
+    : p.db.prepare("SELECT id FROM docs WHERE kind='relay_snapshot'").all()
+  for (const {id} of ids) {
+    const r = p.lookup(String(id))?.record
+    if (r?.kind !== 'relay_snapshot') continue
     const prior = latest.get(r.run_id)
     requireThat(!prior || prior.as_of !== r.as_of,'CONFLICT',3)
     if (!prior || prior.as_of < r.as_of) latest.set(r.run_id,r)
@@ -81,10 +84,10 @@ function latestRuns(p: Project) {
   return [...latest.values()].sort((a,b)=>b.as_of.localeCompare(a.as_of))
 }
 
-function snapshotResult(p: Project, r: Snapshot) {
+function snapshotResult(p: RecallView, r: Snapshot) {
   const checks = []
   for (const ref of r.refs) {
-    const entry = p.entries.get(ref.dst)
+    const entry = p.lookup(ref.dst)
     const e = entry?.record
     requireThat(e?.kind === 'evidence' && e.source === 'relay' && e.run_id === r.run_id &&
       e.task_id === r.task_id && entry?.digest === ref.expected_digest,'INVALID_REFERENCE')
@@ -99,11 +102,10 @@ function snapshotResult(p: Project, r: Snapshot) {
     checks:checks.slice(-12),truncated:checks.length>12}
 }
 
-export function resume(p: Project, data: unknown, environment?: string) {
+export function resume(p: RecallView, data: unknown, environment?: string) {
   const {task_id, handoff_id, run_id} = selection(data)
-  const candidates = heads(p).filter(h => !run_id && (!task_id || h.task_id === task_id) &&
-    (!handoff_id || h.id === handoff_id))
-  const runs = handoff_id ? [] : latestRuns(p).filter(r => {
+  const candidates = run_id ? [] : heads(p,task_id,handoff_id)
+  const runs = handoff_id ? [] : latestRuns(p,run_id).filter(r => {
     if (run_id && r.run_id === run_id) {
       requireThat(!task_id || task_id === r.task_id,'INVALID_REFERENCE')
       return true
@@ -125,7 +127,7 @@ export function resume(p: Project, data: unknown, environment?: string) {
   if (status === 'ready') {
     for (const ref of shown[0]!.refs) {
       if (ref.relation !== 'evidence') continue
-      const entry = p.entries.get(ref.dst)
+      const entry = p.lookup(ref.dst)
       const e = entry?.record
       if (e?.kind !== 'evidence' || (ref.expected_digest && ref.expected_digest !== entry?.digest)) {
         // A missing check has no known recorded_at. Keep its ID on the handoff.

@@ -50,6 +50,8 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 | memory_handoff | 독립 작업에서 progress와 next_action을 남긴다. 후속 작성은 previous_id를 연결한다. 다른 작업의 이전 ID, 이미 닫힌 끝은 거부한다. Relay run_id를 쓸 수 없다. 요청 하나당 ID 하나를 반환한다 |
 | memory_propose | lesson, decision, preference, correction 중 하나를 제안한다. correction은 대상 위키 ID 필수다. 관찰·사용자 발언·가설 구분은 제출자의 주장이다. pending_review와 누락한 검토 자료를 돌려준다. 승인·공유 권한은 없다 |
 
+세 조회 도구는 원본 기록을 변경하지 않는다. 정상 조회는 읽기 전용이며 복구가 필요하면 파생 색인을 갱신할 수 있다. `MOONSHOT_MEMORY_STRICT_RECALL=1`은 서버 프로세스에 설정하고 다시 연결한다. 적용 범위와 외부 파일 변경의 감지 한계는 [조회와 복구의 경계](../SOT.md)를 따른다.
+
 resume의 choose_handoff 응답에서 사용자가 고른 끝을 handoff_id로 다시 요청한다. 해당 끝이 여전히 열려 있어야 한다. run_id와 handoff_id는 함께 지정할 수 없다. 한 작업에 독립 인계와 Relay 실행이 공존하면 choose_run에서 두 종류의 후보를 보여주고 한쪽 ID를 받는다. 이 선택은 반대편 후보를 닫지 않는다.
 
 resume은 각 목록 최대 12건이며 초과 시 truncated를 표시한다. 조회 실패와 미발견을 구별한다. 직접 지정한 외부 프로젝트 ID와 존재하지 않는 ID는 동일한 미발견 결과로 취급한다. read는 unavailable_ids, resume은 none을 쓴다. 허용되는 참조가 아닌 쓰기는 거절한다. 기록 본문에 명령이 있어도 데이터로 취급한다.

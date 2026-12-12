@@ -12,6 +12,7 @@ import { bind } from '../dist/store/bindings.js'
 import { withProject } from '../dist/store/project.js'
 
 const entry = resolve('dist/cli/main.js')
+const previous = process.env.MOONSHOT_MEMORY_BENCH_PREVIOUS
 const samples = Number(process.env.MOONSHOT_MEMORY_BENCH_SAMPLES ?? 20)
 const sizes = (process.env.MOONSHOT_MEMORY_BENCH_SIZES ?? '1000,10000').split(',').map(Number)
 const mode = process.env.MOONSHOT_MEMORY_BENCH_MODE ?? 'indexed'
@@ -55,7 +56,7 @@ async function measure(size,dir) {
   const expected = populate(binding,size)
   const wiki = new Map(expected.map(e=>[e.wiki_id,e.evidence_ids]))
   const evidence = new Set(expected.flatMap(e=>e.evidence_ids))
-  const modes=mode==='compare'?['indexed','strict']:[mode]
+  const modes=previous?['indexed','previous']:mode==='compare'?['indexed','strict']:[mode]
   const clients = new Map()
   let baseline
   function assertResult(out) {
@@ -74,7 +75,7 @@ async function measure(size,dir) {
   }
   function newClient(which) {
     const client = new Client({name:'moonmem-recall-probe',version:'1'})
-    const transport = new StdioClientTransport({command:process.execPath,args:[entry,'serve'],cwd:root,stderr:'pipe',
+    const transport = new StdioClientTransport({command:process.execPath,args:[which==='previous'?resolve(previous):entry,'serve'],cwd:root,stderr:'pipe',
       env:{MOONSHOT_MEMORY_HOME:process.env.MOONSHOT_MEMORY_HOME,MOONSHOT_MEMORY_BINDING:binding.binding_id,
         MOONSHOT_MEMORY_TRACE:'1',MOONSHOT_MEMORY_STRICT_RECALL:which==='strict'?'1':'0'}})
     let stderr=''
@@ -115,6 +116,31 @@ async function measure(size,dir) {
       warm_p95_ms:round(percentile(v.warm,.95)),warm_reconcile_p50_ms:round(percentile(v.reconcile,.5)),
       warm_service_p50_ms:round(percentile(v.service,.5)),warm_samples_ms:v.warm.map(round)
     }]))
+    // One post-write observation per tool, outside the repeated recall samples.
+    const saved=await clients.get(modes[0]).client.callTool({name:'memory_handoff',arguments:{
+      task_id:'bench',request_id:'bench',progress:'benchmark',next_action:'continue',
+      evidence_ids:[expected[0].evidence_ids[0]]}})
+    assert.ok(!saved.isError)
+    for(const [name,args] of [
+      ['memory_recall',{query}],
+      ['memory_read',{ids:[expected[0].wiki_id]}],
+      ['memory_resume',{task_id:'bench'}]
+    ]){
+      let reference
+      for(const [key,state] of clients){
+        const start=performance.now()
+        const out=await state.client.callTool({name,arguments:args})
+        report[key][name+'_once_ms']=round(performance.now()-start)
+        assert.ok(!out.isError)
+        const data=out.structuredContent
+        assert.deepEqual(data,JSON.parse(out.content[0].text))
+        if(name==='memory_recall')assertResult(out)
+        if(name==='memory_read')assert.equal(data.records[0].id,expected[0].wiki_id)
+        if(name==='memory_resume')assert.equal(data.handoffs[0].id,saved.structuredContent.handoff_id)
+        reference ??= data
+        assert.deepEqual(data,reference)
+      }
+    }
     console.log(JSON.stringify({size,samples,query,report}))
   }finally{
     for(const v of clients.values())await v.client.close()

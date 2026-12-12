@@ -9,9 +9,14 @@ import { DatabaseSync } from 'node:sqlite'
 import { base, hash, reviewDigest } from '../dist/domain/records.js'
 import { bind } from '../dist/store/bindings.js'
 import { encode, withProject } from '../dist/store/project.js'
-import { stamp } from '../dist/store/recall-catalog.js'
-import { withRecall } from '../dist/store/recall-index.js'
-import { recall } from '../dist/retrieval/query.js'
+import { directoryMark } from '../dist/store/recall-catalog.js'
+import { withQuery } from '../dist/store/recall-index.js'
+import { check } from '../dist/domain/check.js'
+import { handoff, resume, close } from '../dist/domain/handoffs.js'
+import { propose, review, approve } from '../dist/domain/knowledge.js'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { read, recall } from '../dist/retrieval/query.js'
 
 function fixture(t) {
   const temp=mkdtempSync(join(tmpdir(),'moonmem-recall-index-'))
@@ -33,7 +38,7 @@ function fixture(t) {
   const source=join(home,'projects',binding.project_id)
   const dbPath=join(source,'index.sqlite')
   return {binding,dbPath,source,root,home,
-    fast:query=>withRecall(binding,v=>recall(v,query)),
+    fast:query=>withQuery(binding,v=>recall(v,query)),
     strict:query=>withProject(binding,v=>recall(v,query)),
     seed:(...rows)=>withProject(binding,p=>{for(const row of rows)p.save(row)})
   }
@@ -63,7 +68,7 @@ test('warm recall reads an indexed snapshot while another connection holds the w
   f.seed(evidence,other,record)
   const scoped={query:'캐시',task_id:'task A',limit:1}
   const expected=f.strict(scoped)
-  assert.deepEqual(f.fast(scoped),expected) // bootstrap, also exercises old v1 stores
+  assert.deepEqual(f.fast(scoped),expected)
   const db=new DatabaseSync(f.dbPath)
   try {
     db.exec('BEGIN IMMEDIATE')
@@ -134,7 +139,7 @@ test('source digest checks still reject stale cache hits, including a misleading
   try {
     // Simulate an already trusted timestamp. Candidate/source verification must
     // still check the content rather than returning stale indexed evidence.
-    db.prepare('UPDATE recall_files_v1 SET stamp=? WHERE path=?').run(stamp(file),'evidence/'+e.id+'.json')
+    db.prepare('UPDATE source_dirs SET mark=? WHERE folder=?').run(directoryMark(f.source,'evidence'),'evidence')
     const changed=f.fast(q)
     assert.deepEqual(changed.evidence,[])
     assert.deepEqual(changed.missing_source_ids,[e.id])
@@ -172,4 +177,70 @@ test('missing and incomplete derived indexes recover on first recall without a m
   assert.deepEqual(f.fast(q),ready)
   rmSync(f.dbPath)
   assert.deepEqual(f.fast(q),ready)
+})
+
+test('normal writes leave all three queries read-only without directory enumeration',t=>{
+  const f=fixture(t)
+  const query={query:'lookup'}
+  f.fast(query)
+  function indexed(action) {
+    const phases=[]
+    const trace={measure(name,run){phases.push(name);return run()}}
+    const listing=t.mock.method(fs,'readdirSync')
+    syncBuiltinESMExports()
+    try {
+      const result=withQuery(f.binding,action,trace)
+      assert.equal(listing.mock.callCount(),0)
+      assert.ok(!phases.includes('commit'))
+      return result
+    } finally {
+      listing.mock.restore()
+      syncBuiltinESMExports()
+    }
+  }
+  const {evidence_id:id}=check(f.binding,'T',[],[process.execPath,'-v'],undefined,'lookup')
+  assert.equal(indexed(p=>recall(p,query)).evidence[0].id,id)
+  const {handoff_id:head}=withProject(f.binding,p=>handoff(p,{task_id:'T',request_id:'h',
+    progress:'progress',next_action:'continue',evidence_ids:[id]}))
+  assert.equal(indexed(p=>resume(p,{task_id:'T'})).checks[0].id,id)
+  const {proposal_id:note}=withProject(f.binding,p=>propose(p,{task_id:'T',request_id:'p',
+    kind:'decision',basis:'observed',claim:'lookup decision',evidence_ids:[id]}))
+  assert.equal(indexed(p=>recall(p,query)).wiki.length,0)
+  const {wiki_id:wiki}=withProject(f.binding,p=>approve(p,note,review(p,note).digest))
+  assert.equal(indexed(p=>recall(p,query)).wiki[0].id,wiki)
+  assert.equal(indexed(p=>read(p,{ids:[wiki]})).records[0].id,wiki)
+  withProject(f.binding,p=>close(p,'T',head))
+  assert.equal(indexed(p=>resume(p,{})).status,'none')
+  withProject(f.binding,p=>p.deleteRecord(wiki,p.deleteRecord(wiki).digest))
+  assert.equal(indexed(p=>recall(p,query)).wiki.length,0)
+  assert.deepEqual(indexed(p=>read(p,{ids:[wiki]})).unavailable_ids,[wiki])
+})
+
+test('read window stays bounded and ordered for equal timestamps and unrelated sessions',t=>{
+  const f=fixture(t)
+  const events=Array.from({length:7},(_,i)=>({...checked(f.binding,'item '+i),session_id:'S',
+    recorded_at:'2026-01-01T00:00:00.000Z'})).sort((a,b)=>a.id.localeCompare(b.id))
+  f.seed(...events,{...events[3],id:randomUUID(),session_id:'other'})
+  const result=withQuery(f.binding,p=>read(p,{ids:[events[3].id],window:2}))
+  assert.deepEqual(result.records.map(r=>r.id),[3,1,2,4,5].map(i=>events[i].id))
+})
+
+test('upgrade from the file catalogue and recover a rolled-back writer after publication',t=>{
+  const f=fixture(t)
+  const old=checked(f.binding,'upgrade original')
+  const fresh=checked(f.binding,'upgrade pending')
+  f.seed(old)
+  const db=new DatabaseSync(f.dbPath)
+  try {
+    db.exec(`DROP TABLE source_dirs;
+      CREATE TABLE recall_files_v1(path TEXT PRIMARY KEY,stamp TEXT NOT NULL) STRICT, WITHOUT ROWID`)
+    assert.equal(f.fast({query:'upgrade'}).evidence[0].id,old.id)
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM source_dirs').get().n,6)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='recall_files_v1'").get(),undefined)
+    db.exec("CREATE TRIGGER pause_index BEFORE INSERT ON docs BEGIN SELECT RAISE(ABORT,'stop'); END")
+    assert.throws(()=>f.seed(fresh),{code:'INDEX_PENDING'})
+    db.exec('DROP TRIGGER pause_index')
+    assert.equal(f.fast({query:'pending'}).evidence[0].id,fresh.id)
+    assert.deepEqual(f.fast({query:'upgrade'}),f.strict({query:'upgrade'}))
+  } finally {db.close()}
 })

@@ -15,40 +15,51 @@ export function stamp(path: string) {
   return fingerprint(s)
 }
 
-export function inventory(root: string) {
-  const files = new Map<string,string>()
-  for (const folder of Object.values(folders)) {
-    const dir = join(root,folder)
-    if (!lstatSync(dir).isDirectory()) throw new RecallDrift()
-    for (const entry of readdirSync(dir,{withFileTypes:true})) {
-      if (!entry.name.endsWith(extension(folder))) continue
-      if (!entry.isFile()) throw new RecallDrift()
-      files.set(posix.join(folder,entry.name),stamp(join(dir,entry.name)))
+// Directory identity detects publications and removals without visiting every file.
+export function directoryMark(root: string, folder: string) {
+  const stat = lstatSync(join(root,folder),{bigint:true})
+  if (!stat.isDirectory()) throw new RecallDrift()
+  return fingerprint(stat)
+}
+
+export function directoryMarks(root: string) {
+  return new Map<string,string>(Object.values(folders).map(folder=>[folder,directoryMark(root,folder)]))
+}
+
+export function changedFolders(db: DatabaseSync, root: string) {
+  const saved = new Map(db.prepare('SELECT folder,mark FROM source_dirs').all().map(r=>[r.folder,r.mark]))
+  const changed: string[] = []
+  for (const [folder,mark] of directoryMarks(root)) {
+    if (!saved.has(folder)) throw new RecallDrift()
+    if (saved.get(folder)!==mark) changed.push(folder)
+  }
+  return changed
+}
+
+export function saveMarks(db: DatabaseSync, marks: Map<string,string>) {
+  db.exec('CREATE TABLE IF NOT EXISTS source_dirs(folder TEXT PRIMARY KEY,mark TEXT NOT NULL) STRICT, WITHOUT ROWID')
+  db.exec('CREATE INDEX IF NOT EXISTS by_kind_run ON docs(kind,run_id,recorded_at)')
+  const up = db.prepare('INSERT INTO source_dirs VALUES (?,?) ON CONFLICT(folder) DO UPDATE SET mark=excluded.mark WHERE mark<>excluded.mark')
+  for (const [folder,mark] of marks) up.run(folder,mark)
+}
+
+export function pathDelta(db: DatabaseSync, root: string) {
+  const added: string[] = []
+  const removed: string[] = []
+  const marks = new Map<string,string>()
+  const paths = db.prepare('SELECT relative_path FROM docs WHERE relative_path GLOB ?')
+  for (const folder of changedFolders(db,root)) {
+    const mark = directoryMark(root,folder)
+    const known = new Set(paths.all(folder+'/*').map(row=>String(row.relative_path)))
+    for (const file of readdirSync(join(root,folder),{withFileTypes:true})) {
+      if (!file.name.endsWith(extension(folder))) continue
+      if (!file.isFile()) throw new RecallDrift()
+      const path = posix.join(folder,file.name)
+      if (!known.delete(path)) added.push(path)
     }
+    for (const path of known) removed.push(path)
+    if (added.length+removed.length>128 || directoryMark(root,folder)!==mark) throw new RecallDrift()
+    marks.set(folder,mark)
   }
-  return files
-}
-
-const table = 'recall_files_v1'
-
-export function readCatalogue(db: DatabaseSync) {
-  if (!db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?").get(table)) throw new RecallDrift()
-  return new Map(db.prepare('SELECT path,stamp FROM '+table).all().map(x=>[String(x.path),String(x.stamp)]))
-}
-
-export function replaceCatalogue(db: DatabaseSync, files: Map<string,string>|null) {
-  if (!files) {
-    db.exec('DROP TABLE IF EXISTS '+table)
-    return
-  }
-  db.exec('CREATE TABLE IF NOT EXISTS '+table+' (path TEXT PRIMARY KEY, stamp TEXT NOT NULL) STRICT, WITHOUT ROWID')
-  db.exec('DELETE FROM '+table)
-  updateCatalogue(db,[],files)
-}
-
-export function updateCatalogue(db: DatabaseSync, removed: string[], changed: Map<string,string>) {
-  const del = db.prepare('DELETE FROM '+table+' WHERE path=?')
-  const up = db.prepare('INSERT INTO '+table+'(path,stamp) VALUES (?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp')
-  for (const path of removed) del.run(path)
-  for (const [path,mark] of changed) up.run(path,mark)
+  return {added,removed,marks}
 }

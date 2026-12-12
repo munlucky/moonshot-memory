@@ -25,7 +25,7 @@ research/는 조사 이력이다. v0 스키마, 전역 MEMORY.md, 직접 경로 
 
 ## 3. 사용자 흐름과 CLI 계약
 
-아래는 구현할 명령이다. 설치된 명령으로 간주하지 않는다.
+저장소의 CLI가 지원하는 명령이다. 설치 여부는 실행 환경에서 확인한다. `handoff`, `propose`, `recall`, `read`는 [MCP 입력 스키마](sot/mcp-tools.v1.json)에 맞는 JSON을 표준 입력으로 받는다.
 
 ```text
 moonmem init
@@ -34,11 +34,17 @@ moonmem doctor
 moonmem launch <codex|claude|agy|qwen>
 moonmem serve [binding-id]
 moonmem check --task T1 --watch src/cache.ts --watch test/cache.ts -- npm test
+moonmem handoff
 moonmem resume --task T1
+moonmem recall
+moonmem read
+moonmem propose
 moonmem close --task T1 --head <handoff-id>
 moonmem relay import --run <run-id> --task T1
 moonmem review <proposal-id>
 moonmem approve <proposal-id> --digest <review-digest>
+moonmem delete <id> --json
+moonmem delete <id> --digest <confirmation-digest> --json
 moonmem reindex
 moonmem export --ids <ids> --dry-run
 moonmem export --ids <ids> --digest <export-digest>
@@ -71,8 +77,8 @@ bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 bindin
 
 | 공통 필드 및 종류 | v1 원본 필드 |
 |---|---|
-| 전체 | schema_version=1, id, project_id, kind, recorded_at, producer, summary, refs[]. 선택 task_id, run_id, session_id. refs는 relation, dst, 선택 expected_digest를 가진다 |
-| evidence | source(check, relay, statement), label, observed_at. 검사에는 observed, exit_code, watched[{path,sha256}], 선택 environment_digest. Relay에는 event_id, attempt_id, slice_id, phase 등 원문에 존재하는 키만 추가 |
+| 전체 | schema_version=1, id, project_id, kind, recorded_at, producer, summary, refs[], task_id가 필수다. Relay 기록에는 run_id가 필요하고 session_id는 선택 사항이다. refs는 relation, dst, 선택 expected_digest를 가진다 |
+| evidence | source(check, relay), label, observed_at. 검사에는 observed, exit_code, watched[{path,sha256}], 선택 environment_digest. Relay에는 event_id, attempt_id, slice_id, phase 등 원문에 존재하는 키만 추가 |
 | handoff | task_id, request_id, input_digest, progress, next_action, failed_attempts[]. evidence와 previous 참조를 기록 |
 | note | task_id, request_id, input_digest, category(제안 kind), basis, claim, 선택 target_id. 근거는 evidence 참조 |
 | wiki | type, title, verified[{by,at}], review_digest, 본문. proposal, evidence, supersedes로 연결 |
@@ -86,14 +92,28 @@ bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 bindin
 1. 네 stdio 프로세스가 동시에 쓸 수 있다. 프로젝트 DB에서 BEGIN IMMEDIATE로 파일 확정과 색인 변경을 직렬화한다. WAL은 로컬 한정, busy_timeout은 2초다. 잠금 실패는 BUSY로 알린다. 재색인도 같은 DB를 잠그고 테이블을 다시 채운다. 열린 DB 파일을 교체하지 않는다.
 2. MCP 쓰기 ID는 UUIDv5로 결정한다. namespace는 project_id UUID, name은 [도구명, request_id]의 공백 없는 UTF-8 JSON이다. 새 프로젝트의 project_id는 최초 bind 시 UUIDv4로 발급하고 다른 PC에는 같은 값을 등록한다. 같은 ID의 원본이 있으면 input_digest가 같은 요청만 기존 결과로 반환한다. 동일 키의 다른 본문은 CONFLICT다. 다른 레코드는 UUIDv4를 기본으로 한다. Relay 중복 키는 별도 계약을 따른다.
 3. 같은 디렉터리에 임시 파일 작성 → flush → 최종 경로 확정 → docs, refs, search 갱신 → DB commit. 파일 확정 후 실패하면 저장 ID와 INDEX_PENDING을 반환한다. 재시도는 미색인 원본도 검사한다. 두 저장 매체가 함께 롤백된다고 가정하지 않는다.
-4. 시작·가져오기·명시적 reindex에서 파일과 색인 차이를 복구한다. 잘못된 파일은 원본을 보존하고 진단 목록에 남긴다. 조회 시 파일 누락·해시 불일치면 색인의 오래된 본문을 반환하지 않는다. 색인 삭제 후 원본에서 승인·대체·인계·참조와 검색 결과를 재현해야 한다.
+4. 쓰기와 가져오기 전에 전체 원본을 대조한다. doctor도 전체 대조 후 진단 목록을 반환한다. reindex는 파생 색인을 다시 만든다. 서버 시작만으로 전체 대조를 실행하지 않는다. 잘못된 파일은 원본을 보존하고 진단 목록에 남긴다. 조회 시 파일 누락·해시 불일치면 색인의 오래된 본문을 반환하지 않는다. 색인 삭제 후 원본에서 승인·대체·인계·참조와 검색 결과를 재현해야 한다.
 5. 보관은 사용자가 삭제할 때까지다. 삭제는 CLI에서 대상과 참조 영향을 확인받은 뒤 수행한다. 파생 색인을 다시 만들고 사라진 근거의 영향과 Git·백업 사본을 알린다. 원격 사본 삭제를 보장하지 않는다.
 
-### 정상 조회의 파생 색인
+### 조회와 복구의 경계
 
-memory_recall의 기본 경로는 기존 SQLite 색인에서 독립적으로 후보를 고른 뒤, 반환할 원본과 참조 근거를 읽어 기존 SHA-256 및 프로젝트 경계와 대조한다. 읽기 중에는 검증된 상태의 색인 스냅샷을 사용한다. 원본 위치와 메타데이터는 변경 후보를 찾기 위한 신호이며 승인·무결성의 근거로 사용하지 않는다. 이 목록은 원본이 아닌 재생성 가능한 로컬 파생 자료다.
+CLI와 MCP의 세 조회 도구는 [withQuery](../src/store/recall-index.ts)를 공유한다. 정상 조회는 SQLite 읽기 전용 스냅샷에서 여섯 디렉터리의 변경 표지만 비교한다. 원본 파일을 열거하지 않으며 쓰기 잠금을 요청하지 않는다. 선택한 원본과 근거는 경로, 프로젝트, SHA-256을 검증하고 같은 요청 안에서 재사용한다.
 
-정상적인 소수 파일 추가·삭제·단순 터치는 파생 행만 갱신한다. 파일이 훼손됐거나 불확실한 경우, 색인 결손 또는 대량 변경, 파생 목록이 없는 이전 설치의 첫 조회는 기존 전체 대조 경로를 사용한다. 외부 원본 수정으로 이전에 확인한 digest가 달라지면 새로운 승인으로 간주하지 않는다. 쓰기·승인·삭제 도구와 기존 질의·응답 형식은 그대로다. MOONSHOT_MEMORY_STRICT_RECALL=1이면 비교·복구 목적으로 기존 전체 대조를 강제할 수 있다.
+| 조회 | SQLite에서 고르는 범위 | 원본 대조 범위 |
+|---|---|---|
+| `recall` | docs와 search 건수를 확인한 뒤 승인 위키와 근거를 독립 검색 | 계층별 검색 결과와 위키가 참조한 근거. 동일 근거의 감시 파일 비교는 요청당 한 번 |
+| `read` | 요청 ID를 먼저 찾고 같은 세션의 앞뒤 사건을 각각 window까지 선택 | 요청 기록, 주변 사건 및 반환에 필요한 근거 |
+| `resume` | 후속 인계나 종료 참조가 없는 인계와 Relay 사본. run_id 지정 시 해당 실행만, handoff_id 지정 시 Relay 제외 | 인계 후보와 실행별 최신 as_of를 판별할 사본, 단일 작업을 이어갈 때 필요한 근거 |
+
+[기본 DDL](sot/index.sql)은 SQLite v1을 초기화한다. [디렉터리 표지 관리 코드](../src/store/recall-catalog.ts)는 기존 v1에도 `source_dirs(folder, mark)` 테이블과 `by_kind_run` 색인을 생성한다. 전체 대조 시 종전 `recall_files_v1`을 제거한다. 정상 쓰기는 표지와 색인을 같은 트랜잭션에서 확정한다. 표지는 변경 감지에만 사용한다.
+
+| 조건 | 처리 |
+|---|---|
+| 파일 확정 후 저장 중단 또는 외부 추가·삭제로 표지 변경 | 쓰기 잠금을 얻은 뒤 다시 확인한다. 변경된 디렉터리만 열거하고 추가·삭제 합계 128건 이하는 해당 행과 위키 대체 상태를 갱신한다. |
+| 이전 설치 등으로 표지 누락, 128건 초과, 증분 처리 실패, 검색 건수 불일치 또는 선택한 원본 검증 실패 | 전체 대조한다. 진단 대상이 남거나 대조 도중 디렉터리가 바뀌면 표지를 유지하지 않아 다음 조회도 전체 대조할 수 있다. |
+| `MOONSHOT_MEMORY_STRICT_RECALL=1` | 세 조회 도구 모두 전체 대조를 강제한다. |
+
+파일 내용을 외부에서 직접 덮어쓰면 디렉터리 표지가 바뀌지 않을 수 있다. 이때 선택되지 않은 파일의 훼손은 즉시 감지하지 못한다. 외부 복원 후에는 doctor로 진단하고 필요하면 reindex를 실행한다. 기존 digest와 다른 본문은 승인하지 않는다.
 
 ## 5. 경험 수집과 장기 지식
 
@@ -120,14 +140,20 @@ dry-run digest가 검토 후 달라지면 내보내기를 중단한다. 커밋�
 
 ## 8. 구현 순서와 종료 조건
 
-### 이번 MVP 마감
+### Windows 로컬 MVP 마감 기준
 
-기준 커밋 `3ca0785`의 구현을 검토하고 다음 항목을 모두 충족하면 로컬 MVP를 마감한다. 판정과 실행 근거는 [수용 기록](../research/ACCEPTANCE.md)에 남긴다.
+기준 커밋 `3ca0785`에서 시작한 로컬 MVP 검수는 다음 기준으로 마감했다. 당시 판정과 실행 근거는 [수용 기록](../research/ACCEPTANCE.md)에 보존한다.
 
 1. 확인된 구현 결함과 P0 재현 옵션 오류를 수정하고 회귀 시험을 추가한다. 원본 무결성, 명시적 승인, 프로젝트 바인딩, MCP v1과 오프라인 설치 계약을 유지한다.
 2. CLI 명령과 stdio MCP 요청별로 전체 시간과 주요 서비스 단계의 시간을 측정할 수 있게 한다. 기본은 꺼짐이다. 켰을 때도 입력·본문·경로·인증정보를 노출하지 않는다. 성공과 오류 모두에서 기존 출력, 종료 코드와 SDK 전용 stdout을 보존한다. Windows 호스트가 stderr를 숨기면 opt-in 파일 모드로 같은 안전한 진단을 데이터 홈의 제한된 로컬 파일에서 확인한다.
 3. Windows 진단 예시와 Codex, Claude Code, agy, Qwen Code 각각의 연결·바인딩·확인 절차를 제공한다.
 4. 계약 검사, 타입 검사, 빌드, 일반 시험, 실제 stdio 및 패키지 시험, P0의 Node·Python 시험, 오프라인 의존성 검사와 Git 공백 검사를 모두 통과한다.
+
+### 조회 최적화 검증
+
+[회귀 시험](../test/recall-index.test.mjs)은 정상 쓰기 직후 파일 열거와 쓰기 커밋이 없는지, 이전 색인 전환과 저장 중단 복구가 가능한지 확인한다. [공유 시험](../test/share.test.mjs)은 Git 수신과 신뢰 승인 후 첫 검색을 확인한다.
+
+[동일 데이터 비교 결과](../research/P4.md)에서 직전 커밋 `2a43b7d` 대비 1만 건의 반복 검색 p95는 365.5ms에서 19.8ms로 감소했다. Windows 로컬 MCP stdio에서 버전별 20회 측정했다. 저장 직후 검색, 상세 조회, 작업 복원은 각각 한 번 측정했다. 최초 전환 비용, 대규모 Relay 이력과 실제 운영 부하에 대한 보장은 포함하지 않는다.
 
 ### 후속 출시 평가
 

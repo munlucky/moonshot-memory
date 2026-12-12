@@ -1,36 +1,45 @@
 import { validator, type RecordV1 } from '../domain/records.js'
 import { compare } from '../domain/check.js'
-import type { Project } from '../store/project.js'
 import type { RecallView } from '../store/recall-index.js'
 
 type Query = {query:string, task_id?:string, run_id?:string, limit?:number, include_superseded?:boolean}
 const query = validator<Query>('memory_recall')
 const selection = validator<{ids:string[], window?:number}>('memory_read')
 
-function inspect(p: RecallView, r: RecordV1, missing: Set<string>, conflicts: Set<string>) {
-  const refs = r.refs.filter(ref => ref.relation === 'evidence')
-  const base = {id:r.id,kind:r.kind,summary:r.summary,review:p.review(r),
-    recorded_at:r.recorded_at,source_ids:refs.map(ref => ref.dst)}
-  if (r.kind === 'evidence') {
-    return {...base,observed:r.observed,...compare(r,p.binding.root)}
+function inspector(p: RecallView) {
+  const comparisons = new Map<string,ReturnType<typeof compare>>()
+  function checked(record: Extract<RecordV1,{kind:'evidence'}>) {
+    const prior = comparisons.get(record.id)
+    if (prior) return prior
+    const result = compare(record,p.binding.root)
+    comparisons.set(record.id,result)
+    return result
   }
-  const states = refs.map(ref => {
-    const source = p.lookup(ref.dst)
-    if (source?.record.kind !== 'evidence') {
-      missing.add(ref.dst)
-      return 'unknown'
+  return function inspect(r: RecordV1, missing: Set<string>, conflicts: Set<string>) {
+    const refs = r.refs.filter(ref => ref.relation === 'evidence')
+    const base = {id:r.id,kind:r.kind,summary:r.summary,review:p.review(r),
+      recorded_at:r.recorded_at,source_ids:refs.map(ref => ref.dst)}
+    if (r.kind === 'evidence') {
+      return {...base,observed:r.observed,...checked(r)}
     }
-    if (ref.expected_digest && ref.expected_digest !== source.digest) {
-      conflicts.add('근거 해시 불일치 ' + ref.dst)
-      return 'unknown'
-    }
-    return compare(source.record,p.binding.root).comparison
-  })
-  if (r.kind !== 'wiki' || !refs.length)
-    return {...base,comparison:'not_applicable',reason:'파일 비교 대상 아님'}
-  if (states.includes('changed')) return {...base,comparison:'changed',reason:'근거의 감시 범위 변경'}
-  if (states.includes('unknown')) return {...base,comparison:'unknown',reason:'근거 또는 비교 범위 확인 불가'}
-  return {...base,comparison:'matched',reason:'근거의 감시 범위 일치'}
+    const states = refs.map(ref => {
+      const source = p.lookup(ref.dst)
+      if (source?.record.kind !== 'evidence') {
+        missing.add(ref.dst)
+        return 'unknown'
+      }
+      if (ref.expected_digest && ref.expected_digest !== source.digest) {
+        conflicts.add('근거 해시 불일치 ' + ref.dst)
+        return 'unknown'
+      }
+      return checked(source.record).comparison
+    })
+    if (r.kind !== 'wiki' || !refs.length)
+      return {...base,comparison:'not_applicable',reason:'파일 비교 대상 아님'}
+    if (states.includes('changed')) return {...base,comparison:'changed',reason:'근거의 감시 범위 변경'}
+    if (states.includes('unknown')) return {...base,comparison:'unknown',reason:'근거 또는 비교 범위 확인 불가'}
+    return {...base,comparison:'matched',reason:'근거의 감시 범위 일치'}
+  }
 }
 
 function search(p: RecallView, input: Query, kind: 'wiki'|'evidence') {
@@ -50,11 +59,13 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence') {
 
 export function recall(p: RecallView, data: unknown) {
   const input = query(data)
+  p.checkSearch?.()
+  const inspect = inspector(p)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
   function layer(kind:'wiki'|'evidence') {
     try {
-      return search(p,input,kind).map(r => inspect(p,r,missing,conflicts))
+      return search(p,input,kind).map(r => inspect(r,missing,conflicts))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') throw error
       return undefined
@@ -67,32 +78,35 @@ export function recall(p: RecallView, data: unknown) {
     missing_source_ids:[...missing].slice(0,12)}
 }
 
-export function read(p: Project, data: unknown) {
+export function read(p: RecallView, data: unknown) {
   const {ids,window=0} = selection(data)
   const requested: RecordV1[] = []
   const unavailable_ids: string[] = []
   for (const id of ids) {
-    const r = p.entries.get(id)?.record
+    const r = p.lookup(id)?.record
     if (!r || r.kind === 'closure' || r.kind === 'relay_snapshot') unavailable_ids.push(id)
     else requested.push(r)
   }
   const selected = new Set(requested)
   for (const r of requested) {
     if (!window || !r.session_id) continue
-    const events = p.db.prepare(`SELECT id FROM docs WHERE session_id=? AND kind IN ('evidence','handoff','note')
-      ORDER BY recorded_at,id`).all(r.session_id)
-    const i = events.findIndex(row => row.id === r.id)
-    if (i < 0) continue
-    for (const row of events.slice(Math.max(i-window,0),i+window+1)) {
-      const event = p.entries.get(String(row.id))
+    if (r.kind==='wiki') continue
+    const adjacent = (before:boolean) => p.db.prepare(`SELECT id FROM docs
+      WHERE session_id=? AND kind IN ('evidence','handoff','note')
+      AND (recorded_at,id) ${before?'<':'>'} (?,?)
+      ORDER BY ${before?'recorded_at DESC,id DESC':'recorded_at,id'} LIMIT ?`)
+      .all(r.session_id!,r.recorded_at,r.id,window)
+    for (const row of [...adjacent(true).reverse(),...adjacent(false)]) {
+      const event = p.lookup(String(row.id))
       if (event) selected.add(event.record)
     }
   }
+  const inspect = inspector(p)
   const records = [...selected].slice(0,12).map(r => {
     const body = r.kind === 'wiki' ? r.body : r.kind === 'handoff'
       ? [r.progress,...r.failed_attempts,r.next_action].join('\n') : r.summary
     const chars = [...body]
-    return {...inspect(p,r,new Set(),new Set()),excerpt:chars.slice(0,1600).join(''),truncated:chars.length>1600}
+    return {...inspect(r,new Set(),new Set()),excerpt:chars.slice(0,1600).join(''),truncated:chars.length>1600}
   })
   return {records,unavailable_ids,truncated:selected.size > records.length || records.some(r => r.truncated)}
 }

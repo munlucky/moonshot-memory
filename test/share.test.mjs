@@ -8,9 +8,9 @@ import { base } from '../dist/domain/records.js'
 import { handoff } from '../dist/domain/handoffs.js'
 import { propose, review, approve } from '../dist/domain/knowledge.js'
 import { bind } from '../dist/store/bindings.js'
-import { withProject } from '../dist/store/project.js'
+import { Project, withProject } from '../dist/store/project.js'
 import { recall } from '../dist/retrieval/query.js'
-import { withRecall } from '../dist/store/recall-index.js'
+import { withQuery } from '../dist/store/recall-index.js'
 
 test('offline Git checkout, packet integrity, explicit trust and omitted evidence', t => {
   const root = mkdtempSync(resolve('p1-share-'))
@@ -115,7 +115,10 @@ test('offline Git checkout, packet integrity, explicit trust and omitted evidenc
   // normal import + trust must see both the newly shared wiki and its links.
   process.env.MOONSHOT_MEMORY_HOME = join(root,'homeB')
   const fresh = {query:'동기화전환'}
-  const live = ()=>withRecall(receiver,p=>recall(p,fresh))
+  const live = ()=>withQuery(receiver,p=>{
+    assert.ok(!(p instanceof Project),'normal import must not force a full scan')
+    return recall(p,fresh)
+  })
   for(let i=0;i<2;i++) {
     const empty=live()
     assert.deepEqual(empty.evidence,[])

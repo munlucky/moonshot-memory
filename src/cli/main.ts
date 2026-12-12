@@ -12,7 +12,7 @@ import { importRun } from '../adapters/relay/import.js'
 import { launch } from './launch.js'
 import { exportPacket, importPackets } from '../adapters/git/share.js'
 import { timing } from '../diagnostics/timing.js'
-import { withRecall } from '../store/recall-index.js'
+import { withQuery } from '../store/recall-index.js'
 
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
@@ -61,7 +61,11 @@ function main() {
     return result
   }
   const input = ['handoff','propose','read','recall'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
-  if (cmd === 'recall') return withRecall(binding,p=>recall(p,input),trace)
+  if (cmd === 'recall') return withQuery(binding,p=>recall(p,input),trace)
+  if (cmd === 'read') return withQuery(binding,p=>read(p,input),trace)
+  if (cmd === 'resume') return withQuery(binding,p=>resume(p, {...(task !== undefined && {task_id:task}),
+        ...(values.run !== undefined && {run_id:values.run}),
+        ...(head !== undefined && {handoff_id:head})}, environment),trace)
   return withProject(binding, p => {
     switch (cmd) {
       case 'delete': return p.deleteRecord(positionals[0]!,values.digest)
@@ -74,15 +78,11 @@ function main() {
         requireThat(values.from && values.trust !== '')
         return importPackets(p,values.from,values.trust)
       case 'propose': return propose(p,input)
-      case 'read': return read(p,input)
       case 'review': return review(p,positionals[0]!)
       case 'approve':
         requireThat(values.digest)
         return approve(p,positionals[0]!,values.digest)
       case 'handoff': return handoff(p, input)
-      case 'resume': return resume(p, {...(task !== undefined && {task_id:task}),
-        ...(values.run !== undefined && {run_id:values.run}),
-        ...(head !== undefined && {handoff_id:head})}, environment)
       case 'close':
         requireThat(task && head)
         return close(p, task, head)
