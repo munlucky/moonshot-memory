@@ -12,6 +12,7 @@ import { read, recall } from '../../retrieval/query.js'
 import { forServer } from '../../store/bindings.js'
 import { withProject, type Project } from '../../store/project.js'
 import { timing } from '../../diagnostics/timing.js'
+import { withRecall } from '../../store/recall-index.js'
 
 const services = new Map<string, (p:Project,data:unknown) => Record<string,unknown>>([
   ['memory_handoff',handoff], ['memory_resume',resume], ['memory_propose',propose],
@@ -44,11 +45,13 @@ export async function serve(args: string[]) {
       }
       const service = services.get(params.name)
       requireThat(service)
-      const structuredContent = withProject(binding, p => {
-        const result = service(p,params.arguments ?? {})
+      const validate = (result: Record<string,unknown>) => {
         trace.measure('schema', () => requireThat(outputs.get(params.name)?.(result),'STORE_ERROR',4))
         return result
-      },false,trace)
+      }
+      const structuredContent = params.name==='memory_recall'
+        ? withRecall(binding,p=>validate(recall(p,params.arguments ?? {})),trace)
+        : withProject(binding,p=>validate(service(p,params.arguments ?? {})),false,trace)
       const response = trace.measure('response', () => ({structuredContent,content:[{type:'text' as const,text:JSON.stringify(structuredContent)}]}))
       trace.finish('ok')
       return response

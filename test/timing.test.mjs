@@ -88,7 +88,8 @@ test('MCP timing stays on stderr for successful and rejected requests', async t 
         const rows = traces(stderr)
         one(rows,'mcp','tools/list','ok')
         const success = one(rows,'mcp','memory_recall','ok')
-        for(const p of ['binding','open','reconcile','service','schema','commit','response']) assert.ok(p in success.phases,p)
+        for(const p of ['binding','open','reconcile','service','schema','response']) assert.ok(p in success.phases,p)
+        assert.ok(!('commit' in success.phases),'warm recall does not take a writer commit')
         one(rows,'mcp','memory_recall','error')
         assert.ok(!stderr.includes(marker) && !stderr.includes(cwd))
       }

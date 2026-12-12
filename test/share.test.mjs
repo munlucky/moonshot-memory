@@ -10,6 +10,7 @@ import { propose, review, approve } from '../dist/domain/knowledge.js'
 import { bind } from '../dist/store/bindings.js'
 import { withProject } from '../dist/store/project.js'
 import { recall } from '../dist/retrieval/query.js'
+import { withRecall } from '../dist/store/recall-index.js'
 
 test('offline Git checkout, packet integrity, explicit trust and omitted evidence', t => {
   const root = mkdtempSync(resolve('p1-share-'))
@@ -110,4 +111,44 @@ test('offline Git checkout, packet integrity, explicit trust and omitted evidenc
   assert.equal(receive(3).code,'NOT_FAST_FORWARD')
   git('-C',clone,'merge','--ff-only','@{upstream}')
   assert.deepEqual(receive(0).held,[e.id])
+  // New Git revision after a cached zero-result. The first recall after
+  // normal import + trust must see both the newly shared wiki and its links.
+  process.env.MOONSHOT_MEMORY_HOME = join(root,'homeB')
+  const fresh = {query:'동기화전환'}
+  const live = ()=>withRecall(receiver,p=>recall(p,fresh))
+  for(let i=0;i<2;i++) {
+    const empty=live()
+    assert.deepEqual(empty.evidence,[])
+    assert.deepEqual(empty.wiki,[])
+  }
+  process.env.MOONSHOT_MEMORY_HOME = join(root,'homeA')
+  const publish = withProject(source,p=>{
+    const evidence_ids=[1,0].map(exit_code=>{
+      const row=base(project,'T2','동기화전환 검사')
+      p.save({...row,kind:'evidence',source:'check',label:'동기화전환',refs:[],observed_at:row.recorded_at,
+        exit_code,observed:exit_code?'failed':'passed',watched:[]})
+      return row.id
+    })
+    const {proposal_id}=propose(p,{task_id:'T2',request_id:'new-remote',kind:'lesson',
+      claim:'동기화전환 근거',basis:'observed',evidence_ids})
+    return [...evidence_ids,approve(p,proposal_id,review(p,proposal_id).digest).wiki_id]
+  })
+  const sendNew=(...args)=>cli(a,0,'export','--to',share,'--ids',publish.join(','),...args)
+  assert.equal(sendNew('--digest',sendNew('--dry-run').digest).status,'exported')
+  git('add','projects')
+  git('commit','-qm','second checkout publication')
+  git('-C',clone,'fetch','-q')
+  git('-C',clone,'merge','--ff-only','@{upstream}')
+  process.env.MOONSHOT_MEMORY_HOME = join(root,'homeB')
+  assert.deepEqual(live().evidence,[]) // Git is transport, not implicit trust
+  const update=receive(0)
+  assert.equal(update.pending.length,1)
+  assert.equal(live().wiki.length,0)
+  receive(0,'--trust',update.digest)
+  const firstAfterUpdate=live()
+  assert.equal(firstAfterUpdate.wiki.length,1)
+  assert.equal(firstAfterUpdate.evidence.length,2)
+  assert.deepEqual(firstAfterUpdate,withProject(receiver,p=>recall(p,fresh)))
+  assert.deepEqual(new Set(firstAfterUpdate.wiki[0].source_ids),new Set(firstAfterUpdate.evidence.map(x=>x.id)))
+
 })

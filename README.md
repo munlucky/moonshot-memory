@@ -60,6 +60,8 @@ Get-Content -LiteralPath $timingLog -Tail 20
 
 같은 환경에서 moonmem launch codex처럼 새 세션을 시작해 실제 도구를 호출한다. 다른 PowerShell에서 같은 파일을 Get-Content -Tail 10 -Wait로 볼 수 있다. 별도 데이터 홈을 쓰는 경우 그 경로를 사용한다. 파일 모드도 기존 stderr를 유지한다. 파일은 데이터 홈의 고정 이름에만 쓰고 약 4 MiB에서 더 쓰지 않는다. 가득 찼거나 쓰기 불가여도 요청은 정상 계약대로 처리한다. 사용 후 Remove-Item Env:MOONSHOT_MEMORY_TRACE를 실행하고 해당 MCP 세션을 다시 시작한다. 이전 파일은 그대로 남는다.
 
+검색의 색인이나 원본 대조 문제를 비교하려면 현재 PowerShell에서 MOONSHOT_MEMORY_STRICT_RECALL=1을 설정하고 새 세션을 연다. 이는 검색에만 이전의 전체 대조 방식을 적용한다. 변수를 제거하고 세션을 다시 시작하면 증분 검색으로 돌아간다. 실제 변경이나 파생 목록이 없는 첫 조회는 기본 모드에서도 최초 대조가 필요할 수 있다.
+
 ## 로컬 기록 삭제
 
 `moonmem delete <기록ID> --json`은 삭제할 원본과 참조 영향을 보여준다. target에서 작업과 요약을 확인한다. incoming은 이 원본을 참조하는 기록이고 outgoing은 이 원본이 가리키는 기록이다. diagnostics에 나온 파일은 참조 검사에서 제외되므로 먼저 확인한다.

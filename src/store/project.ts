@@ -1,13 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 import { join, posix } from 'node:path'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, lstatSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
 import { Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { stage } from './files.js'
+import { folders, extension, stamp, fingerprint, replaceCatalogue, RecallDrift } from './recall-catalog.js'
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
-const folders = {evidence:'evidence', handoff:'handoffs', closure:'closures', note:'notes', wiki:'wiki',relay_snapshot:'relay'}
-const extension = (folder: string) => folder === 'wiki' ? '.md' : '.json'
 const pathOf = (r: RecordV1) => posix.join(folders[r.kind], r.id + extension(folders[r.kind]))
 
 // A JSON flow mapping is a data-only subset of YAML 1.2.
@@ -22,7 +21,32 @@ export function decode(folder: string, data: string) {
   requireThat(parts)
   return schema.parse({...JSON.parse(parts[1]!),body:parts[2]})
 }
-type Entry = {record: RecordV1, digest: string}
+export type Entry = {record: RecordV1, digest: string}
+
+// SQL rows are derived data. Only a canonical record path and a regular file may
+// be hydrated; the same open file supplies both the checksum and decoded body.
+export function verifySource(root: string, projectId: string, relativePath: string, mark: string, expected?: string): Entry {
+  const [folder,file,...rest] = relativePath.split('/')
+  if (!folder || !file || rest.length || !Object.values(folders).some(x=>x===folder) ||
+      !/^[0-9a-f-]{36}\.(json|md)$/.test(file) || !file.endsWith(extension(folder))) throw new RecallDrift()
+  const dir = join(root,folder)
+  if (!lstatSync(dir).isDirectory()) throw new RecallDrift()
+  const path = join(dir,file)
+  if (stamp(path)!==mark) throw new RecallDrift()
+  const extra = process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0)|(constants.O_NONBLOCK ?? 0)
+  const fd = openSync(path,constants.O_RDONLY|extra)
+  try {
+    const before = fstatSync(fd,{bigint:true})
+    if (!before.isFile() || fingerprint(before)!==mark || stamp(path)!==mark) throw new RecallDrift()
+    const bytes = readFileSync(fd)
+    if (fingerprint(fstatSync(fd,{bigint:true}))!==mark || stamp(path)!==mark) throw new RecallDrift()
+    const digest = hash(bytes)
+    if (expected!==undefined && digest!==expected) throw new RecallDrift()
+    const record = decode(folder,new TextDecoder('utf8',{fatal:true}).decode(bytes))
+    if (pathOf(record)!==relativePath || record.project_id!==projectId) throw new RecallDrift()
+    return {record,digest}
+  } finally { closeSync(fd) }
+}
 
 export class Project {
   readonly root: string
@@ -32,19 +56,19 @@ export class Project {
   readonly superseded = new Set<string>()
   published?: string
 
-  constructor(readonly binding: Binding) {
+  constructor(readonly binding: Binding, readOnly = false) {
     this.root = join(home(), 'projects', binding.project_id)
     for (const dir of [join(home(), 'projects'), this.root,
       ...Object.values(folders).map(f => join(this.root, f))]) {
-      if (!existsSync(dir)) mkdirSync(dir, {recursive: true, mode: 0o700})
+      if (!readOnly && !existsSync(dir)) mkdirSync(dir, {recursive: true, mode: 0o700})
       requireThat(lstatSync(dir).isDirectory(), 'INVALID_STORE', 4)
     }
     const path = join(this.root, 'index.sqlite')
     if (existsSync(path)) requireThat(lstatSync(path).isFile(), 'INVALID_STORE', 4)
-    this.db = new DatabaseSync(path)
+    this.db = new DatabaseSync(path,{readOnly})
   }
 
-  sync(rebuild: boolean) {
+  beginWrite() {
     const db = this.db
     db.exec('PRAGMA busy_timeout=2000; PRAGMA foreign_keys=ON')
     // Concurrent first opens can fail the WAL lock upgrade immediately, bypassing busy_timeout.
@@ -64,14 +88,19 @@ export class Project {
     const version = db.prepare('PRAGMA user_version').get()!.user_version
     requireThat(version === 0 || version === 1, 'VERSION_CONFLICT', 3)
     if (version === 0) db.exec(ddl)
-    this.scan(rebuild)
   }
 
-  private scan(rebuild: boolean) {
+  sync(rebuild: boolean, captureCatalogue = false) {
+    this.beginWrite()
+    this.scan(rebuild,captureCatalogue)
+  }
+
+  private scan(rebuild: boolean, captureCatalogue = false) {
     const db = this.db
     this.entries.clear()
     this.superseded.clear()
     this.diagnostics.length = 0
+    let marks = captureCatalogue ? new Map<string,string>() : null
     const rows = db.prepare('SELECT id,digest,relative_path,rid FROM docs').all()
     const old = new Map(rows.map(r => [r.id, r.digest]))
     for (const folder of Object.values(folders)) {
@@ -81,7 +110,13 @@ export class Project {
         let entry: Entry
         try {
           requireThat(file.isFile())
-          const bytes = readFileSync(join(this.root, path))
+          const absolute = join(this.root,path)
+          const mark = marks ? stamp(absolute) : undefined
+          const bytes = readFileSync(absolute)
+          if (marks && mark!==undefined) {
+            if (stamp(absolute)===mark) marks.set(path,mark)
+            else marks = null
+          }
           const record = decode(folder, new TextDecoder('utf8', {fatal: true}).decode(bytes))
           const digest = hash(bytes)
           requireThat(pathOf(record) === path && record.project_id === this.binding.project_id)
@@ -109,6 +144,41 @@ export class Project {
       }
       for (const entry of this.entries.values()) this.index(entry)
     }
+    if (captureCatalogue) replaceCatalogue(db,this.diagnostics.length===0 ? marks : null)
+  }
+
+  lookup(id: string) {
+    return this.entries.get(id)
+  }
+
+  applyRecallDelta(removed: string[], reads: Array<{path:string,entry:Entry}>) {
+    const db = this.db
+    const lookup = db.prepare('SELECT id,rid,digest FROM docs WHERE relative_path=?')
+    const outgoing = db.prepare("SELECT dst FROM refs WHERE src=? AND relation='supersedes'")
+    const deleteText = db.prepare('DELETE FROM search WHERE rowid=?')
+    const deleteDoc = db.prepare('DELETE FROM docs WHERE rid=?')
+    const affected = new Set<string>()
+    for (const path of removed) {
+      const row = lookup.get(path)
+      if (!row) continue // another normal write already handled this deletion
+      for (const ref of outgoing.all(String(row.id))) affected.add(String(ref.dst))
+      deleteText.run(row.rid!)
+      deleteDoc.run(row.rid!)
+    }
+    for (const {path,entry} of reads) {
+      const row = lookup.get(path)
+      if (row) {
+        if (row.digest!==entry.digest) throw new RecallDrift()
+        continue // a touched file, or a record already indexed by its author
+      }
+      if (entry.record.kind==='wiki') {
+        affected.add(entry.record.id)
+        for (const ref of entry.record.refs) if (ref.relation==='supersedes') affected.add(ref.dst)
+      }
+      this.index(entry)
+    }
+    const refresh = db.prepare("UPDATE docs SET review=CASE WHEN EXISTS(SELECT 1 FROM refs WHERE relation='supersedes' AND dst=docs.id) THEN 'superseded' ELSE 'approved' END WHERE kind='wiki' AND id=?")
+    for (const id of affected) refresh.run(id)
   }
 
   deleteRecord(id: string, confirm?: string) {
@@ -187,12 +257,12 @@ export class Project {
 }
 
 export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild = false,
-  trace?: import('../diagnostics/timing.js').Timing): T {
+  trace?: import('../diagnostics/timing.js').Timing, captureCatalogue = false): T {
   let project: Project | undefined
   try {
     const open = () => new Project(binding)
     const opened = project = trace ? trace.measure('open', open) : open()
-    const sync = () => opened.sync(rebuild)
+    const sync = () => opened.sync(rebuild,captureCatalogue)
     if (trace) trace.measure('reconcile', sync)
     else sync()
     const result = trace ? trace.measure('service', () => action(opened)) : action(opened)

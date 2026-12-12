@@ -1,12 +1,13 @@
 import { validator, type RecordV1 } from '../domain/records.js'
 import { compare } from '../domain/check.js'
 import type { Project } from '../store/project.js'
+import type { RecallView } from '../store/recall-index.js'
 
 type Query = {query:string, task_id?:string, run_id?:string, limit?:number, include_superseded?:boolean}
 const query = validator<Query>('memory_recall')
 const selection = validator<{ids:string[], window?:number}>('memory_read')
 
-function inspect(p: Project, r: RecordV1, missing: Set<string>, conflicts: Set<string>) {
+function inspect(p: RecallView, r: RecordV1, missing: Set<string>, conflicts: Set<string>) {
   const refs = r.refs.filter(ref => ref.relation === 'evidence')
   const base = {id:r.id,kind:r.kind,summary:r.summary,review:p.review(r),
     recorded_at:r.recorded_at,source_ids:refs.map(ref => ref.dst)}
@@ -14,7 +15,7 @@ function inspect(p: Project, r: RecordV1, missing: Set<string>, conflicts: Set<s
     return {...base,observed:r.observed,...compare(r,p.binding.root)}
   }
   const states = refs.map(ref => {
-    const source = p.entries.get(ref.dst)
+    const source = p.lookup(ref.dst)
     if (source?.record.kind !== 'evidence') {
       missing.add(ref.dst)
       return 'unknown'
@@ -32,7 +33,7 @@ function inspect(p: Project, r: RecordV1, missing: Set<string>, conflicts: Set<s
   return {...base,comparison:'matched',reason:'근거의 감시 범위 일치'}
 }
 
-function search(p: Project, input: Query, kind: 'wiki'|'evidence') {
+function search(p: RecallView, input: Query, kind: 'wiki'|'evidence') {
   const title = input.query.normalize()
   const terms = title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
   if (!terms.length) return []
@@ -44,10 +45,10 @@ function search(p: Project, input: Query, kind: 'wiki'|'evidence') {
   const run = input.run_id ?? null
   return p.db.prepare(sql).all(terms.join(' OR '),kind,task,task,run,run,
     Number(input.include_superseded === true),title,input.limit ?? 3)
-    .map(row => p.entries.get(String(row.id))!.record)
+    .map(row => p.lookup(String(row.id))!.record)
 }
 
-export function recall(p: Project, data: unknown) {
+export function recall(p: RecallView, data: unknown) {
   const input = query(data)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
