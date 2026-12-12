@@ -70,9 +70,8 @@ function serverOffset(text:string) {
   return offset
 }
 
-function configure(host:string, text:string) {
+function configure(host:string, text:string, args:string[]) {
   const command = process.execPath
-  const args = [fileURLToPath(new URL('./main.js',import.meta.url)),'serve']
   const env = {MOONSHOT_MEMORY_HOME:home()}
   if (host === 'codex') {
     const block = ['[mcp_servers.moonmem]','command = '+JSON.stringify(command),
@@ -154,11 +153,14 @@ export function setup(host:string, options:{apply?:string, restore?:string, diag
     commit(changes)
     return {host,status:'restored'}
   }
+  const entry = fileURLToPath(new URL('./main.js',import.meta.url))
+  const args = [entry,'serve']
+  if (host === 'qwen') args.push('--qwen')
   const changes:Change[] = []
   const report = files.map((file,i)=>{
     const before = read(file)
     const text = before ?? ''
-    const after = i === 0 ? configure(host,text) : append(text,instructions,/<!-- moonmem:start -->/g)
+    const after = i === 0 ? configure(host,text,args) : append(text,instructions,/<!-- moonmem:start -->/g)
     if (after === undefined) return {file,state:'conflict'}
     changes.push({file,before,after})
     return {file,state:before === after ? 'matched' : before === null ? 'create' : 'insert'}
@@ -171,7 +173,7 @@ export function setup(host:string, options:{apply?:string, restore?:string, diag
   }
   const entries = changes.map(receipt)
   const digest = inputDigest(host,entries)
-  if (apply === undefined) return {...result,status:'preview',digest,entry:fileURLToPath(new URL('./main.js',import.meta.url)),memory_home:home(),instructions}
+  if (apply === undefined) return {...result,status:'preview',digest,entry,...(host === 'qwen' && {args}),memory_home:home(),instructions}
   requireThat(apply === digest,'CONFLICT',3)
   write(join(directory,digest+'.json'),JSON.stringify(entries))
   commit(changes)

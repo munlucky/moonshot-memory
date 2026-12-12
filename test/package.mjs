@@ -128,6 +128,58 @@ test('versioned installation, reversible activation, installed stdio and six iso
     return [hit.id,...hit.source_ids]
   }
   const ids=[await pilot(first),...await Promise.all(projects.slice(1).map(pilot))]
+  // Register the build entry first, then switch to the independently installed package.
+  const previous=resolve('dist/cli/main.js')
+  const oldSetup=(...args)=>JSON.parse(execFileSync(process.execPath,[previous,'setup','qwen',...args],{cwd:root,env}))
+  const setupQwen=(...args)=>cli(root,'setup','qwen',...args)
+  const settings=join(root,'.qwen','settings.json')
+  const guide=join(root,'.qwen','QWEN.md')
+  mkdirSync(dirname(settings))
+  const original='{"mcpServers":{"other":{"command":"keep"}},"value":9007199254740993}\r\n'
+  const rules='기존 지침\r\n두 번째 줄'
+  writeFileSync(settings,original)
+  writeFileSync(guide,rules)
+  const snapshot=()=>[settings,guide].map(file=>readFileSync(file,'utf8'))
+  const oldPlan=oldSetup('--dry-run')
+  assert.equal(oldSetup('--apply',oldPlan.digest).status,'applied')
+  const installed=snapshot()
+  assert.deepEqual(JSON.parse(installed[0]).mcpServers.moonmem.args,[previous,'serve','--qwen'])
+  assert.deepEqual((await setupQwen('--dry-run')).files.map(f=>f.state),['conflict','matched'])
+  await assert.rejects(setupQwen('--apply',oldPlan.digest),{code:3})
+  assert.deepEqual(snapshot(),installed)
+  assert.equal(oldSetup('--restore',oldPlan.digest).status,'restored')
+  const plan=await setupQwen('--dry-run')
+  assert.deepEqual(plan.args,[entry,'serve','--qwen'])
+  assert.notEqual(plan.digest,oldPlan.digest)
+  await assert.rejects(setupQwen('--apply',oldPlan.digest),{code:3})
+  assert.deepEqual(snapshot(),[original,rules])
+  assert.equal((await setupQwen('--apply',plan.digest)).status,'applied')
+  assert.equal((await setupQwen('--apply',plan.digest)).status,'configured')
+  const [current,instructions]=snapshot()
+  assert.equal(instructions,installed[1])
+  assert.ok(instructions.startsWith(rules))
+  assert.ok(current.includes('9007199254740993'))
+  const {other,moonmem}=JSON.parse(current).mcpServers
+  assert.deepEqual(other,{command:'keep'})
+  assert.deepEqual(moonmem.args,plan.args)
+  const qwen=new Client({name:'installed-qwen-profile',version:'1'})
+  try {
+    await qwen.connect(new StdioClientTransport({...moonmem,cwd:first.cwd,
+      env:{...moonmem.env,MOONSHOT_MEMORY_BINDING:first.binding.binding_id}}))
+    const {tools}=await qwen.listTools()
+    assert.deepEqual(Object.keys(tools.find(t=>t.name==='memory_recall').inputSchema.properties),['query'])
+    const hits=await qwen.callTool({name:'memory_recall',arguments:{query:first.candidates[0].topic}})
+    const id=hits.structuredContent.wiki[0].id
+    assert.equal(id,ids[0][0])
+    const details=await qwen.callTool({name:'memory_read',arguments:{ids:[id]}})
+    assert.equal(details.structuredContent.records[0].id,id)
+  } finally {await qwen.close()}
+  assert.equal((await setupQwen('--restore',plan.digest)).status,'restored')
+  assert.deepEqual(snapshot(),[original,rules])
+  assert.equal(oldSetup('--apply',oldPlan.digest).status,'applied')
+  assert.deepEqual(snapshot(),installed)
+  assert.equal(oldSetup('--restore',oldPlan.digest).status,'restored')
+  assert.deepEqual(snapshot(),[original,rules])
   await Promise.all(ids.map(async(keys,i)=>{
     const other=projects[(i+1)%projects.length]
     const result=await cli(other.cwd,'history','isolate','--ids',keys.join(','))

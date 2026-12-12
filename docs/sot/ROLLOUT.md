@@ -50,6 +50,14 @@ PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Sco
 
 위의 꺾쇠 부분은 실제 값으로 교체한다. 이후 변경한 설정 또는 PATH는 충돌로 보호한다. 이전 버전과 기억 데이터는 삭제하지 않는다. 개인 원격은 선택 사항이다. [공유 절차](../../README.md)에 따라 별도 checkout과 원격을 선택하며 자동 push는 없다.
 
+### Qwen Code 설치 경로 전환
+
+1. 이전 설치본의 절대 경로를 `$oldCli`로 보관한다. 같은 사용자와 데이터 홈에서 `& $cli setup qwen --dry-run`을 실행한다. 기존 일반 `serve` 등록이나 다른 진입점은 conflict다. 이미 configured이면 재적용할 필요가 없다.
+2. 이전 setup이 등록한 항목이면 `& $oldCli setup qwen --restore <이전-digest>`로 복원한다. 수동 등록, digest 분실, 복원 충돌 시 자동 전환을 중단하고 settings.json과 QWEN.md의 소유자와 변경 내역을 확인한다.
+3. `& $cli setup qwen --dry-run`을 다시 실행한다. 파일별 변경과 지침, 데이터 홈, args의 새 진입점과 `serve --qwen`을 확인하고 `& $cli setup qwen --apply <새-digest>`로 적용한다. 이전 digest를 재사용하지 않는다.
+4. `& $cli setup qwen --diagnose`에서 configured를 확인한다. [새 Qwen 세션](CLIENTS.md)에서 승인 위키 검색과 상세 읽기를 확인한다. 진단만으로 호스트 호출이나 지침 로딩을 판정할 수 없다.
+5. 롤백하려면 `& $cli setup qwen --restore <새-digest>` 후 이전 설치본에서 다시 미리보기를 확인하고 적용한다. 어느 단계든 충돌이 발생하면 기존 파일을 덮어쓰지 않는다.
+
 ## 3. 첫 프로젝트 검증과 확대
 
 기존 MOONSHOT_MEMORY_HOME 또는 기본 홈을 유지한다. 각 Git 루트에서 bind --root .와 doctor로 등록된 프로젝트·바인딩, FTS5, diagnostics를 확인한다. 기존 바인딩은 재사용하고 같은 저장소의 다른 checkout만 확인한 --project ID를 지정한다. 상위 폴더 일괄 바인딩을 피한다. 여섯 ID는 서로 달라야 한다.
@@ -85,6 +93,8 @@ moonmem history scan --apply <조사검토값>
 ## 검증 상태
 
 격리 설치 시험은 임시 홈과 Git 저장소 6개, 합성 이력, 설치한 CLI와 SDK stdio를 사용한다. PATH는 Process 범위에서만 시험한다. 기존 설정 복원과 승인 전 비노출, 승인 후 새 프로세스 조회 및 다음 프로젝트의 ID 차단을 확인한다.
+
+Qwen 전환 시험은 빌드 경로에서 별도 패키지 설치 경로로 전환하며 충돌, 이전 digest 거부, 복원과 재적용을 확인한다. settings.json에 등록된 명령으로 SDK stdio를 열어 승인 위키를 검색하고 읽는다. 일반 serve 등록 충돌은 별도 setup 시험에서 확인한다. 실제 Qwen Code의 자연어 도구 선택은 별도 검증 항목이다.
 
 2026-12-13 Windows, Node 24.18.0에서 위 시험을 통과했다. 프로젝트마다 첫 후보 한 건을 등록했다. 별도 임시 main에서 만든 패키지도 새 경로에 설치해 moonmem.cmd init을 확인했다. npm 11.16.0은 --offline을 지정해도 npm 자체 업데이트 조회를 시도했다. 외부 실행과 내부 설치에서 알림을 끈 뒤 설치 로그에 HTTP 요청이 없었다.
 

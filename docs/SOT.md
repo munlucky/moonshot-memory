@@ -9,7 +9,7 @@
 | 결정의 소유자 | 적용 범위 |
 |---|---|
 | 이 문서 | 제품 범위, 책임, 저장 및 검색, 구현 순서, 출시 판단 |
-| [MCP 계약](sot/mcp-tools.v1.json) | tools/list의 result, JSON Schema 2020-12 기반 입출력 필드와 제한 |
+| [MCP 계약](sot/mcp-tools.v1.json) | 일반 tools/list의 result, JSON Schema 2020-12 기반 입출력 필드와 제한. [Qwen 전용 조회](sot/CLIENTS.md)는 같은 계약의 필수 입력만 노출하고 검증한다 |
 | [클라이언트·도구 동작](sot/CLIENTS.md) | 연결, 세션 바인딩, 부작용, 오류, 네 CLI의 수용 테스트 |
 | [Relay 연동 및 시나리오](sot/RELAY.md) | 실행 상태 출처, 추출 허용 목록, 분기별 기대 결과 |
 | [SQLite DDL](sot/index.sql) · [평가 벡터](sot/cases.json) | 색인과 재현 가능한 계약 예시 |
@@ -33,7 +33,7 @@ moonmem bind --project <id> --root <checkout>
 moonmem doctor
 moonmem setup <codex|claude|agy|qwen> [--dry-run | --apply <digest> | --restore <digest> | --diagnose]
 moonmem launch <codex|claude|agy|qwen>
-moonmem serve [binding-id]
+moonmem serve [--qwen] [binding-id]
 moonmem check --task T1 --watch src/cache.ts --watch test/cache.ts -- npm test
 moonmem handoff
 moonmem resume --task T1
@@ -54,6 +54,8 @@ moonmem import --from <local-share-checkout> [--trust <digest>]
 moonmem send --ids <ids> --to <checkout> --remote <name> (--dry-run | --digest <digest>)
 moonmem receive --from <checkout> --remote <name> [--trust <digest>]
 ```
+
+`setup qwen`만 `serve --qwen`을 등록한다. 기존 일반 등록이나 다른 설치 경로는 충돌로 보호한다. [설치 전환 절차](sot/ROLLOUT.md)에 따라 이전 설정을 복원한 뒤 새 digest를 확인한다.
 
 init은 로컬 데이터 디렉터리만 만든다.
 bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 같은 프로젝트의 다른 worktree도 각각 등록한다. init, bind, setup, serve를 제외한 명령은 현재 경로에서 가장 가까운 등록 루트를 찾아 사용한다. 일치하지 않으면 중단한다. doctor는 실제 바인딩, Node 버전, FTS5, 파일 접근, 색인 상태를 검사한다. 모든 데이터 명령은 --json을 지원한다. 종료 코드는 성공 0, 잘못된 입력 2, 바인딩·버전 충돌 3, 저장 실패 4다. check는 종료 정보를 정상 저장한 경우 피검사 명령의 성공·실패를 별도 결과 필드와 종료 코드로 전달한다.

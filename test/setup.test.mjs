@@ -32,20 +32,34 @@ for (const [host,config,guide] of [
     '{"projects":{"repo":{"mcpServers":{}}},"value":"private-setting", "mcpServers": {"other":{"command":"other"}}}'
   writeFileSync(file,old)
   run(['--apply',empty.digest],3)
-  const {digest} = run(['--dry-run'])
+  const {digest,args} = run(['--dry-run'])
+  if (host==='qwen') assert.deepEqual(args,[entry,'serve','--qwen'])
   assert.equal(run(['--apply',digest]).status,'applied')
   const configText = readFileSync(file,'utf8')
-  if (host==='codex') assert.ok(configText.startsWith(old))
+  if (host==='codex') {
+    assert.ok(configText.startsWith(old))
+    assert.ok(configText.includes('args = '+JSON.stringify([entry,'serve'])))
+  }
   else {
     const data = JSON.parse(configText)
     assert.deepEqual(data.projects.repo.mcpServers,{})
     assert.equal(data.mcpServers.other.command,'other')
-    assert.deepEqual(data.mcpServers.moonmem.args,[entry,'serve'])
+    assert.deepEqual(data.mcpServers.moonmem.args,host==='qwen' ? args : [entry,'serve'])
     assert.equal(data.mcpServers.moonmem.env.MOONSHOT_MEMORY_HOME,env.MOONSHOT_MEMORY_HOME)
   }
   assert.equal(run(['--apply',digest]).status,'configured')
   assert.equal(run(['--diagnose']).host_call,'NOT_RUN')
   assert.match(readFileSync(rules,'utf8'),/memory_recall/)
+  if (host==='qwen') {
+    const legacy = configText.replace(',"--qwen"','')
+    const guideText = readFileSync(rules,'utf8')
+    writeFileSync(file,legacy)
+    assert.equal(run(['--diagnose']).status,'conflict')
+    assert.equal(run(['--apply',digest],3).code,'CONFLICT')
+    assert.equal(run(['--restore',digest],3).code,'CONFLICT')
+    assert.equal(readFileSync(file,'utf8'),legacy)
+    assert.equal(readFileSync(rules,'utf8'),guideText)
+  }
   writeFileSync(file,configText.replace('serve"','changed"'))
   assert.equal(run().status,'conflict')
   run(['--restore',digest],3)

@@ -13,7 +13,7 @@
 | [Codex CLI](https://developers.openai.com/codex/mcp/) | 0.171.0 | codex mcp add moonmem -- node ENTRY serve |
 | [Claude Code](https://code.claude.com/docs/en/mcp) | 2.1.337 | claude mcp add --scope local --transport stdio moonmem -- node ENTRY serve |
 | [Google Antigravity CLI](https://antigravity.google/docs/mcp/) | agy 1.5.26 | agy mcp add --type stdio moonmem node ENTRY serve |
-| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/developers/tools/mcp-server/) | qwen.cmd 0.21.15 | qwen.cmd mcp add --scope user --transport stdio moonmem node ENTRY serve |
+| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/developers/tools/mcp-server/) | qwen.cmd 0.21.15 | moonmem setup qwen --dry-run 후 적용. 서버 명령은 node ENTRY serve --qwen |
 
 ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 node.exe 경로와 인수를 분리한다. qwen은 이 PC의 PowerShell 함수와 구분하기 위해 실제 배포 명령 qwen.cmd로 검사했다. 사용자 설정을 저장소에 커밋하지 않는다. 설치기는 기존 동명 등록을 덮어쓰기 전에 차이를 보여준다. 인증·도구 승인을 우회하지 않는다.
 
@@ -49,7 +49,7 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 | Codex | moonmem launch codex, 기존 mcp_servers.moonmem의 env_vars로 BINDING과 HOME 전달. 진단 시 TRACE도 선택적으로 전달 | 목록은 나오나 UNBOUND면 두 환경 변수와 실제 루트가 맞는지 확인 후 새 세션으로 재시도 |
 | Claude Code | 프로젝트의 local stdio 등록을 mcp list에서 확인하고 같은 루트에서 moonmem launch claude. 도구 5개와 memory_resume을 확인 | 일부 도구 누락은 등록 자체와 구분한다. [부분 관찰](../../research/P3.md)은 구버전·트래픽 설정 차이의 근거이지 실제 설정 자동 변경 지시가 아니다 |
 | Antigravity | moonmem launch agy로 새 프로젝트 세션을 연다. 세션 전용 ACP 구성은 해당 checkout에 한해 명시적 serve 바인딩도 사용 가능 | 기존 세션 인증 또는 승인 요청이 뜨면 건별로 확인한다. 임시 홈 실증을 전역 등록 성공으로 보지 않는다 |
-| Qwen Code | Windows에서 qwen.cmd mcp list로 설정을 확인하고 moonmem launch qwen으로 실행. 프로세스가 올바른 MCP 정의를 읽는지 확인 | 설치가 없는 PC에서는 CLIENT_UNAVAILABLE로만 판단한다. 쓰기 승인이 필요한 세션에서 일괄 trust를 켜지 않는다 |
+| Qwen Code | Windows에서 qwen.cmd mcp list로 설정을 확인하고 moonmem launch qwen으로 새 세션을 연다. 승인 위키의 주제를 자연어로 묻고 recall에 query만, read에 검색된 ids만 전달하는지 확인한다 | 선택 필드가 보이면 settings.json의 moonmem.args와 실행 중인 설치 경로를 [전환 절차](ROLLOUT.md)와 대조한다. 설치가 없으면 CLIENT_UNAVAILABLE로 판단한다. 쓰기 승인이 필요한 세션에서 일괄 trust를 켜지 않는다 |
 
 모든 호스트에서 stderr를 볼 수 없으면 [파일 모드](../../README.md)를 사용한다. 프로젝트/런처 환경이 서버로 전달되지 않으면 해당 프로젝트의 MCP 서버 환경에 MOONSHOT_MEMORY_TRACE=file을 명시하고 다시 연결한다. 프로세스가 시작된 다음 기존 환경 변수를 바꿔도 그 세션에는 적용되지 않는다.
 
@@ -59,7 +59,9 @@ memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwe
 
 ## 도구 계약의 의미
 
-[공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 서버는 initialize 후 tools/list에 계약의 이름과 스키마를 그대로 노출한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다.
+[공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 일반 serve는 initialize 후 tools/list에 계약의 이름과 스키마를 그대로 노출한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다.
+
+Qwen Code 전용으로 서버 인수를 `serve --qwen [binding-id]`로 지정한다. 모델이 임의의 작업이나 실행 ID로 검색 범위를 좁히지 않도록 memory_resume은 `{}`, memory_recall은 `{"query":"캐시"}`, memory_read는 검색 결과에서 얻은 `{"ids":["D1"]}` 형태만 받는다. 바인딩 확인 후 목록에 노출한 스키마로 검증하며 추가 필드는 INVALID_INPUT으로 거부한다. 조회 기본값, 쓰기 두 도구와 모든 출력은 v1과 같다. 아래 표의 선택 입력이 필요하면 일반 serve를 사용한다.
 
 | 호출 | 실행 규칙 |
 |---|---|

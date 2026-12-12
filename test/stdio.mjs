@@ -34,13 +34,13 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   }
   const {binding_id,project_id} = cli(['bind','--root','.'])
   const data = join(home,'projects',project_id)
-  async function connect(binding, explicit, hostRoot) {
+  async function connect(binding, explicit, hostRoot, qwen=false) {
     const client = new Client({name:'test',version:'1'},hostRoot ? {capabilities:{roots:{}}} : {})
     if (hostRoot) client.setRequestHandler(ListRootsRequestSchema,()=>({
       roots:[].concat(hostRoot).map(path=>({uri:pathToFileURL(path).href}))
     }))
     const transport = new StdioClientTransport({
-      command:process.execPath,args:[entry,'serve',...(explicit?[explicit]:[])],cwd:temp,
+      command:process.execPath,args:[entry,'serve',...(qwen?['--qwen']:[]),...(explicit?[explicit]:[])],cwd:temp,
       env:{MOONSHOT_MEMORY_HOME:home, MOONSHOT_MEMORY_BINDING:binding ?? ''}
     })
     let negotiated
@@ -49,7 +49,19 @@ test('real stdio: contracts, independent checks, review, correction and isolated
     await client.connect(transport)
     assert.ok(negotiated)
     t.diagnostic('negotiated ' + negotiated)
-    assert.deepEqual(await client.listTools(),catalog)
+    const listed = await client.listTools()
+    if (qwen) {
+      const expected = structuredClone(catalog)
+      for (const [name,required] of Object.entries({memory_resume:[],memory_recall:['query'],memory_read:['ids']})) {
+        const tool = expected.tools.find(t=>t.name===name)
+        const description = listed.tools.find(t=>t.name===name).description
+        assert.doesNotMatch(description,/task_id|run_id|handoff_id|window|surrounding events/)
+        tool.description = description
+        const properties = Object.fromEntries(required.map(key=>[key,tool.inputSchema.properties[key]]))
+        tool.inputSchema = {type:'object',properties,required,additionalProperties:false}
+      }
+      assert.deepEqual(listed,expected)
+    } else assert.deepEqual(listed,catalog)
     async function call(name,args,error) {
       const result = await client.callTool({name,arguments:args})
       const body = JSON.parse(result.content[0].text)
@@ -141,6 +153,33 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   assert.deepEqual(ranked.wiki[0].source_ids,[e1,e2])
   assert.equal(ranked.evidence.length,1)
   assert.deepEqual(ranked.missing_source_ids,[])
+  const invented = {...query,task_id:'invented-task',run_id:'invented-run'}
+  const empty = await call('memory_recall',invented)
+  assert.equal(empty.coverage,'both_searched')
+  assert.deepEqual(empty.wiki,[])
+  assert.deepEqual(empty.evidence,[])
+  const qwenRoots = [root]
+  const qwen = await connect(binding_id,undefined,qwenRoots,true)
+  assert.deepEqual(await qwen.call('memory_resume',{}),await call('memory_resume',{}))
+  const hits = await qwen.call('memory_recall',query)
+  assert.deepEqual(hits,await call('memory_recall',query))
+  assert.deepEqual(hits.wiki.map(w=>w.id),[d1])
+  const ids = [hits.wiki[0].id,...hits.wiki[0].source_ids]
+  const details = await qwen.call('memory_read',{ids})
+  assert.deepEqual(details.records.map(r=>r.id),[d1,e1,e2])
+  assert.equal(details.records[0].excerpt,proposal.claim)
+  await qwen.call('memory_recall',invented,'INVALID_INPUT')
+  await qwen.call('memory_recall',{...query,limit:1},'INVALID_INPUT')
+  await qwen.call('memory_recall',{},'INVALID_INPUT')
+  await qwen.call('memory_read',{ids,window:0},'INVALID_INPUT')
+  await qwen.call('memory_resume',{task_id:'T1'},'INVALID_INPUT')
+  assert.deepEqual(await qwen.call('memory_propose',proposal),p1)
+  qwenRoots[0] = otherRoot
+  await qwen.call('memory_recall',invented,'UNBOUND')
+  await qwen.close()
+  const mismatch = await connect(binding_id,'other',undefined,true)
+  await mismatch.call('memory_read',{ids},'UNBOUND')
+  await mismatch.close()
   const correction = {...proposal,kind:'correction',target_id:d1,request_id:'r2',event:{...proposal.event,event_id:'C'},
     claim:'캐시 만료 경계 재검증',evidence_ids:[e2]}
   const p2 = await call('memory_propose',correction)
