@@ -1,0 +1,515 @@
+{
+  "tools": [
+    {
+      "name": "memory_resume",
+      "description": "Resume a task or identify open handoffs. Read only, never claim or close a task. If ambiguous, select a task before continuing. For past decisions use memory_recall.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {"type":"string","minLength":1,"maxLength":128}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["ready","choose_task","none"]
+          },
+          "task_ids": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":128},
+            "maxItems": 12,
+            "uniqueItems": true
+          },
+          "handoffs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type":"string","minLength":1,"maxLength":128},
+                "kind": {
+                  "type": "string",
+                  "enum": ["wiki","evidence","note","handoff"]
+                },
+                "summary": {"type":"string","minLength":1,"maxLength":1600},
+                "review": {
+                  "type": "string",
+                  "enum": ["approved","unreviewed","superseded","not_applicable"]
+                },
+                "comparison": {
+                  "type": "string",
+                  "enum": ["matched","changed","unknown","not_applicable"]
+                },
+                "reason": {"type":"string","minLength":1,"maxLength":1600},
+                "source_ids": {
+                  "type": "array",
+                  "items": {"type":"string","minLength":1,"maxLength":128},
+                  "maxItems": 12,
+                  "uniqueItems": true
+                },
+                "task_id": {
+                  "type": "string"
+                },
+                "next_action": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "summary",
+                "review",
+                "comparison",
+                "reason",
+                "source_ids",
+                "task_id",
+                "next_action"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 12
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type":"string","minLength":1,"maxLength":128},
+                "kind": {
+                  "type": "string",
+                  "enum": ["wiki","evidence","note","handoff"]
+                },
+                "summary": {"type":"string","minLength":1,"maxLength":1600},
+                "review": {
+                  "type": "string",
+                  "enum": ["approved","unreviewed","superseded","not_applicable"]
+                },
+                "comparison": {
+                  "type": "string",
+                  "enum": ["matched","changed","unknown","not_applicable"]
+                },
+                "reason": {"type":"string","minLength":1,"maxLength":1600},
+                "source_ids": {
+                  "type": "array",
+                  "items": {"type":"string","minLength":1,"maxLength":128},
+                  "maxItems": 12,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "summary",
+                "review",
+                "comparison",
+                "reason",
+                "source_ids"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "status",
+          "task_ids",
+          "handoffs",
+          "checks"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "memory_recall",
+      "description": "Find past decisions, lessons or failures by topic. Searches approved wiki and primary evidence independently. Use memory_read for details. To resume a task use memory_resume.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {"type":"string","minLength":1,"maxLength":512},
+          "task_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Restrict only when explicitly investigating one task."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6,
+            "default": 3,
+            "description": "Hits per layer."
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "wiki": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type":"string","minLength":1,"maxLength":128},
+                "kind": {
+                  "type": "string",
+                  "enum": ["wiki","evidence","note","handoff"]
+                },
+                "summary": {"type":"string","minLength":1,"maxLength":1600},
+                "review": {
+                  "type": "string",
+                  "enum": ["approved","unreviewed","superseded","not_applicable"]
+                },
+                "comparison": {
+                  "type": "string",
+                  "enum": ["matched","changed","unknown","not_applicable"]
+                },
+                "reason": {"type":"string","minLength":1,"maxLength":1600},
+                "source_ids": {
+                  "type": "array",
+                  "items": {"type":"string","minLength":1,"maxLength":128},
+                  "maxItems": 12,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "summary",
+                "review",
+                "comparison",
+                "reason",
+                "source_ids"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 12
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type":"string","minLength":1,"maxLength":128},
+                "kind": {
+                  "type": "string",
+                  "enum": ["wiki","evidence","note","handoff"]
+                },
+                "summary": {"type":"string","minLength":1,"maxLength":1600},
+                "review": {
+                  "type": "string",
+                  "enum": ["approved","unreviewed","superseded","not_applicable"]
+                },
+                "comparison": {
+                  "type": "string",
+                  "enum": ["matched","changed","unknown","not_applicable"]
+                },
+                "reason": {"type":"string","minLength":1,"maxLength":1600},
+                "source_ids": {
+                  "type": "array",
+                  "items": {"type":"string","minLength":1,"maxLength":128},
+                  "maxItems": 12,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "summary",
+                "review",
+                "comparison",
+                "reason",
+                "source_ids"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 12
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":1600},
+            "maxItems": 12
+          },
+          "coverage": {
+            "type": "string",
+            "enum": ["both_searched","wiki_only","evidence_only","unavailable"]
+          },
+          "missing_source_ids": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":128},
+            "maxItems": 12,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "wiki",
+          "evidence",
+          "conflicts",
+          "coverage",
+          "missing_source_ids"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "memory_read",
+      "description": "Read selected IDs from recall or resume in one batch. Include bounded surrounding events only when order matters. Never pass paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":128},
+            "maxItems": 5,
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "window": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 0,
+            "description": "Adjacent events per side within the same session."
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "records": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type":"string","minLength":1,"maxLength":128},
+                "kind": {
+                  "type": "string",
+                  "enum": ["wiki","evidence","note","handoff"]
+                },
+                "summary": {"type":"string","minLength":1,"maxLength":1600},
+                "review": {
+                  "type": "string",
+                  "enum": ["approved","unreviewed","superseded","not_applicable"]
+                },
+                "comparison": {
+                  "type": "string",
+                  "enum": ["matched","changed","unknown","not_applicable"]
+                },
+                "reason": {"type":"string","minLength":1,"maxLength":1600},
+                "source_ids": {
+                  "type": "array",
+                  "items": {"type":"string","minLength":1,"maxLength":128},
+                  "maxItems": 12,
+                  "uniqueItems": true
+                },
+                "excerpt": {"type":"string","minLength":1,"maxLength":1600},
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "summary",
+                "review",
+                "comparison",
+                "reason",
+                "source_ids",
+                "excerpt",
+                "truncated"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 12
+          },
+          "unavailable_ids": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":128},
+            "maxItems": 12,
+            "uniqueItems": true
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "records",
+          "unavailable_ids",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "memory_handoff",
+      "description": "Save progress and unfinished work for the next iteration or session when asked to checkpoint. Do not use for durable lessons or status questions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Use a new key per write. Reuse only for retries with identical inputs."
+          },
+          "task_id": {"type":"string","minLength":1,"maxLength":128},
+          "progress": {"type":"string","minLength":1,"maxLength":1600},
+          "next_action": {"type":"string","minLength":1,"maxLength":1600},
+          "failed_attempts": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":1600},
+            "maxItems": 12
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":128},
+            "maxItems": 12,
+            "uniqueItems": true
+          },
+          "previous_id": {"type":"string","minLength":1,"maxLength":128}
+        },
+        "required": [
+          "request_id",
+          "task_id",
+          "progress",
+          "next_action",
+          "evidence_ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "handoff_id": {"type":"string","minLength":1,"maxLength":128},
+          "status": {
+            "type": "string",
+            "enum": ["saved"]
+          }
+        },
+        "required": [
+          "handoff_id",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "memory_propose",
+      "description": "Propose a reusable lesson, decision, preference or correction for review. This does not approve or publish it. Do not use for task progress.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Use a new key per write. Reuse only for retries with identical inputs."
+          },
+          "task_id": {"type":"string","minLength":1,"maxLength":128},
+          "kind": {
+            "type": "string",
+            "enum": ["lesson","decision","preference","correction"]
+          },
+          "claim": {"type":"string","minLength":1,"maxLength":1600},
+          "basis": {
+            "type": "string",
+            "enum": ["observed","user_statement","hypothesis"]
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":128},
+            "maxItems": 12,
+            "uniqueItems": true
+          },
+          "target_id": {"type":"string","minLength":1,"maxLength":128}
+        },
+        "required": [
+          "request_id",
+          "task_id",
+          "kind",
+          "claim",
+          "basis",
+          "evidence_ids"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "correction"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "target_id"
+              ]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "proposal_id": {"type":"string","minLength":1,"maxLength":128},
+          "status": {
+            "type": "string",
+            "enum": ["pending_review"]
+          },
+          "missing": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":1600},
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "proposal_id",
+          "status",
+          "missing"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

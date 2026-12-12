@@ -1,0 +1,419 @@
+{
+  "routing": [
+    {
+      "prompt": "T1의 두 인계 중 H2를 선택해서 보여줘.",
+      "tool": "memory_resume",
+      "input": {"task_id":"T1","handoff_id":"H2"}
+    },
+    {
+      "prompt": "진행 중인 일 이어줘. 어느 작업인지 모르겠어.",
+      "tool": "memory_resume",
+      "input": {},
+      "result": {
+        "status": "choose_task",
+        "task_ids": [
+          "T1",
+          "T2"
+        ],
+        "handoffs": [],
+        "checks": [],
+        "run_ids": [],
+        "truncated": false
+      }
+    },
+    {
+      "prompt": "T1 어디까지 했지?",
+      "tool": "memory_resume",
+      "input": {
+        "task_id": "T1"
+      },
+      "result": {
+        "status": "ready",
+        "task_ids": [
+          "T1"
+        ],
+        "handoffs": [
+          {
+            "id": "H1",
+            "kind": "handoff",
+            "summary": "캐시 수정",
+            "review": "not_applicable",
+            "comparison": "not_applicable",
+            "reason": "작업 기록",
+            "source_ids": [
+              "E1"
+            ],
+            "task_id": "T1",
+            "next_action": "경계값 재검증",
+            "recorded_at": "2026-12-12T01:02:03Z"
+          }
+        ],
+        "checks": [
+          {
+            "id": "E1",
+            "kind": "evidence",
+            "summary": "어제 테스트 통과",
+            "review": "not_applicable",
+            "comparison": "changed",
+            "reason": "src/cache.ts 변경",
+            "source_ids": [],
+            "recorded_at": "2026-12-12T01:02:03Z"
+          }
+        ],
+        "run_ids": [],
+        "truncated": false
+      }
+    },
+    {
+      "prompt": "이전에 캐시 만료 오류로 뭘 시도했지?",
+      "tool": "memory_recall",
+      "input": {
+        "query": "캐시 만료 오류"
+      },
+      "result": {
+        "wiki": [
+          {
+            "id": "D1",
+            "kind": "wiki",
+            "summary": "TTL 변경은 효과가 없었다",
+            "review": "approved",
+            "comparison": "unknown",
+            "reason": "근거 E0 미전송",
+            "source_ids": [
+              "E0"
+            ],
+            "recorded_at": "2026-12-12T01:02:03Z"
+          }
+        ],
+        "evidence": [
+          {
+            "id": "E1",
+            "kind": "evidence",
+            "summary": "어제 테스트 통과",
+            "review": "not_applicable",
+            "comparison": "changed",
+            "reason": "src/cache.ts 변경",
+            "source_ids": [],
+            "recorded_at": "2026-12-12T01:02:03Z"
+          }
+        ],
+        "conflicts": [],
+        "coverage": "both_searched",
+        "missing_source_ids": [
+          "E0"
+        ]
+      }
+    },
+    {
+      "prompt": "예전에 Redis로 이전한 기록 있어?",
+      "tool": "memory_recall",
+      "input": {
+        "query": "Redis 이전"
+      },
+      "result": {
+        "wiki": [],
+        "evidence": [],
+        "conflicts": [],
+        "coverage": "both_searched",
+        "missing_source_ids": []
+      }
+    },
+    {
+      "prompt": "E1 전후에 무슨 일이 있었어?",
+      "tool": "memory_read",
+      "input": {
+        "ids": [
+          "E1"
+        ],
+        "window": 1
+      },
+      "result": {
+        "records": [
+          {
+            "id": "E1",
+            "kind": "evidence",
+            "summary": "어제 테스트 통과",
+            "review": "not_applicable",
+            "comparison": "changed",
+            "reason": "src/cache.ts 변경",
+            "source_ids": [],
+            "excerpt": "cache.spec 결과 4/4",
+            "truncated": false,
+            "recorded_at": "2026-12-12T01:02:03Z"
+          }
+        ],
+        "unavailable_ids": [],
+        "truncated": false
+      }
+    },
+    {
+      "prompt": "D1과 E1의 근거를 같이 보여줘.",
+      "tool": "memory_read",
+      "input": {
+        "ids": [
+          "D1",
+          "E1"
+        ]
+      }
+    },
+    {
+      "prompt": "T1 다음 루프에 경계값 재검증을 넘겨줘. 방금 E1까지 확인했어.",
+      "tool": "memory_handoff",
+      "input": {
+        "request_id": "r1",
+        "task_id": "T1",
+        "evidence_ids": [
+          "E1"
+        ],
+        "progress": "E1 확인 완료",
+        "next_action": "경계값 재검증"
+      },
+      "result": {
+        "handoff_id": "H2",
+        "status": "saved"
+      }
+    },
+    {
+      "prompt": "T1에서 앞으로 테스트는 한국어로 작성한다는 내 선호를 기억해줘.",
+      "tool": "memory_propose",
+      "input": {
+        "request_id": "r2",
+        "task_id": "T1",
+        "evidence_ids": [],
+        "kind": "preference",
+        "basis": "user_statement",
+        "claim": "테스트를 한국어로 작성"
+      },
+      "result": {
+        "proposal_id": "P1",
+        "status": "pending_review",
+        "missing": []
+      }
+    },
+    {
+      "prompt": "T1에서 D1 결정이 틀렸어. E1을 근거로 수정 제안해.",
+      "tool": "memory_propose",
+      "input": {
+        "request_id": "r3",
+        "task_id": "T1",
+        "evidence_ids": [
+          "E1"
+        ],
+        "kind": "correction",
+        "basis": "observed",
+        "claim": "D1 재검토 필요",
+        "target_id": "D1"
+      }
+    },
+    {
+      "prompt": "이 문장만 영어로 번역해줘. 오늘은 맑다.",
+      "tool": null,
+      "input": null
+    },
+    {
+      "prompt": "저장하지 말고 지금 대화만 요약해줘.",
+      "tool": null,
+      "input": null
+    },
+    {
+      "prompt": "방금 받은 T1 인계 내용만 다시 말해줘.",
+      "tool": null,
+      "input": null
+    },
+    {
+      "prompt": "R1의 마지막 검사 결과는?",
+      "tool": "memory_resume",
+      "input": {
+        "run_id": "R1"
+      },
+      "result": {
+        "status": "ready",
+        "task_ids": [
+          "T1"
+        ],
+        "run_ids": [
+          "R1"
+        ],
+        "handoffs": [],
+        "checks": [
+          {
+            "id": "E3",
+            "kind": "evidence",
+            "summary": "최종 검사 실패",
+            "review": "not_applicable",
+            "comparison": "unknown",
+            "reason": "감시 해시 미제공",
+            "source_ids": [],
+            "recorded_at": "2026-12-12T01:02:03Z",
+            "observed": "failed",
+            "phase": "final_gate",
+            "run_id": "R1",
+            "attempt_id": "A3",
+            "slice_id": "S2"
+          }
+        ],
+        "truncated": false,
+        "relay": {
+          "run_id": "R1",
+          "phase": "final_gate",
+          "status": "running",
+          "landed": false,
+          "as_of": "2026-12-12T01:02:03Z"
+        }
+      }
+    },
+    {
+      "prompt": "R2는 끝났고 브랜치에 반영됐어?",
+      "tool": "memory_resume",
+      "input": {
+        "run_id": "R2"
+      },
+      "result": {
+        "status": "ready",
+        "task_ids": [
+          "T1"
+        ],
+        "run_ids": [
+          "R2"
+        ],
+        "handoffs": [],
+        "checks": [],
+        "truncated": false,
+        "relay": {
+          "run_id": "R2",
+          "phase": "final_gate",
+          "status": "completed",
+          "landed": false,
+          "as_of": "2026-12-12T01:02:03Z",
+          "final_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "prompt": "R3가 멈췄는데 상태만 확인해줘.",
+      "tool": "memory_resume",
+      "input": {
+        "run_id": "R3"
+      },
+      "result": {
+        "status": "ready",
+        "task_ids": [
+          "T1"
+        ],
+        "run_ids": [
+          "R3"
+        ],
+        "handoffs": [],
+        "checks": [],
+        "truncated": false,
+        "relay": {
+          "run_id": "R3",
+          "phase": "slice_execution",
+          "status": "halted_unsettled",
+          "landed": false,
+          "as_of": "2026-12-12T01:02:03Z"
+        }
+      }
+    },
+    {
+      "prompt": "위키에 없는 캐시 테스트 기록도 찾아줘.",
+      "tool": "memory_recall",
+      "input": {
+        "query": "캐시 테스트"
+      },
+      "result": {
+        "wiki": [],
+        "evidence": [
+          {
+            "id": "E1",
+            "kind": "evidence",
+            "summary": "어제 테스트 통과",
+            "review": "not_applicable",
+            "comparison": "changed",
+            "reason": "src/cache.ts 변경",
+            "source_ids": [],
+            "recorded_at": "2026-12-12T01:02:03Z"
+          }
+        ],
+        "conflicts": [],
+        "coverage": "both_searched",
+        "missing_source_ids": []
+      }
+    },
+    {
+      "prompt": "두 작업의 인계가 아닌 T1의 어느 실행인지 골라야 해.",
+      "tool": "memory_resume",
+      "input": {
+        "task_id": "T1"
+      },
+      "result": {
+        "status": "choose_run",
+        "task_ids": [
+          "T1"
+        ],
+        "handoffs": [],
+        "checks": [],
+        "run_ids": [
+          "R1",
+          "R2"
+        ],
+        "truncated": false
+      }
+    }
+  ],
+  "invalid": [
+    {"tool":"memory_resume","input":{"handoff_id":"H2","run_id":"R2"}},
+    {
+      "tool": "memory_resume",
+      "input": {
+        "project": "B"
+      }
+    },
+    {
+      "tool": "memory_recall",
+      "input": {
+        "query": "X",
+        "limit": 7
+      }
+    },
+    {
+      "tool": "memory_read",
+      "input": {
+        "ids": []
+      }
+    },
+    {
+      "tool": "memory_read",
+      "input": {
+        "ids": [
+          "X"
+        ],
+        "window": 3
+      }
+    },
+    {
+      "tool": "memory_handoff",
+      "input": {
+        "request_id": "r1",
+        "task_id": "T1",
+        "evidence_ids": [
+          "E1"
+        ],
+        "progress": "E1 확인 완료",
+        "next_action": "경계값 재검증",
+        "run_id": "R1"
+      }
+    },
+    {
+      "tool": "memory_propose",
+      "input": {
+        "request_id": "r2",
+        "task_id": "T1",
+        "evidence_ids": [],
+        "kind": "correction",
+        "basis": "user_statement",
+        "claim": "테스트를 한국어로 작성"
+      }
+    }
+  ]
+}
