@@ -1,0 +1,74 @@
+import { spawnSync } from 'node:child_process'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { relative, resolve, sep, basename } from 'node:path'
+import { base, hash, requireThat, type Check, type RelayCheck } from './records.js'
+import { inside, type Binding } from '../store/bindings.js'
+import { withProject } from '../store/project.js'
+
+function read(root: string, path: string) {
+  try {
+    const file = resolve(root, path)
+    if (!inside(root, file) || !inside(root, realpathSync.native(file))) return 'unknown'
+    if (!statSync(file).isFile()) return 'unknown'
+    return hash(readFileSync(file))
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unknown'
+  }
+}
+
+function revision(root: string, path: string) {
+  try {
+    const s = statSync(resolve(root, path), {bigint:true})
+    return [s.dev, s.ino, s.ctimeNs, s.mtimeNs].join('/')
+  } catch {
+    return undefined
+  }
+}
+
+export function compare(check: Check | RelayCheck, root: string, environment?: string) {
+  if (check.source === 'relay') return {comparison:'unknown',reason:'감시 해시 미제공',
+    run_id:check.run_id,attempt_id:check.attempt_id,slice_id:check.slice_id,phase:check.phase}
+  let unknown = !check.watched.length
+  if (check.environment_digest) {
+    if (!environment) unknown = true
+    else if (environment !== check.environment_digest) return {comparison:'changed', reason:'환경 변경'}
+  }
+  for (const w of check.watched) {
+    const now = read(root, w.path)
+    if (now === 'unknown') unknown = true
+    else if (now !== w.sha256) return {comparison:'changed', reason:'감시 파일 변경 또는 삭제'}
+  }
+  return unknown ? {comparison:'unknown', reason:'비교 범위 또는 읽기 결과 불충분'}
+    : {comparison:'matched', reason:'기록한 비교 범위 일치'}
+}
+
+export function check(binding: Binding, task: string, paths: string[], command: string[],
+  environment?: string, label = basename(command[0] ?? '')) {
+  requireThat(command[0] && label && [...label].length <= 1593 && task && [...task].length <= 128)
+  requireThat(!environment || /^[a-f0-9]{64}$/.test(environment))
+  const root = binding.root
+  const before = paths.map(p => {
+    const file = resolve(p)
+    requireThat(inside(root, file))
+    const path = relative(root, file).split(sep).join('/')
+    requireThat([...path].length <= 1600)
+    const sha256 = read(root, path)
+    return {path, sha256, stamp:sha256.length === 64 ? revision(root,path) : undefined}
+  })
+  // Never hold the project write lock while the child runs.
+  const run = spawnSync(command[0]!, command.slice(1), {shell:false, stdio:'ignore'})
+  requireThat(!run.error && run.status !== null, 'EXEC_FAILED', 4)
+  const exit_code = run.status
+  const observed = exit_code === 0 ? 'passed' : 'failed'
+  const stable = before.every(w => w.stamp && read(root, w.path) === w.sha256 &&
+    revision(root, w.path) === w.stamp)
+  const record: Check = {
+    ...base(binding.project_id, task, label + ' ' + observed), kind:'evidence', source:'check',
+    label, observed, exit_code, watched: stable ? before.map(({path,sha256}) => ({path,sha256})) : [], refs: [],
+    observed_at: new Date().toISOString(), environment_digest: environment
+  }
+  return withProject(binding, p => {
+    p.save(record)
+    return {evidence_id:record.id, observed, exit_code, ...compare(record, root, environment)}
+  })
+}

@@ -1,0 +1,89 @@
+# Moonshot Memory
+
+Node.js 24에서 프로젝트별 검사 결과, 독립 인계와 승인한 지식을 보관하는 로컬 CLI다. Windows 로컬 MVP 검증을 완료했다. 아직 배포를 승인한 상태는 아니다. 네 클라이언트의 실사용 수용 시험은 끝나지 않았다.
+
+## 설치와 시작
+
+소스 루트에서 `npm ci`, `npm run build`, `npm pack` 순으로 배포 파일을 만든다. 별도 설치 폴더에서 `npm install --offline --no-audit <tgz의 절대 경로>`로 설치한다. 실행 파일은 해당 폴더의 `node_modules/.bin/moonmem`이다. Windows에서는 `moonmem.cmd`를 쓴다. 이 폴더를 PATH에 넣었다면 작업할 프로젝트 루트에서 다음처럼 시작한다.
+
+```text
+moonmem init
+moonmem bind --root .
+moonmem doctor
+moonmem check --task T1 --watch cache.cjs -- node test.cjs
+moonmem resume --task T1
+```
+
+검사 예시는 cache.cjs와 test.cjs가 있는 프로젝트용이다. check는 명령 종료 코드를 반환한다. 인계는 별도로 memory_handoff로 작성한다. 과거 실행 결과는 observed, 현재 감시 파일과의 비교는 comparison이다. matched는 재실행 결과를 뜻하지 않는다.
+
+기본 데이터 위치는 ~/.moonshot-memory다. 변경하려면 모든 클라이언트에 동일한 MOONSHOT_MEMORY_HOME을 지정한다. bind 결과의 project_id를 같은 프로젝트의 다른 checkout에서 `moonmem bind --root . --project <project_id>`로 재사용한다. 설치 폴더에서 `npm uninstall moonshot-memory`로 패키지를 제거해도 데이터는 유지된다.
+
+## 세션과 검토
+
+호스트에 stdio 명령으로 node와 설치한 moonshot-memory/dist/cli/main.js의 절대 경로, serve를 각각 등록한다. 기존 동명 등록과 차이를 먼저 확인한다. 작업 루트에서 `moonmem launch codex`처럼 시작한다. 지원 대상 이름은 codex, claude, agy, qwen이다. 프로젝트 전환 시 세션을 다시 연다.
+
+Windows의 Codex 0.177.1에서 기본 등록만 하면 도구가 보여도 호출 시 UNBOUND가 발생했다. Codex config.toml의 기존 `[mcp_servers.moonmem]` 항목에 아래 환경 변수 이름을 추가한다. 기존 env_vars가 있으면 목록에 병합한다. 프로젝트별 ID 값은 저장하지 않는다.
+
+```toml
+env_vars = ["MOONSHOT_MEMORY_BINDING", "MOONSHOT_MEMORY_HOME"]
+```
+
+memory_resume으로 인계를 확인하고 memory_recall과 memory_read로 출처를 대조한다. memory_propose는 검토 후보를 만든다. `moonmem review <proposal-id>`에서 본문 차이와 근거를 확인한 뒤 동의할 때만 `moonmem approve <proposal-id> --digest <검토값>`을 실행한다. Relay 사본의 as_of는 가져온 시각이다. 현재 실행 상태와 복구 여부는 Relay에서 확인한다.
+
+## Windows에서 요청별 진단
+
+평소에는 기록하지 않는다. 문제를 재현하는 PowerShell에만 켠다.
+
+~~~powershell
+$env:MOONSHOT_MEMORY_TRACE = '1'
+moonmem doctor 2> moonmem-timing.log
+Get-Content .\moonmem-timing.log | Where-Object { $_ -match 'moonmem\.trace' }
+Remove-Item Env:MOONSHOT_MEMORY_TRACE
+~~~
+
+CLI 결과는 기존과 같은 stdout JSON이고 진단만 stderr에 한 줄씩 나온다. MCP에서도 서버의 stderr만 사용하므로 JSON-RPC stdout을 리디렉션하거나 로그와 합치지 않는다. CLI의 stderr 파일에는 Node 또는 하위 프로세스 메시지도 들어올 수 있으므로 다른 사람에게 전달할 때는 moonmem.trace JSON 줄만 골라낸다.
+
+- ms는 전체 시간이다. phases는 실제로 진입한 단계만 기록한다. open은 프로젝트 DB 열기, reconcile은 원본과 색인 확인, service는 기능 실행, commit은 저장 확정이다. MCP schema는 service 안에 포함되므로 단순 합산하지 않는다.
+- outcome이 error면 기존 CLI 응답의 code 또는 MCP 오류 결과를 함께 본다. check의 기존 하위 명령 종료 코드는 바뀌지 않는다.
+- 진단에는 입력, 검색어, 본문, ID, 절대 경로, 인증정보가 들어가지 않는다. 알려지지 않은 명령과 도구 이름은 unknown으로 기록한다.
+- 네 호스트의 설정 확인, 재연결, stderr 캡처 방법은 [클라이언트 진단](docs/sot/CLIENTS.md#연결-및-진단-확인)을 참조한다.
+
+호스트가 stderr를 숨기면 일회용 세션에서 파일 모드로 켜고 실제 요청을 보낸다. 다음 예시는 설치된 moonmem을 사용한다. 소스 checkout에서는 명령의 moonmem을 node와 빌드한 dist/cli/main.js의 절대 경로로 바꾼다.
+
+~~~powershell
+$env:MOONSHOT_MEMORY_TRACE = 'file'
+$memoryHome = if ($env:MOONSHOT_MEMORY_HOME) { $env:MOONSHOT_MEMORY_HOME } else { Join-Path $HOME '.moonshot-memory' }
+$timingLog = Join-Path $memoryHome 'moonmem-timing.jsonl'
+moonmem doctor
+Get-Content -LiteralPath $timingLog -Tail 20
+~~~
+
+같은 환경에서 moonmem launch codex처럼 새 세션을 시작해 실제 도구를 호출한다. 다른 PowerShell에서 같은 파일을 Get-Content -Tail 10 -Wait로 볼 수 있다. 별도 데이터 홈을 쓰는 경우 그 경로를 사용한다. 파일 모드도 기존 stderr를 유지한다. 파일은 데이터 홈의 고정 이름에만 쓰고 약 4 MiB에서 더 쓰지 않는다. 가득 찼거나 쓰기 불가여도 요청은 정상 계약대로 처리한다. 사용 후 Remove-Item Env:MOONSHOT_MEMORY_TRACE를 실행하고 해당 MCP 세션을 다시 시작한다. 이전 파일은 그대로 남는다.
+
+## 로컬 기록 삭제
+
+`moonmem delete <기록ID> --json`은 삭제할 원본과 참조 영향을 보여준다. target에서 작업과 요약을 확인한다. incoming은 이 원본을 참조하는 기록이고 outgoing은 이 원본이 가리키는 기록이다. diagnostics에 나온 파일은 참조 검사에서 제외되므로 먼저 확인한다.
+
+삭제에 동의하는 경우에만 같은 checkout에서 `moonmem delete <기록ID> --digest <확인값> --json`을 실행한다. 검토 후 대상이나 참조가 달라지면 다시 검토한다. 삭제는 로컬 원본 한 건에만 적용한다. 인계 종료 기록을 지우면 인계가 다시 열릴 수 있다. 정정 위키를 지우면 이전 버전이 기본 검색에 다시 나타날 수 있다.
+
+삭제한 근거의 ID는 참조한 기록에 남는다. Git 이력, 원격, 백업 사본은 별도로 관리해야 한다. 삭제 후 INDEX_PENDING이면 원본 삭제는 끝났지만 색인 갱신이 실패한 상태다. `moonmem reindex`로 복구하고 조회 결과를 확인한다.
+
+## 선택적 개인 Git 공유
+
+별도의 개인 Git checkout을 준비한다. 원본 바이트를 보존하도록 공유 저장소의 .gitattributes에 `projects/** -text`를 지정한다. 작업 프로젝트에서 다음 명령을 실행한다. --to 생략 시 MOONSHOT_MEMORY_SHARE를 사용한다.
+
+```text
+moonmem export --ids <위키ID>,<근거ID> --to <공유루트> --dry-run
+moonmem export --ids <위키ID>,<근거ID> --to <공유루트> --digest <검토값>
+```
+
+첫 응답의 additions 전체와 manifest.missing_source_ids를 확인한다. 자유문에 기밀이나 개인정보가 있으면 전송하지 않는다. 같은 선택을 반복하면 같은 packet_id를 사용한다. 공유 checkout의 커밋과 전송은 사용자가 선택한다. 프로그램은 push하지 않는다.
+
+수신 PC에서 같은 project_id를 등록한다. 공유 checkout을 clone하거나 git pull --ff-only로 갱신한 후 작업 프로젝트에서 실행한다.
+
+```text
+moonmem import --from <공유루트>
+moonmem import --from <공유루트> --trust <수신검토값>
+```
+
+첫 호출은 인계와 축약 근거를 저장한다. pending의 위키를 모두 검토하고 신뢰할 경우에만 반환된 digest로 두 번째 명령을 실행한다. held는 동일 ID 충돌로 보류한 기록이다. skipped는 이미 저장한 동일 기록이다. INDEX_PENDING이면 같은 패킷으로 재시도한다. 축약 근거에는 감시 파일이 없어 현재 비교는 unknown이다.

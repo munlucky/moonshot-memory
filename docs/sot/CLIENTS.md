@@ -19,6 +19,25 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 이 방식은 사용자 실수 방지를 위한 세션 범위다. 동일 OS 계정에서 임의 명령을 실행할 권한이 있는 에이전트까지 격리한다고 주장하지 않는다. 별도 계정 권한이 필요한 팀 모델은 범위 밖이다.
 
+## 연결 및 진단 확인
+
+1. 연결할 checkout에서 moonmem bind --root .을 처음 한 번 실행하고 moonmem doctor로 Node, FTS5, 색인 접근을 확인한다.
+2. 위 표의 등록 방법으로 절대 경로 ENTRY를 등록한다. 각 호스트에서 codex mcp list, claude mcp list, agy mcp list, qwen.cmd mcp list로 moonmem을 확인한다. 목록 조회는 도구 호출 성공을 뜻하지 않는다.
+3. 같은 checkout에서 moonmem launch <codex|claude|agy|qwen>으로 새 세션을 연다. moonmem의 도구 5개가 보이는지, memory_resume 빈 입력에서 다음 작업 또는 none을 반환하는지 확인한다. UNBOUND면 해당 호스트의 기존 프로젝트 루트와 환경 전달을 먼저 확인한다. Codex env_vars는 [README](../../README.md)의 기존 항목에 병합한다.
+4. 느린 요청을 재현할 때만 시작하는 PowerShell이나 프로젝트 전용 MCP 환경에 MOONSHOT_MEMORY_TRACE=1을 준다. Codex의 경우 전달 목록에 이 변수 이름도 추가한다. 프로젝트 전용 MCP 실행 환경을 지원하는 다른 호스트에서는 서버 환경에 추가한다. 항상 새 세션을 열어 확인한다.
+5. 호스트가 서버 stderr를 노출하면 그곳에서 moonmem.trace를 확인한다. 노출하지 않는 호스트를 확인할 때는 동일 checkout에서 npm run test:stdio로 SDK 왕복을 재현하고, 일반 CLI 동작은 README의 PowerShell 예시로 따로 비교한다. 환경 변수를 제거하고 호스트를 다시 시작하면 진단이 꺼진다.
+
+### 호스트별 확인 포인트
+
+| 호스트 | 실행·바인딩 확인 | 실패를 구분하는 법 |
+|---|---|---|
+| Codex | moonmem launch codex, 기존 mcp_servers.moonmem의 env_vars로 BINDING과 HOME 전달. 진단 시 TRACE도 선택적으로 전달 | 목록은 나오나 UNBOUND면 두 환경 변수와 실제 루트가 맞는지 확인 후 새 세션으로 재시도 |
+| Claude Code | 프로젝트의 local stdio 등록을 mcp list에서 확인하고 같은 루트에서 moonmem launch claude. 도구 5개와 memory_resume을 확인 | 일부 도구 누락은 등록 자체와 구분한다. [부분 관찰](../../research/P3.md)은 구버전·트래픽 설정 차이의 근거이지 실제 설정 자동 변경 지시가 아니다 |
+| Antigravity | moonmem launch agy로 새 프로젝트 세션을 연다. 세션 전용 ACP 구성은 해당 checkout에 한해 명시적 serve 바인딩도 사용 가능 | 기존 세션 인증 또는 승인 요청이 뜨면 건별로 확인한다. 임시 홈 실증을 전역 등록 성공으로 보지 않는다 |
+| Qwen Code | Windows에서 qwen.cmd mcp list로 설정을 확인하고 moonmem launch qwen으로 실행. 프로세스가 올바른 MCP 정의를 읽는지 확인 | 설치가 없는 PC에서는 CLIENT_UNAVAILABLE로만 판단한다. 쓰기 승인이 필요한 세션에서 일괄 trust를 켜지 않는다 |
+
+모든 호스트에서 stderr를 볼 수 없으면 [파일 모드](../../README.md)를 사용한다. 프로젝트/런처 환경이 서버로 전달되지 않으면 해당 프로젝트의 MCP 서버 환경에 MOONSHOT_MEMORY_TRACE=file을 명시하고 다시 연결한다. 프로세스가 시작된 다음 기존 환경 변수를 바꿔도 그 세션에는 적용되지 않는다.
+
 ## 도구 계약의 의미
 
 [공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 서버는 initialize 후 tools/list에 계약의 이름과 스키마를 그대로 노출한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다.
