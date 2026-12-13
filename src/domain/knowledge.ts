@@ -1,3 +1,5 @@
+import { episodeId, noteRequest, readLinks } from '../store/session-links.js'
+import { load, state } from '../store/session-index.js'
 import { metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
   type Note, type Wiki } from './records.js'
 import type { Project } from '../store/project.js'
@@ -8,8 +10,26 @@ const validate = validator<Context & {
   basis:Note['basis'], evidence_ids:string[], target_id?:string
 }>(tool)
 
+function origins(p:Project,note:Note) {
+  if (note.producer!=='moonmem-session') return
+  const links=readLinks(p,episodeId(p,note.task_id))?.links.filter(r=>r.notes.includes(note.id))??[]
+  return links.map(({notes,evidence,...part})=>part)
+}
+
 function missing(p: Project, note: Note) {
   const gaps: string[] = []
+  const sources=origins(p,note)
+  if (sources) {
+    try {
+      const expected=noteRequest(episodeId(p,note.task_id),sources,note.claim,note.category,note.target_id,
+        note.refs.map(ref=>ref.dst))
+      if (!sources.length || expected!==note.request_id || sources.some(r=>{
+        const s=state(p,r.session_key)
+        return !s || s.excluded || s.dirty ||
+          !load(p,r.session_key,r.segment_id,r.expected_digest).rows.some(row=>row.event.seq===r.last_seq)
+      })) gaps.push('세션 출처')
+    } catch {gaps.push('세션 출처')}
+  }
   if (note.basis === 'hypothesis') gaps.push('가설 검증')
   const observed = new Set<string>()
   for (const ref of note.refs) {
@@ -26,7 +46,7 @@ function missing(p: Project, note: Note) {
   return gaps
 }
 
-export function propose(p: Project, data: unknown) {
+export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-session'='moonmem') {
   const input = validate(data)
   const id = requestId(p.binding.project_id, tool, input.request_id)
   const digest = inputDigest(tool,input)
@@ -44,7 +64,7 @@ export function propose(p: Project, data: unknown) {
       requireThat(e?.record.kind === 'evidence','INVALID_REFERENCE')
       return {relation:'evidence' as const,dst,expected_digest:e.digest}
     })
-    note = {...base(p.binding.project_id,task_id,claim,id), kind:'note', ...metadata(input), input_digest:digest,
+    note = {...base(p.binding.project_id,task_id,claim,id), producer, kind:'note', ...metadata(input), input_digest:digest,
       request_id, category, basis, claim, target_id, refs}
     p.save(note)
   }
@@ -86,7 +106,7 @@ export function review(p: Project, id: string) {
     }
   }
   return {proposal_id:id,task_id:note.task_id,...metadata(note),category:note.category,basis:note.basis,target_id:note.target_id,
-    diff:{before,after:body},refs,evidence,related,missing,digest}
+    sources:origins(p,note),diff:{before,after:body},refs,evidence,related,missing,digest}
 }
 
 export function reviewTask(p: Project, task_id:string) {
@@ -119,7 +139,7 @@ export function approve(p: Project, id: string, digest: string) {
   const {note,refs,digest:actual,body,missing} = material(p,id)
   requireThat(actual === digest && !missing.length,'CONFLICT',3)
   const record = base(p.binding.project_id,note.task_id,body)
-  p.save({...record,kind:'wiki',...metadata(note),
+  p.save({...record,...(note.producer==='moonmem-session' && {producer:note.producer}),kind:'wiki',...metadata(note),
     ...(note.event || note.topics ? {basis:note.basis} : {}),type:note.category,title:body,body,refs,
     review_digest:digest,verified:[{by:'user',at:record.recorded_at}]})
   return {wiki_id:record.id,status:'approved'}

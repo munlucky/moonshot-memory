@@ -43,21 +43,44 @@ async function claudeStatus(send,lines,withControl) {
   throw Error('Claude status unavailable')
 }
 
-async function agySession(send,lines,cwd) {
+export async function agySession(send,lines,cwd,trial) {
+  let answered=false
   send({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1,clientCapabilities:{}}})
   for await (const line of lines) {
     const msg = JSON.parse(line)
     if (msg.id===1) {
       assert.equal(msg.result?.protocolVersion,1)
-      send({jsonrpc:'2.0',id:2,method:'session/new',params:{cwd,mcpServers:[]}})
+      send({jsonrpc:'2.0',id:2,method:'session/new',params:{cwd,mcpServers:trial?.servers??[]}})
     } else if (msg.id===2) {
       if (msg.error?.code===-32000 && /auth|login|sign in/i.test(msg.error.message)) {
+        if (trial) return 'auth_required'
         console.log('agy ACP initialized, session requires authentication, MCP discovery NOT_RUN')
         return
       }
       assert.ok(msg.result?.sessionId,'agy session unavailable')
+      if (trial) {
+        trial.model=msg.result.models?.currentModelId
+        send({jsonrpc:'2.0',id:3,method:'session/prompt',params:{
+          sessionId:msg.result.sessionId,prompt:[{type:'text',text:trial.prompt}]}})
+        continue
+      }
       console.log('agy ACP session created, MCP discovery NOT_RUN')
       return
+    } else if (trial && msg.method==='session/request_permission') {
+      trial.access?.record(msg.params.toolCall?.title??'','cancelled')
+      send({jsonrpc:'2.0',id:msg.id,result:{outcome:{outcome:'cancelled'}}})
+      return /memory_read\b/i.test(msg.params.toolCall?.title??'')?'read_denied':'permission_cancelled'
+    } else if (trial && msg.method==='session/update') {
+      const update=msg.params.update
+      if (trial.access && update.sessionUpdate==='tool_call' && update.kind==='execute') trial.access.shell=true
+      if (update.sessionUpdate==='agent_message_chunk' && typeof update.content?.text==='string') {
+        trial.onText?.(update.content.text)
+        answered ||= !!update.content.text.trim()
+        trial.answered=answered
+      }
+    } else if (trial && msg.id===3) {
+      if (msg.result?.stopReason!=='end_turn') return 'incomplete'
+      return answered?'returned':'empty'
     }
   }
   throw Error('agy ACP unavailable')

@@ -150,7 +150,13 @@ async function measure(size,dir) {
 const dir = mkdtempSync(join(tmpdir(),'moonmem-recall-'))
 try {
   process.env.MOONSHOT_MEMORY_HOME = join(dir,'home')
-  for (const size of sizes) await measure(size,dir)
+  if (previous || process.env.MOONSHOT_MEMORY_BENCH_MODE || process.env.MOONSHOT_MEMORY_BENCH_SIZES ||
+      process.env.MOONSHOT_MEMORY_BENCH_SAMPLES) {
+    for (const size of sizes) await measure(size,dir)
+  } else {
+    const { sessions } = await import('./session-cost.mjs')
+    await sessions(dir,populate,query)
+  }
 } finally {
   rmSync(dir,{recursive:true,force:true,maxRetries:3})
 }

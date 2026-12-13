@@ -97,6 +97,30 @@ test('MCP timing stays on stderr for successful and rejected requests', async t 
   }
 })
 
+test('binding diagnostics never change wire errors or log arbitrary tool names',async t=>{
+  const {cwd,env,binding}=fixture(t)
+  const results=[]
+  for (const enabled of [false,true]) {
+    const client=new Client({name:'trace-test',version:'1'})
+    const transport=new StdioClientTransport({
+      command:process.execPath,args:[entry,'serve',marker],cwd,stderr:'pipe',
+      env:{...env,MOONSHOT_MEMORY_BINDING:binding,[envKey]:enabled?'1':'0'}
+    })
+    let stderr=''
+    transport.stderr.on('data',chunk=>{stderr+=chunk})
+    try {
+      await client.connect(transport)
+      const result=await client.callTool({name:marker,arguments:{query:marker}})
+      assert.equal(JSON.parse(result.content[0].text).code,'UNBOUND')
+      results.push(result)
+    } finally {await client.close()}
+    if (enabled) assert.equal(one(traces(stderr),'mcp','unknown','error').failure,'binding_conflict')
+    else assert.deepEqual(traces(stderr),[])
+    assert.ok(!stderr.includes(marker) && !stderr.includes(binding) && !stderr.includes('moonmem-trace-'))
+  }
+  assert.deepEqual(results[0],results[1])
+})
+
 test('Windows-friendly file mode exposes actual MCP calls even when stderr is hidden', async t => {
   const {cwd,env,binding,run} = fixture(t)
   const path = join(env.MOONSHOT_MEMORY_HOME,'moonmem-timing.jsonl')

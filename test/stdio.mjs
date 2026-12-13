@@ -36,12 +36,14 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   const data = join(home,'projects',project_id)
   async function connect(binding, explicit, hostRoot, qwen=false) {
     const client = new Client({name:'test',version:'1'},hostRoot ? {capabilities:{roots:{}}} : {})
-    if (hostRoot) client.setRequestHandler(ListRootsRequestSchema,()=>({
-      roots:[].concat(hostRoot).map(path=>({uri:pathToFileURL(path).href}))
-    }))
+    if (hostRoot) client.setRequestHandler(ListRootsRequestSchema,()=>{
+      if (hostRoot instanceof Error) throw hostRoot
+      return {roots:[].concat(hostRoot).map(path=>({uri:pathToFileURL(path).href}))}
+    })
     const transport = new StdioClientTransport({
-      command:process.execPath,args:[entry,'serve',...(qwen?['--qwen']:[]),...(explicit?[explicit]:[])],cwd:temp,
-      env:{MOONSHOT_MEMORY_HOME:home, MOONSHOT_MEMORY_BINDING:binding ?? ''}
+      command:process.execPath,args:[entry,'serve',...(qwen?['--qwen']:[]),...[].concat(explicit??[])],cwd:temp,
+      env:{MOONSHOT_MEMORY_HOME:home, MOONSHOT_MEMORY_BINDING:binding ?? '',MOONSHOT_MEMORY_TRACE:'file'},
+      stderr:'ignore'
     })
     let negotiated
     transport.setProtocolVersion = version => { negotiated = version }
@@ -80,14 +82,23 @@ test('real stdio: contracts, independent checks, review, correction and isolated
     }
     return {call,close:async()=>{await client.close();clients.delete(client)}}
   }
-  for (const args of [[],[binding_id,'other'],[binding_id,undefined,temp]]) {
+  function failure(expected) {
+    const log=readFileSync(join(home,'moonmem-timing.jsonl'),'utf8')
+    assert.ok(!log.includes(binding_id) && !log.includes(root) && !log.includes('roots unavailable'))
+    const last=JSON.parse(log.trimEnd().split('\n').at(-1))
+    assert.equal(last.outcome,'error')
+    assert.equal(last.failure,expected)
+  }
+  for (const [reason,...args] of [['binding_missing'],['binding_conflict',binding_id,'other'],
+    ['binding_root',binding_id,undefined,temp],['binding_invalid','not-registered']]) {
     const c = await connect(...args)
     await c.call('memory_resume',{},'UNBOUND')
+    failure(reason)
     await c.close()
   }
   const otherRoot = join(temp,'second')
   mkdirSync(otherRoot)
-  cli(['bind','--root',otherRoot])
+  const secondBinding = cli(['bind','--root',otherRoot])
   for (const roots of [[],[root,otherRoot],[otherRoot]]) {
     const denied = await connect(binding_id,undefined,roots)
     await denied.call('memory_resume',{},'UNBOUND')
@@ -98,6 +109,7 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   await direct.call('memory_resume',{})
   roots[0] = otherRoot
   await direct.call('memory_resume',{},'UNBOUND')
+  failure('connection_changed')
   await direct.call('memory_handoff',{request_id:'blocked',task_id:'T1',progress:'x',next_action:'y'},'UNBOUND')
   await direct.close()
   const second = await connect(undefined,undefined,otherRoot)
@@ -147,6 +159,25 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   assert.equal(approve(p1.proposal_id,draft.digest,3).code,'CONFLICT')
   writeFileSync(sourcePath,original)
   const d1 = approve(p1.proposal_id,draft.digest).wiki_id
+  // Without roots either trusted ID suffices. With roots every source must agree.
+  for (const args of [[binding_id],[undefined,binding_id],[binding_id,binding_id,root,true]]) {
+    const ok = await connect(...args)
+    assert.equal((await ok.call('memory_recall',query)).wiki[0].id,d1)
+    await ok.close()
+  }
+  for (const [reason,...args] of [
+    ['binding_conflict',binding_id,secondBinding.binding_id,root],
+    ['binding_conflict',secondBinding.binding_id,binding_id,root],
+    ['roots_empty',undefined,binding_id,[]],['roots_multiple',undefined,binding_id,[root,otherRoot]],
+    ['roots_request',undefined,binding_id,new Error('roots unavailable')],
+    ['roots_invalid',undefined,binding_id,join(temp,'missing')],
+    ['arguments',undefined,[binding_id,'--qwen']]
+  ]) {
+    const blocked = await connect(...args)
+    await blocked.call('memory_read',{ids:[d1]},'UNBOUND')
+    failure(reason)
+    await blocked.close()
+  }
   const origin = (await call('memory_read',{ids:[d1]})).records[0].origin
   assert.deepEqual(origin,{...proposal.event,task_id:'T1',basis:'observed'})
   const ranked = await call('memory_recall',{...query,limit:1})

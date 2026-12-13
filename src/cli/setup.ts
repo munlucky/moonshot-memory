@@ -7,7 +7,8 @@ import { inputDigest, requireThat } from '../domain/records.js'
 import { home } from '../store/bindings.js'
 import { stage } from '../store/files.js'
 
-const instructions = [
+// Exact 0616f38 output. Also used to restore upgrades without storing user text.
+const previous = [
   '<!-- moonmem:start -->',
   'For each work objective use memory_recall across tasks, then memory_read relevant IDs.',
   'Compare approved wiki and independent evidence with current code and instructions.',
@@ -18,6 +19,23 @@ const instructions = [
   'Use memory_handoff for unfinished independent work and memory_propose for durable lessons or decisions.',
   'Distinguish observations, user statements and hypotheses. Leave review, approval and sharing to the user.',
   'Never store secrets, personal data or raw logs. On UNBOUND stop memory access and reconnect.',
+  '<!-- moonmem:end -->'
+].join('\n')
+
+const instructions = [
+  '<!-- moonmem:start -->',
+  'For past decisions (including decisions to resume), lessons or failures, use memory_recall once across tasks. It searches approved wiki and checks independently.',
+  'Use one memory_read batch for up to five distinct selected wiki and directly related check IDs.',
+  'For the current next action start with memory_resume. Without an open handoff report it unknown. Relay snapshots are historical. Never control Relay from memory.',
+  'Separate user decisions, agent plans and independent checks. Compare with current code and instructions. Flag missing, changed or conflicting evidence and unverified execution.',
+  'Distinguish partial failure from zero hits. Stop when answered or no new evidence appears. Narrow only for an unresolved fact with a new clue.',
+  'On UNBOUND stop memory access and reconnect after fixing the binding. Never bypass denial, grant blanket access or expand retrieval to shell, host logs, L0 or other memory servers.',
+  'Keep the same task_id across sessions. Record actual checks with moonmem check.',
+  'Tag checks with --topic and writes with topics. Use only known host, session_id and event_id for event.',
+  'For user decisions propose with basis user_statement. At task boundaries use moonmem review --task to inspect pending work.',
+  'Use memory_handoff for unfinished independent work and memory_propose for durable lessons or decisions.',
+  'Distinguish observations, user statements and hypotheses. Leave review, approval and sharing to the user.',
+  'Never store secrets, personal data or raw logs.',
   '<!-- moonmem:end -->'
 ].join('\n')
 
@@ -97,9 +115,30 @@ function configure(host:string, text:string, args:string[]) {
   if (isDeepStrictEqual(parsed.mcpServers?.moonmem,server)) return result
 }
 
-type Change = {file:string, before:string|null, after:string|null}
+type Change = {file:string, before:string|null, after:string|null, upgrade?:number}
+
+function guide(file:string, before:string|null):Change|undefined {
+  const text=before??''
+  const marker=/<!--\s*moonmem\s*:\s*(?:start|end)\b/gi
+  const markers=text.match(marker)
+  if (!markers) return {file,before,after:append(text,instructions,marker)!}
+  if (markers.length!==2) return
+  const start=text.indexOf('<!-- moonmem:start -->')
+  if (start<0 || (start>0 && text[start-1]!=='\n' && !(start===1 && text[0]==='\uFEFF'))) return
+  const end=text.indexOf('<!-- moonmem:end -->',start)
+  if (end<0) return
+  const tail=end+'<!-- moonmem:end -->'.length
+  if (tail!==text.length && !/^\r?\n/.test(text.slice(tail))) return
+  const block=text.slice(start,tail)
+  if (block===instructions) return {file,before,after:before}
+  if (block!==previous) return
+  return {file,before,after:text.slice(0,start)+instructions+text.slice(tail),upgrade:start}
+}
+
 const signature = (text:string|null) => inputDigest('setup-file',text)
-function receipt({file,before,after}:Change) {
+function receipt({file,before,after,upgrade}:Change) {
+  if (upgrade!==undefined) return {file,before:signature(before),after:signature(after),created:false,
+    start:upgrade,length:instructions.length,previous:'0616f38'}
   const old = before ?? ''
   let start = 0
   while (start < old.length && old[start] === after![start]) start++
@@ -146,7 +185,8 @@ export function setup(host:string, options:{apply?:string, restore?:string, diag
       requireThat(file === item.file,'CONFLICT',3)
       if (signature(before) === item.before) return {file,before,after:before}
       requireThat(before !== null && signature(before) === item.after,'CONFLICT',3)
-      const after = item.created ? null : before.slice(0,item.start)+before.slice(item.start+item.length)
+      const removed = item.previous==='0616f38' ? previous : ''
+      const after = item.created ? null : before.slice(0,item.start)+removed+before.slice(item.start+item.length)
       requireThat(signature(after) === item.before,'CONFLICT',3)
       return {file,before,after}
     })
@@ -159,11 +199,16 @@ export function setup(host:string, options:{apply?:string, restore?:string, diag
   const changes:Change[] = []
   const report = files.map((file,i)=>{
     const before = read(file)
-    const text = before ?? ''
-    const after = i === 0 ? configure(host,text,args) : append(text,instructions,/<!-- moonmem:start -->/g)
-    if (after === undefined) return {file,state:'conflict'}
-    changes.push({file,before,after})
-    return {file,state:before === after ? 'matched' : before === null ? 'create' : 'insert'}
+    if (i===0) {
+      const after=configure(host,before??'',args)
+      if (after===undefined) return {file,state:'conflict'}
+      changes.push({file,before,after})
+      return {file,state:before===after?'matched':before===null?'create':'insert'}
+    }
+    const change=guide(file,before)
+    if (!change) return {file,state:'conflict'}
+    changes.push(change)
+    return {file,state:change.upgrade!==undefined?'upgrade':before===change.after?'matched':before===null?'create':'insert'}
   })
   const result = {host,files:report,host_call:'NOT_RUN',roots:'NOT_RUN',instruction_loading:'NOT_RUN'}
   const conflict = changes.length !== files.length

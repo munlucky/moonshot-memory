@@ -61,6 +61,7 @@ export function prepare(p: Project, ids: string[]) {
     const r = p.entries.get(id)?.record
     requireThat(r && (r.kind === 'wiki' || r.kind === 'handoff' ||
       (r.kind === 'evidence' && r.source === 'check')),'INVALID_REFERENCE')
+    requireThat(r.producer!=='moonmem-session','UNSAFE_CONTENT')
     requireThat(!visiting.has(id),'INVALID_REFERENCE')
     visiting.add(id)
     const refs = r.refs.map(ref=>{

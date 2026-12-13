@@ -58,7 +58,10 @@ for doc in [root.parent / "SOT.md", *root.glob("*.md")]:
 
 db = sqlite3.connect(":memory:")
 db.execute("PRAGMA foreign_keys=ON")
-db.executescript((root / "index.sql").read_text(encoding="utf-8"))
+ddl = (root / "index.sql").read_text(encoding="utf-8")
+legacy, version, extension = ddl.partition("PRAGMA user_version=1;")
+require(version, "v1 schema boundary")
+db.executescript(legacy + version)
 for i, (kind, state) in enumerate([
     ("evidence", "not_applicable"), ("wiki", "approved"),
     ("wiki", "superseded"), ("note", "unreviewed")
@@ -83,6 +86,40 @@ require(find("evidence", "캐시") == ["1"], "prefix query")
 require(find("wiki", "캐시") == ["2"], "wiki review filtering")
 require(find("wiki", "재검증") == [] and find("evidence", "재검증") == ["1"],
         "evidence without a wiki")
+local = cases["local_session"]
+db.executescript(extension)
+digest = "a" * 64
+for segment, host in [("part1", "codex"), ("part2", "codex"), ("part3", "claude")]:
+    db.execute("INSERT INTO session_segments VALUES(?,?,?,?)", (segment, host, "s", digest))
+insert = "INSERT INTO session_events VALUES(?,?,?,?,?,?,?,?)"
+db.executemany(insert, local["events"])
+require(len(local["invalid_events"]) >= 5, "missing session constraints")
+for event in local["invalid_events"]:
+    try:
+        db.execute(insert, event)
+    except sqlite3.IntegrityError:
+        continue
+    raise ValueError("accepted invalid session event")
+
+db.execute("INSERT INTO episodes VALUES('ep','T',?,?,'1')", (digest, digest))
+db.execute("INSERT INTO session_refs VALUES('episode','ep','part1',1,1,?)", (digest,))
+db.executescript(extension)
+require(db.execute("PRAGMA user_version").fetchone() == (1,), "legacy version")
+window = local["window"]
+rows = db.execute("""SELECT segment_id,byte_start,byte_length FROM session_events
+                     WHERE host=:host AND session_key=:session AND seq>=:from
+                     ORDER BY seq LIMIT :limit""", window)
+require([list(row) for row in rows] == window["expected"], "bounded segment lookup")
+require(db.execute("SELECT count(*) FROM session_events WHERE task_id IS NULL").fetchone()
+        == (2,), "unknown tasks")
+require(find("wiki", "캐시") == ["2"] and find("evidence", "캐시") == ["1"],
+        "v1 search after extension")
+require(db.execute("SELECT count(*) FROM search").fetchone() == (4,), "separate FTS")
+db.execute("DELETE FROM session_segments WHERE segment_id='part1'")
+require(db.execute("SELECT count(*) FROM session_events").fetchone() == (2,),
+        "remove only selected segment locations")
+require(db.execute("SELECT owner_id FROM session_refs WHERE segment_id='part1'").fetchall()
+        == [("ep",)], "missing source remains traceable")
 db.close()
 print(f"PASS schemas={2*len(tools)} cases={len(cases['routing'])} "
-      f"outputs={outputs} invalid={len(cases['invalid'])} links DDL FTS5")
+      f"outputs={outputs} invalid={len(cases['invalid'])} links DDL FTS5 local_session")

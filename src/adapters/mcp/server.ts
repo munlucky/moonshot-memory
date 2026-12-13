@@ -10,7 +10,7 @@ import { propose } from '../../domain/knowledge.js'
 import { read, recall } from '../../retrieval/query.js'
 import { forServer } from '../../store/bindings.js'
 import { withProject, type Project } from '../../store/project.js'
-import { timing } from '../../diagnostics/timing.js'
+import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
 import { withQuery, type RecallView } from '../../store/recall-index.js'
 
 const services = new Map<string, (p:Project,data:unknown) => Record<string,unknown>>([
@@ -21,9 +21,12 @@ const queries = new Map<string, (p:RecallView,data:unknown) => Record<string,unk
   ['memory_read',read], ['memory_recall',recall]
 ])
 
-export async function serve(args: string[]) {
+// Only the isolated research entry supplies an observer. Never serialize its inputs.
+type Observer = (name:string, input:unknown, result?:Record<string,unknown>)=>Observation
+export async function serve(args: string[], observe?: Observer) {
   const qwen = args[0] === '--qwen'
-  const bindings = qwen ? args.slice(1) : args
+  const extra = args[qwen?1:0]==='--episodes-v1' ? await import('./episode.js') : undefined
+  const bindings = args.slice(Number(qwen)+Number(!!extra))
   const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}}})
   const ajv = new Ajv2020({strict:false,ownProperties:true})
   const inputs = new Map<string, ReturnType<typeof ajv.compile>>()
@@ -40,9 +43,13 @@ export async function serve(args: string[]) {
       properties:Object.fromEntries(required.map((key:string) => [key,properties[key]]))}
     inputs.set(t.name,ajv.compile(inputSchema))
     const description = t.name === 'memory_resume'
-      ? 'Inspect current work with empty arguments. Relay snapshots are historical. Never control Relay from memory.'
-      : t.name === 'memory_read' ? 'Read IDs returned by recall or resume in one batch. Never pass paths.' : t.description
+      ? 'For the current next action, start here with empty arguments. Use an open handoff or report the next step unknown. For past decisions use memory_recall. Relay snapshots are historical. Never control Relay from memory.'
+      : t.description
     tools.push({...t,description,inputSchema})
+  }
+  if (extra) {
+    tools.push(extra.episodeTool)
+    outputs.set(extra.episodeTool.name,ajv.compile(extra.episodeTool.outputSchema!))
   }
   server.setRequestHandler(ListToolsRequestSchema, () => {
     const trace = timing('mcp','tools/list')
@@ -52,25 +59,38 @@ export async function serve(args: string[]) {
   let pinned: ReturnType<typeof forServer> | undefined
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
     const query = queries.get(params.name)
-    const trace = timing('mcp',query || services.has(params.name) ? params.name : 'unknown')
+    const op = query || services.has(params.name) || params.name===extra?.episodeTool.name ? params.name : 'unknown'
+    const trace = timing('mcp',op)
+    let failure: Failure = 'arguments'
+    const finish = (result?:Record<string,unknown>)=>{
+      let observation
+      try { observation=observe?.(op,params.arguments??{},result) } catch { /* optional probe */ }
+      trace.finish(result?'ok':'error',result?undefined:failure,observation)
+    }
     try {
       requireThat(bindings.length < 2,'UNBOUND',3)
       let root: string | undefined
       if (server.getClientCapabilities()?.roots) {
         try {
+          failure='roots_request'
           const {roots} = await trace.measureAsync('roots', () => server.listRoots())
+          failure=roots.length===0?'roots_empty':roots.length>1?'roots_multiple':'roots_invalid'
           requireThat(roots.length === 1)
           const url = new URL(roots[0]!.uri)
           requireThat(url.protocol === 'file:' && !url.host && !url.search && !url.hash && !url.pathname.startsWith('//'))
           root = realpathSync.native(fileURLToPath(url))
         } catch { throw new Fault('UNBOUND',3) }
       }
-      const binding = trace.measure('binding', () => forServer(bindings[0],root))
+      failure='binding_invalid'
+      const binding = trace.measure('binding', () => forServer(bindings[0],root,reason=>{failure=reason}))
       pinned ??= binding
+      failure='connection_changed'
       requireThat(binding.binding_id === pinned.binding_id && binding.project_id === pinned.project_id &&
         binding.root === pinned.root,'UNBOUND',3)
+      failure='service'
       const service = services.get(params.name)
-      requireThat(query || service)
+      const inspect=extra && params.name===extra.episodeTool.name ? extra.queryEpisode : undefined
+      requireThat(query || service || inspect)
       const data = params.arguments ?? {}
       const input = inputs.get(params.name)
       if (input) requireThat(input(data))
@@ -78,14 +98,14 @@ export async function serve(args: string[]) {
         trace.measure('schema', () => requireThat(outputs.get(params.name)?.(result),'STORE_ERROR',4))
         return result
       }
-      const structuredContent = query
+      const structuredContent = inspect ? validate(inspect(binding,data)) : query
         ? withQuery(binding,p=>validate(query(p,data)),trace)
         : withProject(binding,p=>validate(service!(p,data)),false,trace)
       const response = trace.measure('response', () => ({structuredContent,content:[{type:'text' as const,text:JSON.stringify(structuredContent)}]}))
-      trace.finish('ok')
+      finish(structuredContent)
       return response
     } catch (error) {
-      trace.finish('error')
+      finish()
       const fault = error instanceof Fault ? error : new Fault('STORE_ERROR',4)
       const detail = {code:fault.code,message:fault.message,record_id:fault.record_id,
         retryable:['BUSY','INDEX_PENDING'].includes(fault.code)}

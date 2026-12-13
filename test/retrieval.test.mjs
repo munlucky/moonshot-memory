@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { base } from '../dist/domain/records.js'
-import { handoff } from '../dist/domain/handoffs.js'
+import { close, handoff, resume } from '../dist/domain/handoffs.js'
 import { propose, approve, review } from '../dist/domain/knowledge.js'
 import { bind } from '../dist/store/bindings.js'
 import { withProject } from '../dist/store/project.js'
@@ -69,4 +69,32 @@ test('hypothesis cannot be approved, confirmed preference can', t => {
   assert.equal(result.wiki[0].comparison,'not_applicable')
   assert.deepEqual(result.evidence,[])
   assert.deepEqual(result.missing_source_ids,[])
+})
+
+test('a historical decision to resume, an independent check and an open plan stay distinct',t=>{
+  const binding=project(t)
+  const task_id='T1'
+  const check=base(binding.project_id,task_id,'모델 형식 검사')
+  withProject(binding,p=>p.save({...check,kind:'evidence',source:'check',observed:'passed',
+    observed_at:check.recorded_at,exit_code:0,label:'모델 형식 검사',watched:[],refs:[]}))
+  const {proposal_id}=withProject(binding,p=>propose(p,{task_id,request_id:'choice',kind:'decision',
+    claim:'청솔 모델로 재개',basis:'user_statement',evidence_ids:[]}))
+  const {digest}=withProject(binding,p=>review(p,proposal_id))
+  const {wiki_id}=withProject(binding,p=>approve(p,proposal_id,digest))
+  const {handoff_id}=withProject(binding,p=>handoff(p,{task_id,request_id:'plan',
+    progress:'선택 완료',next_action:'업데이트 후 재확인',evidence_ids:[]}))
+  withProject(binding,p=>{
+    const result=recall(p,{query:'모델'})
+    assert.equal(result.coverage,'both_searched')
+    assert.deepEqual(result.wiki[0].source_ids,[])
+    const ids=[...result.wiki,...result.evidence].map(row=>row.id)
+    assert.deepEqual(ids,[wiki_id,check.id])
+    assert.deepEqual(read(p,{ids}).records.map(row=>row.id),ids)
+    assert.equal(resume(p,{}).handoffs[0].next_action,'업데이트 후 재확인')
+  })
+  withProject(binding,p=>close(p,task_id,handoff_id))
+  withProject(binding,p=>{
+    assert.deepEqual(resume(p,{}).handoffs,[])
+    assert.equal(recall(p,{query:'재개'}).wiki[0].id,wiki_id)
+  })
 })

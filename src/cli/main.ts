@@ -16,9 +16,12 @@ import { send, receive } from '../adapters/git/remote.js'
 import { exportPacket, importPackets } from '../adapters/git/share.js'
 import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
+import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
+import { rebuildSessions, transaction } from '../store/session-index.js'
 
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
+    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','dry-run'],
     history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
@@ -34,18 +37,19 @@ function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['history','setup','approve','review','relay','delete'].includes(cmd)
+  const targeted = ['session','history','setup','approve','review','relay','delete'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
+    interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
     apply:{type:'string'}, restore:{type:'string'}, diagnose:{type:'boolean'},
     source:{type:'string'}, target:{type:'string'}, digest:{type:'string'}, label:{type:'string'},
     ids:{type:'string'}, to:{type:'string'}, 'dry-run':{type:'boolean'},
-    remote:{type:'string'}, from:{type:'string'}, trust:{type:'string'},
+    remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
     run:{type:'string'}, confirm:{type:'string'},
     json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
     watch:{type:'string',multiple:true}, head:{type:'string'}, environment:{type:'string'}
   }}))
-  requireThat(!targeted || positionals.length === (cmd === 'review' && values.task !== undefined ? 0 : 1))
+  requireThat(!targeted || cmd==='session' || positionals.length === (cmd === 'review' && values.task !== undefined ? 0 : 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
@@ -57,6 +61,65 @@ function main() {
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
   const binding = trace.measure('binding', current)
+  if (cmd==='session') {
+    const [action,id]=positionals
+    const {from,limit,digest}=values
+    const {boundary,interval,cycles,ids}=values
+    if (action==='sync') {
+      requireThat(positionals.length===1 && values.source && limit===undefined && digest===undefined &&
+        !!values['dry-run']===(values.apply===undefined))
+      const host=context.shape.event.unwrap().shape.host.safeParse(values.host)
+      requireThat(host.success)
+      const options={boundary,task,ids:ids?.split(','),from,interval,cycles}
+      return import('../adapters/sessions/sync.js').then(({syncSource})=>
+        syncSource(binding,host.data,values.source!,options,values.apply))
+    }
+    requireThat([boundary,interval,cycles,ids].every(v=>v===undefined))
+    if (action==='derive' || action==='episode') {
+      requireThat(positionals.length===1 && task && values.host===undefined && values.source===undefined &&
+        from===undefined && limit===undefined && digest===undefined)
+      if (action==='episode') {
+        requireThat(!values['dry-run'] && values.apply===undefined)
+        return import('../store/episodes.js').then(({episode})=>transaction(binding,false,p=>episode(p,task)))
+      }
+      requireThat(!!values['dry-run']===(values.apply===undefined))
+      const input=JSON.parse(readFileSync(0,'utf8'))
+      return import('../store/episodes.js').then(({derive})=>derive(binding,task,input,values.apply))
+    }
+    requireThat(task===undefined)
+    if (action==='import') {
+      requireThat(positionals.length===1 && values.source && from===undefined && limit===undefined &&
+        digest===undefined && !!values['dry-run']===(values.apply===undefined))
+      const host=context.shape.event.unwrap().shape.host.safeParse(values.host)
+      requireThat(host.success)
+      return import('../adapters/sessions/read.js').then(({migrateSource})=>
+        migrateSource(binding,host.data,values.source!,values.apply))
+    }
+    requireThat(values.apply===undefined)
+    if (action==='scan') {
+      requireThat(positionals.length===1 && values.source && values['dry-run'] &&
+        from===undefined && limit===undefined && digest===undefined)
+      const host=context.shape.event.unwrap().shape.host.safeParse(values.host)
+      requireThat(host.success)
+      return import('../adapters/sessions/read.js').then(({scanSource})=>
+        scanSource(binding,host.data,values.source!))
+    }
+    requireThat(values.host===undefined && values.source===undefined && !values['dry-run'])
+    if (action==='show') {
+      requireThat(positionals.length===2 && digest===undefined &&
+        [from,limit].every(n=>n===undefined || /^\d+$/.test(n)))
+      return showSession(binding,id!,from===undefined?undefined:Number(from),Number(limit??20))
+    }
+    requireThat(from===undefined && limit===undefined)
+    if (action==='delete') {
+      requireThat(positionals.length===2)
+      return deleteSession(binding,id!,digest)
+    }
+    requireThat(positionals.length===1 && digest===undefined)
+    if (action==='status') return sessionStatus(binding)
+    requireThat(action==='reindex')
+    return transaction(binding,true,rebuildSessions)
+  }
   if (cmd === 'history') return history(binding,positionals[0]!,values)
   if (cmd === 'send' || cmd === 'receive') {
     const path = (cmd === 'send' ? values.to : values.from) ?? process.env.MOONSHOT_MEMORY_SHARE
@@ -114,7 +177,9 @@ function main() {
         return {binding_id:binding.binding_id, project_id:binding.project_id, node:process.version,
           fts5:true, records:p.entries.size, diagnostics:p.diagnostics}
       }
-      case 'reindex': return {records:p.entries.size, diagnostics:p.diagnostics}
+      case 'reindex':
+        rebuildSessions(p)
+        return {records:p.entries.size, diagnostics:p.diagnostics}
     }
   }, cmd === 'reindex', trace)
 }
@@ -124,7 +189,7 @@ try {
     const { serve } = await import('../adapters/mcp/server.js')
     await trace.measureAsync('startup', () => serve(process.argv.slice(3)))
   } else if (process.argv[2] === 'launch') trace.measure('service', () => launch(process.argv.slice(3)))
-  else console.log(JSON.stringify(main()))
+  else console.log(JSON.stringify(await main()))
   trace.finish(process.exitCode ? 'error' : 'ok')
 } catch (error) {
   const fault = error instanceof Fault ? error : error instanceof SyntaxError ||

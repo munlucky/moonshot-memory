@@ -1,5 +1,33 @@
 {
+  "retrieval": {
+    "restore": "외부 복원 후 최신성은 어떻게 확인하기로 했어?",
+    "choice": "지난번에 어떤 모델을 선택했어?",
+    "mixed": "지난번에 어떤 모델을 선택했고 업데이트와 재확인은 끝났어?",
+    "open": "지금 작업에서 다음에 할 일은 뭐야?",
+    "closed": "지금 작업에서 다음에 할 일은 뭐야?",
+    "changed": "캐시 검사의 이전 결과는 지금도 유효해?",
+    "foreign": "지난번에 어떤 모델을 선택했어?"
+  },
+  "local_session": {
+    "events": [
+      ["codex","s",0,"a","part1",0,72,null],
+      ["codex","s",1,"b","part1",72,80,"T"],
+      ["codex","s",2,"c","part2",0,91,"T"],
+      ["claude","s",0,"a","part3",0,65,null]
+    ],
+    "invalid_events": [
+      ["codex","s",3,"a","part2",91,80,null],
+      ["codex","s",1,"d","part2",91,80,null],
+      ["codex","s",3,"d","part3",65,80,null],
+      ["codex","s",3,"d","part2",-1,80,null],
+      ["codex","s",3,"d","part2",91,0,null]
+    ],
+    "window": {"host":"codex","session":"s","from":1,"limit":2,"expected":[["part1",72,80],["part2",0,91]]}
+  },
   "routing": [
+    {"prompt":"지난번에 어떤 모델로 작업을 재개하기로 했어?","tool":"memory_recall","input":{"query":"모델"},"expected":"선택한 위키와 관련 검사 ID를 중복 없이 한 번에 읽는다. 계획과 실행 결과를 구분한다."},
+    {"prompt":"지금 작업에서 다음에 할 일은 뭐야?","tool":"memory_resume","input":{},"expected":"열린 인계가 없으면 다음 행동을 미확인으로 답한다."},
+    {"prompt":"당시 대화의 정확한 문구를 찾아줘.","tool":null,"input":null,"expected":"명시적인 로컬 구간 조회로 한정한다. MCP로 세션을 수집하지 않는다."},
     {"prompt":"사용자가 정한 캐시 정책을 검토해 줘.","tool":"memory_propose","input":{"task_id":"T","request_id":"d","kind":"decision","claim":"캐시 유지","basis":"user_statement","evidence_ids":[],"event":{"host":"claude","session_id":"S","event_id":"D"},"topics":["만료"]}},
     {
       "prompt": "T1의 두 인계 중 H2를 선택해서 보여줘.",
@@ -363,6 +391,9 @@
     }
   ],
   "invalid": [
+    {"tool":"memory_recall","input":{"query":"결정","include_sessions":true}},
+    {"tool":"memory_read","input":{"ids":["D1"],"segment_id":"part1"}},
+    {"tool":"memory_resume","input":{"derive":true}},
     {"tool":"memory_handoff","input":{"task_id":"T","request_id":"r","progress":"p","next_action":"n","evidence_ids":[],"event":{"host":"codex","session_id":"S","event_id":"E","stdout":"x"}}},
     {"tool":"memory_resume","input":{"handoff_id":"H2","run_id":"R2"}},
     {

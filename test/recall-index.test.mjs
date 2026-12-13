@@ -226,6 +226,30 @@ test('read window stays bounded and ordered for equal timestamps and unrelated s
   assert.deepEqual(result.records.map(r=>r.id),[3,1,2,4,5].map(i=>events[i].id))
 })
 
+test('v1-only home keeps approved results and source bytes through recall, write and reindex',t=>{
+  const f=fixture(t)
+  const evidence=checked(f.binding,'기존 검사')
+  const approved=wiki(f.binding,'기존 위키',evidence)
+  f.seed(evidence,approved)
+  const path=join(f.source,'wiki',approved.id+'.md')
+  const bytes=readFileSync(path)
+  const query={query:'기존'}
+  const expected=f.fast(query)
+  assert.equal(expected.wiki[0].id,approved.id)
+  const db=new DatabaseSync(f.dbPath)
+  try {
+    db.exec(`DROP TABLE session_refs; DROP TABLE episodes;
+      DROP TABLE session_events; DROP TABLE session_segments`)
+    assert.deepEqual(f.fast(query),expected)
+    f.seed(checked(f.binding,'추가 검사'))
+    withProject(f.binding,p=>assert.deepEqual(p.diagnostics,[]),true)
+    assert.deepEqual(f.fast(query),expected)
+    assert.deepEqual(readFileSync(path),bytes)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,1)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='session_events'").get(),undefined)
+  } finally {db.close()}
+})
+
 test('upgrade from the file catalogue and recover a rolled-back writer after publication',t=>{
   const f=fixture(t)
   const old=checked(f.binding,'upgrade original')

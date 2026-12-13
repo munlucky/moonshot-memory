@@ -7,6 +7,7 @@ import { stage } from './files.js'
 import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, RecallDrift } from './recall-catalog.js'
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
+export const sessionDDL = ddl.split('PRAGMA user_version=1;')[1]!
 const pathOf = (r: RecordV1) => posix.join(folders[r.kind], r.id + extension(folders[r.kind]))
 
 // A JSON flow mapping is a data-only subset of YAML 1.2.

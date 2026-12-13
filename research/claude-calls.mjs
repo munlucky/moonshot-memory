@@ -8,7 +8,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connect, passBinding } from './codex-probe.mjs'
+import { connect, passBinding, syntheticDecision } from './codex-probe.mjs'
 
 function stream(res,model,step,id) {
   res.writeHead(200,{'Content-Type':'text/event-stream'})
@@ -28,7 +28,7 @@ function stream(res,model,step,id) {
   res.end()
 }
 
-async function session(entry,env,cwd,steps,directExe) {
+export async function session(entry,env,cwd,steps,directExe) {
   const key = randomUUID()
   const results = []
   let failure
@@ -47,7 +47,7 @@ async function session(entry,env,cwd,steps,directExe) {
         const response = messages.flatMap(m=>m.content).find(b=>b.type==='tool_result' && b.tool_use_id===previous)
         assert.ok(response,'missing tool result')
         const raw = typeof response.content==='string' ? response.content : response.content[0].text
-        if (directExe) {
+        if (directExe && !steps[results.length].verify) {
           assert.ok(response.is_error && /\bUNBOUND\b/.test(raw),'expected UNBOUND')
         } else {
           assert.ok(!response.is_error,'tool failed at '+results.length)
@@ -164,9 +164,27 @@ export async function claudeCalls(entry,env,cwd,run,exe,cross) {
   const passed = JSON.parse(success.stdout).evidence_id
   assert.notEqual(passed,id)
   const ids = [id,handoff,proposal]
+  if (cross) {
+    const verify=expected=>{
+      const steps=[step('recall',{query:'임시보관'},body=>
+        assert.deepEqual(body.wiki.map(w=>w.id),expected?[expected]:[]))]
+      if(expected)steps.push(step('read',{ids:[expected,id]},body=>
+        assert.deepEqual(body.records.map(r=>r.id),[expected,id])))
+      return session(entry,env,cwd,steps)
+    }
+    const decisions=await syntheticDecision(source,run,id,verify)
+    console.log('Claude synthetic approval and correction PASS')
+    await connect(entry,env,source,async call=>{
+      const out=await call('memory_recall',{query:'임시보관'})
+      assert.deepEqual(out.wiki.map(w=>w.id),decisions.slice(-1))
+    })
+  }
   await session(entry,env,cwd,[
     resume('changed'),
-    step('read',{ids},body=>assert.deepEqual(body.records.map(r=>r.id),ids)),
+    step('read',{ids},body=>{
+      assert.deepEqual(body.records.map(r=>r.id),[id,handoff])
+      assert.deepEqual(body.unavailable_ids,[proposal])
+    }),
     step('read',{ids:[id,passed]},body=>assert.deepEqual(body.records.map(r=>[r.id,r.observed,r.comparison]),
       [[id,'failed','changed'],[passed,'passed','matched']]))
   ])
@@ -179,6 +197,9 @@ export async function claudeCalls(entry,env,cwd,run,exe,cross) {
     step('recall',{query:'캐시'},body=>assert.deepEqual(body.evidence,[]))
   ])
   assert.ok(exe && !env.MOONSHOT_MEMORY_BINDING)
-  await session(entry,env,cwd,[step('resume',{})],exe)
-  console.log('Claude explicit calls PASS: restart, isolation, UNBOUND')
+  await session(entry,env,cwd,[resume('changed')],exe)
+  const unregistered=join(cwd,'..','unregistered')
+  mkdirSync(unregistered)
+  await session(entry,env,unregistered,[step('resume',{})],exe)
+  console.log('Claude explicit calls PASS: restart, isolation, registered root and UNBOUND')
 }

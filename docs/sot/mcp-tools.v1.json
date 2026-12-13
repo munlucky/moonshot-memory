@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "memory_resume",
-      "description": "Inspect an existing task or Relay run without changing it. Select a branch with handoff_id or a Relay snapshot with run_id. Never use a historical snapshot to start, complete or restore a run.",
+      "description": "For the current next action, start here. Use an open handoff or report the next step unknown. For past decisions use memory_recall. Select a branch with handoff_id or a historical Relay snapshot with run_id. Never control Relay from memory.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -169,7 +169,7 @@
     },
     {
       "name": "memory_recall",
-      "description": "For each work objective, find past decisions, lessons or failures by topic and compare with current instructions and code. Searches approved wiki and primary evidence independently. Use memory_read for details. To resume a task use memory_resume.",
+      "description": "For past decisions, lessons or failures, search once by topic across tasks. Approved wiki and checks are searched independently. Batch selected wiki and related check IDs in memory_read. Distinguish partial failure from zero hits. Narrow only for an unresolved fact with a new clue. Stop on UNBOUND or denial. Never bypass.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -316,7 +316,7 @@
     },
     {
       "name": "memory_read",
-      "description": "Read selected IDs from recall or resume in one batch. Include bounded surrounding events only when order matters. Never pass paths.",
+      "description": "Read up to five distinct IDs from recall or resume together. Include the selected wiki and directly related checks. Separate user decisions, agent plans and verified results. Flag missing, changed or conflicting evidence. Stop when answered or no new evidence appears. Never pass paths.",
       "inputSchema": {
         "type": "object",
         "properties": {

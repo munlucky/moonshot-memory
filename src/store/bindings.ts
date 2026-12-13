@@ -3,7 +3,7 @@ import { resolve, dirname, join, relative, isAbsolute, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { inputDigest, requireThat, uuid } from '../domain/records.js'
+import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
 import { stage } from './files.js'
 
 export function home() {
@@ -66,17 +66,27 @@ export function connectRun(binding: Binding, target: z.infer<typeof link>, confi
   local.relay = [...(local.relay ?? []),target]
   renameSync(stage(file(),JSON.stringify(all) + '\n'),file())
 }
-export function forServer(explicit?: string, hostRoot?: string) {
+export function forServer(explicit?: string, hostRoot?: string,
+  failed?: (reason:'binding_conflict'|'binding_missing'|'binding_root')=>void) {
   const env = process.env.MOONSHOT_MEMORY_BINDING
-  requireThat(!env || explicit === undefined || env === explicit, 'UNBOUND', 3)
+  if (env && explicit !== undefined && env !== explicit) {
+    failed?.('binding_conflict')
+    throw new Fault('UNBOUND',3)
+  }
   const id = explicit ?? (env || undefined)
-  requireThat(id !== undefined || hostRoot, 'UNBOUND', 3)
+  if (id === undefined && !hostRoot) {
+    failed?.('binding_missing')
+    throw new Fault('UNBOUND',3)
+  }
   const matches = load().filter(b => id !== undefined ? b.binding_id === id :
     relative(b.root,hostRoot!) === '')
   const binding = matches[0]
   requireThat(matches.length === 1 && binding && existsSync(binding.root) &&
-    statSync(binding.root).isDirectory() && !relative(realpathSync.native(binding.root),binding.root) &&
-    (!hostRoot || !relative(hostRoot,binding.root)), 'UNBOUND', 3)
+    statSync(binding.root).isDirectory() && !relative(realpathSync.native(binding.root),binding.root), 'UNBOUND', 3)
+  if (hostRoot && relative(hostRoot,binding.root)) {
+    failed?.('binding_root')
+    throw new Fault('UNBOUND',3)
+  }
   return binding
 }
 export function inside(root: string, path: string) {

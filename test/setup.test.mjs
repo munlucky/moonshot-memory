@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { dirname, join, resolve } from 'node:path'
 
 const entry = resolve('dist/cli/main.js')
+const previous=readFileSync('research/retrieval-baseline.md','utf8').replaceAll('\r\n','\n').trimEnd()
 for (const [host,config,guide] of [
   ['codex','.codex/config.toml','.codex/AGENTS.md'],
   ['claude','.claude.json','.claude/CLAUDE.md'],
@@ -25,6 +26,10 @@ for (const [host,config,guide] of [
   }
   const empty = run()
   assert.equal(empty.status,'preview')
+  for (const rule of ['memory_recall once','one memory_read batch','start with memory_resume',
+    'partial failure from zero hits','new clue','Never bypass denial','On UNBOUND stop']) {
+    assert.ok(empty.instructions.includes(rule),rule)
+  }
   assert.ok(!existsSync(file))
   assert.ok(!existsSync(env.MOONSHOT_MEMORY_HOME))
   mkdirSync(dirname(file),{recursive:true})
@@ -68,4 +73,57 @@ for (const [host,config,guide] of [
   assert.equal(run(['--restore',digest]).status,'restored')
   assert.equal(readFileSync(file,'utf8'),old)
   assert.ok(!existsSync(rules))
+
+  // The previous setup wrote LF even when the user's file used CRLF.
+  const prefix='\uFEFF# private-setting 🌕\r\n'
+  const suffix='\r\n사용자 지침\r\n'
+  const original=prefix+previous+suffix
+  writeFileSync(rules,original)
+  writeFileSync(file,configText)
+  const upgrade=run(['--dry-run'])
+  assert.deepEqual(upgrade.files.map(f=>f.state),['matched','upgrade'])
+  assert.equal(upgrade.status,'preview')
+  assert.equal(readFileSync(rules,'utf8'),original)
+  assert.equal(run(['--apply',upgrade.digest]).status,'applied')
+  const migrated=prefix+upgrade.instructions+suffix
+  assert.equal(readFileSync(rules,'utf8'),migrated)
+  assert.equal(readFileSync(file,'utf8'),configText)
+  assert.equal(run(['--diagnose']).status,'configured')
+  const receipt=readFileSync(join(env.MOONSHOT_MEMORY_HOME,'setup',upgrade.digest+'.json'),'utf8')
+  assert.ok(!receipt.includes('private-setting') && !receipt.includes('memory_recall'))
+  assert.equal(run(['--restore',upgrade.digest]).status,'restored')
+  assert.equal(readFileSync(rules,'utf8'),original)
+  assert.equal(readFileSync(file,'utf8'),configText)
+
+  if (host==='codex') {
+    // Upgrade at offset zero alongside a new server registration.
+    writeFileSync(file,old)
+    writeFileSync(rules,previous)
+    const plan=run()
+    assert.deepEqual(plan.files.map(f=>f.state),['insert','upgrade'])
+    writeFileSync(rules,previous+'\nnew text')
+    assert.equal(run(['--apply',plan.digest],3).code,'CONFLICT')
+    assert.equal(readFileSync(file,'utf8'),old)
+    writeFileSync(rules,previous)
+    assert.equal(run(['--apply',plan.digest]).status,'applied')
+    writeFileSync(rules,plan.instructions+' edited')
+    assert.equal(run(['--restore',plan.digest],3).code,'CONFLICT')
+    assert.equal(readFileSync(file,'utf8'),configText)
+    assert.equal(readFileSync(rules,'utf8'),plan.instructions+' edited')
+    writeFileSync(rules,plan.instructions)
+    assert.equal(run(['--restore',plan.digest]).status,'restored')
+    assert.equal(readFileSync(rules,'utf8'),previous)
+    assert.equal(readFileSync(file,'utf8'),old)
+    for (const edited of [
+      previous.replace('across tasks','only here'),previous.replaceAll('\n','\r\n'),
+      previous+'\n'+previous,previous+'\n'+plan.instructions,
+      plan.instructions+'\n'+plan.instructions,'<!-- moonmem:end -->','<!-- moonmem:start -->'
+    ]) {
+      writeFileSync(rules,edited)
+      assert.equal(run().status,'conflict')
+      assert.equal(run(['--apply',plan.digest],3).code,'CONFLICT')
+      assert.equal(readFileSync(rules,'utf8'),edited)
+      assert.equal(readFileSync(file,'utf8'),old)
+    }
+  }
 })

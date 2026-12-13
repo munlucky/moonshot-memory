@@ -1,0 +1,209 @@
+import { rebuildLinks } from './session-links.js'
+import { join } from 'node:path'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { z } from 'zod'
+import { Fault, hash, requireThat, uuid } from '../domain/records.js'
+import { cursor, host, key, segmentKey, stored, type SessionEvent } from '../domain/session.js'
+import { stage } from './files.js'
+import { Project, sessionDDL } from './project.js'
+import type { Binding } from './bindings.js'
+
+const maxBytes=256*1024
+const stateSchema=z.strictObject({
+  schema_version:z.literal(1),project_id:uuid,session_key:key,host,
+  count:z.number().int().nonnegative(),last_digest:key.optional(),
+  dirty:z.boolean(),excluded:z.boolean(),cursor:cursor.optional(),next:z.number().int().nonnegative(),
+  last_batch:key.optional(),removed:z.array(z.strictObject({segment_id:key,digest:key})).optional()
+})
+export type State=z.infer<typeof stateSchema>
+export function valid(value:unknown):asserts value {
+  requireThat(value,'RECOVERY_REQUIRED',4)
+}
+export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T):T {
+  let p:Project|undefined
+  try {
+    p=new Project(binding,!write)
+    if (write) {
+      p.beginWrite()
+      p.db.exec(sessionDDL)
+    } else {
+      p.db.exec('PRAGMA busy_timeout=2000; BEGIN')
+      valid(p.db.prepare('PRAGMA user_version').get()?.user_version===1)
+    }
+    const result=run(p)
+    if (write) p.commit()
+    return result
+  } catch (e) {
+    if (p?.published) throw new Fault('INDEX_PENDING',4,p.published)
+    if (e instanceof Fault) throw e
+    if ((e as {errcode?:number}).errcode===5) throw new Fault('BUSY',4)
+    throw new Fault('RECOVERY_REQUIRED',4)
+  } finally {p?.db.close()}
+}
+function directory(path:string,create=false) {
+  if (create && !lstatSync(path,{throwIfNoEntry:false})) mkdirSync(path,{mode:0o700})
+  valid(lstatSync(path).isDirectory())
+  return path
+}
+function folder(p:Project,id:string,create=false) {
+  valid(key.safeParse(id).success)
+  return directory(join(directory(join(p.root,'sessions'),create),id),create)
+}
+function stateFile(p:Project,id:string,create=false) {
+  valid(key.safeParse(id).success)
+  return join(directory(join(p.root,'collection'),create),id+'.json')
+}
+export function state(p:Project,id:string):State|undefined {
+  if (!lstatSync(join(p.root,'collection'),{throwIfNoEntry:false})) return
+  const path=stateFile(p,id)
+  const stat=lstatSync(path,{throwIfNoEntry:false})
+  if (!stat) return
+  valid(stat.isFile() && stat.nlink===1)
+  const s=stateSchema.parse(JSON.parse(readFileSync(path,'utf8')))
+  valid(s.session_key===id && s.project_id===p.binding.project_id)
+  return s
+}
+export function save(p:Project,s:State) {
+  if (s.dirty) folder(p,s.session_key,true)
+  const path=stateFile(p,s.session_key,true)
+  renameSync(stage(path,JSON.stringify(stateSchema.parse(s))+'\n'),path)
+}
+
+function decode(p:Project,id:string,segment:string,path:string,expected?:string) {
+  const stat=lstatSync(path)
+  valid(stat.isFile() && stat.nlink===1 && stat.size<=maxBytes)
+  const bytes=readFileSync(path)
+  const digest=hash(bytes)
+  valid(!expected || digest===expected)
+  const text=new TextDecoder('utf8',{fatal:true}).decode(bytes)
+  valid(text.endsWith('\n'))
+  let offset=0
+  const rows=text.slice(0,-1).split('\n').map(line=>{
+    const event=stored.parse(JSON.parse(line))
+    valid(JSON.stringify(event)===line)
+    valid(event.project_id===p.binding.project_id && event.session_key===id && event.segment_id===segment)
+    const length=Buffer.byteLength(line)+1
+    const row={event,offset,length}
+    offset+=length
+    return row
+  })
+  valid(offset===bytes.length && segmentKey(rows.map(r=>r.event))===segment)
+  return {rows,digest}
+}
+export function load(p:Project,id:string,segment:string,expected?:string) {
+  valid(key.safeParse(segment).success)
+  return decode(p,id,segment,join(folder(p,id),segment+'.jsonl'),expected)
+}
+type Part=ReturnType<typeof decode>
+function index(p:Project,s:State,part:Part) {
+  const segment=part.rows[0]!.event.segment_id
+  p.db.prepare('INSERT INTO session_segments VALUES(?,?,?,?)').run(segment,s.host,s.session_key,part.digest)
+  const insert=p.db.prepare('INSERT INTO session_events VALUES(?,?,?,?,?,?,?,?)')
+  for (const {event:e,offset,length} of part.rows) {
+    valid(e.host===s.host && e.seq===s.count)
+    insert.run(s.host,s.session_key,s.count++,e.event_key,segment,offset,length,e.task_id??null)
+  }
+  s.last_digest=part.digest
+}
+export function publish(p:Project,s:State,events:Omit<SessionEvent,'segment_id'>[]) {
+  const id=segmentKey(events)
+  const path=join(folder(p,s.session_key,true),id+'.jsonl')
+  const text=events.map(e=>JSON.stringify(stored.parse({...e,segment_id:id}))+'\n').join('')
+  if (Buffer.byteLength(text)>maxBytes) {
+    requireThat(events.length>1)
+    const mid=Math.floor(events.length/2)
+    publish(p,s,events.slice(0,mid))
+    publish(p,s,events.slice(mid))
+    return
+  }
+  valid(!lstatSync(path,{throwIfNoEntry:false}))
+  const temp=stage(path,text)
+  const part=decode(p,s.session_key,id,temp)
+  renameSync(temp,path)
+  p.published=id
+  index(p,s,part)
+}
+export function segments(p:Project,id:string) {
+  const files=readdirSync(folder(p,id)).filter(f=>!f.endsWith('.tmp'))
+  valid(files.every(f=>/^[a-f0-9]{64}\.jsonl$/.test(f)))
+  return files.map(f=>f.slice(0,-6)).sort()
+}
+export function hasFolder(p:Project,id:string) {
+  valid(key.safeParse(id).success)
+  const root=join(p.root,'sessions')
+  return !!lstatSync(root,{throwIfNoEntry:false}) &&
+    !!lstatSync(join(directory(root),id),{throwIfNoEntry:false})
+}
+export function purge(p:Project,s:State) {
+  valid(s.excluded && s.removed)
+  const id=s.session_key
+  if (hasFolder(p,id)) {
+    const allowed=new Map(s.removed.map(part=>[part.segment_id,part.digest]))
+    const remaining=segments(p,id)
+    for (const segment of remaining) {
+      const digest=allowed.get(segment)
+      valid(digest)
+      load(p,id,segment,digest)
+    }
+    for (const segment of remaining) unlinkSync(join(folder(p,id),segment+'.jsonl'))
+  }
+  p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(id)
+}
+export function count(p:Project,id:string) {
+  return Number(p.db.prepare('SELECT count(*) n FROM session_events WHERE session_key=?').get(id)!.n)
+}
+
+// A dirty checkpoint predates publication. Only its own directory needs replay.
+export function restore(p:Project,id:string) {
+  const old=state(p,id)
+  if (old?.excluded) {
+    purge(p,old)
+    return old
+  }
+  const parts=segments(p,id).map(segment=>{
+    const part=load(p,id,segment)
+    const first=part.rows[0]!.event
+    return {segment,seq:first.seq,host:first.host,digest:part.digest}
+  }).sort((a,b)=>a.seq-b.seq)
+  valid(parts.length || old?.count===0)
+  const s:State={schema_version:1,project_id:p.binding.project_id,session_key:id,host:old?.host??parts[0]!.host,
+    count:0,dirty:false,excluded:false,next:old?.next??0,cursor:old?.cursor,last_batch:old?.last_batch}
+  p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(id)
+  let matched=!old?.count
+  for (const part of parts) {
+    index(p,s,load(p,id,part.segment,part.digest))
+    if (s.count===old?.count) matched=old.last_digest===s.last_digest
+  }
+  valid(matched)
+  // Keep the previous confirmed source position when a batch was interrupted.
+  // A retry compares the already published prefix before advancing the cursor.
+  if (old?.count!==s.count) s.last_batch=undefined
+  save(p,s)
+  return s
+}
+export function sessionIds(p:Project) {
+  const ids=new Set<string>()
+  for (const name of ['sessions','collection']) {
+    const dir=join(p.root,name)
+    if (!lstatSync(dir,{throwIfNoEntry:false})) continue
+    for (const file of readdirSync(directory(dir))) {
+      if (file.endsWith('.tmp')) continue
+      const id=name==='sessions'?file:file.replace(/\.json$/,'')
+      valid(key.safeParse(id).success)
+      ids.add(id)
+    }
+  }
+  return ids
+}
+export function rebuildSessions(p:Project) {
+  p.db.exec(sessionDDL)
+  const ids=sessionIds(p)
+  p.db.exec('DELETE FROM session_segments')
+  let events=0,sessions=0
+  for (const id of ids) {
+    const s=restore(p,id)
+    if (!s.excluded && s.count) {sessions++;events+=s.count}
+  }
+  rebuildLinks(p)
+  return {sessions,events}
+}

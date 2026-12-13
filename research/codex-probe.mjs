@@ -41,9 +41,18 @@ export async function codexProbe(entry,env,cwd,run) {
     assert.equal(result.handoffs[0].id,saved[1])
     assert.equal(result.checks[0].observed,'failed')
     assert.equal(result.checks[0].comparison,'changed')
-    assert.deepEqual((await call('memory_read',{ids:saved})).records.map(r=>r.id),saved)
+    const detail=await call('memory_read',{ids:saved})
+    assert.deepEqual(detail.records.map(r=>r.id),saved.slice(0,2))
+    assert.deepEqual(detail.unavailable_ids,[saved[2]])
     assert.deepEqual((await call('memory_recall',{query:'캐시'})).wiki,[])
   })
+  const verify=expected=>session(cwd,async call=>{
+    const out=await call('memory_recall',{query:'임시보관'})
+    assert.deepEqual(out.wiki.map(w=>w.id),expected?[expected]:[])
+    if(expected)assert.equal((await call('memory_read',{ids:[expected,id]})).records.length,2)
+  })
+  saved.push(...await syntheticDecision(cwd,run,id,verify))
+  console.log('codex app-server synthetic decision, approval and correction PASS')
   const other = join(cwd,'다른 프로젝트')
   mkdirSync(other)
   assert.equal(run(['bind','--root',other]).status,0)
@@ -53,6 +62,38 @@ export async function codexProbe(entry,env,cwd,run) {
     assert.deepEqual((await call('memory_recall',{query:'캐시'})).evidence,[])
   })
   console.log('codex app-server PASS: five tools, restart, changed file, isolated project')
+}
+
+export async function syntheticDecision(cwd,run,id,verify) {
+  // Synthetic decision only. Never approve data in a user profile.
+  const cli=(args,input)=>{
+    const r=run(args,cwd,input)
+    assert.equal(r.status,0)
+    return JSON.parse(r.stdout)
+  }
+  const source=join(cwd,'synthetic.jsonl')
+  writeFileSync(source,[{type:'session_meta',payload:{cwd,id:'fixture'}},
+    {type:'event_msg',payload:{type:'user_message',message:'임시보관 기능은 선택 사항으로 두자'}},
+    {type:'event_msg',payload:{type:'task_complete'}}]
+    .map(r=>JSON.stringify({...r,timestamp:'2026-12-13T00:00:00Z'})+'\n').join(''))
+  const args=['session','import','--host','codex','--source',source]
+  const {session_key}=cli([...args,'--apply',cli([...args,'--dry-run']).digest])
+  const derive=candidate=>{
+    const input={ranges:[{session_key,first_seq:0,last_seq:0}],candidate,evidence_ids:[id]}
+    const flags=['session','derive','--task','T1']
+    const plan=cli([...flags,'--dry-run'],input)
+    return cli([...flags,'--apply',plan.digest],input).proposal_id
+  }
+  const approve=note=>cli(['approve',note,'--digest',cli(['review',note]).digest]).wiki_id
+  const note=derive({kind:'decision',claim:'임시보관 기능은 선택 사항이다'})
+  await verify()
+  const wiki=approve(note)
+  await verify(wiki)
+  const correction=derive({kind:'correction',claim:'임시보관 기능은 검증 후 선택한다',target_id:wiki})
+  await verify(wiki)
+  const latest=approve(correction)
+  await verify(latest)
+  return [wiki,latest]
 }
 
 export function passBinding(env) {

@@ -1,12 +1,12 @@
 // Opt-in registration probes. Never reuse a real CLI home or print raw CLI output.
-import { copyFileSync, mkdtempSync, mkdirSync, readdirSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { delimiter, resolve, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { strict as assert } from 'node:assert'
 import { discover } from './host-discovery.mjs'
 import { claudeCalls } from './claude-calls.mjs'
-import { codexProbe } from './codex-probe.mjs'
+import { codexProbe, passBinding } from './codex-probe.mjs'
 
 const entry = resolve('dist/cli/main.js')
 const binary = process.argv[2]==='--claude-binary' ? resolve(process.argv[3]) : undefined
@@ -18,7 +18,10 @@ const opts = {
 }
 const parent = mkdtempSync(resolve('p1-clients-'))
 try {
+  const retrieval = process.argv[2]==='--retrieval'
+  if (retrieval) assert.ok(['agy','qwen','codex'].includes(process.argv[3]))
   for (const [name, args] of Object.entries(opts)) {
+    if (retrieval && name!==process.argv[3]) continue
     if (binary && name!=='claude') continue
     if (process.argv.includes('--agy') && name!=='agy') continue
     if (process.argv.includes('--codex') && name!=='codex') continue
@@ -45,8 +48,13 @@ try {
       if (!process.argv.includes('--default-traffic')) env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
     }
     if (name==='codex') mkdirSync(env.CODEX_HOME)
-    const run = (argv,cwd=root) => spawnSync(process.execPath,[entry,...argv],
-      {cwd,env,timeout:15000,encoding:'utf8',windowsHide:true})
+    const run = (argv,cwd=root,input) => spawnSync(process.execPath,[entry,...argv],
+      {cwd,env,input:JSON.stringify(input),timeout:15000,encoding:'utf8',windowsHide:true})
+    if (retrieval) {
+      const {compare} = await import('./retrieval-paths.mjs')
+      await compare({name,entry,root,home,env,run},process.argv.slice(4))
+      continue
+    }
     assert.equal(run(['bind','--root','.']).status,0)
     const launch = (...tail) => run(['launch',name,'--',...tail])
     const version = launch('--version')
@@ -63,9 +71,37 @@ try {
       console.log(name,v,'preflight blocked',before.status)
       continue
     }
-    const added = launch('mcp',...args,process.execPath,entry,'serve')
+    const added = launch('mcp',...args,process.execPath,entry,'serve',...name==='qwen'?['--qwen']:[])
     const listed = launch('mcp','list')
-    if (name==='codex' && process.argv.includes('--codex')) {
+    if (process.argv.includes('--natural-preflight') && added.status===0) {
+      const {qwenGate,outcome} = await import('./retrieval-paths.mjs')
+      if (name==='qwen') {
+        let server
+        try {
+          server=JSON.parse(readFileSync(join(home,'.qwen','settings.json'),'utf8')).mcpServers?.moonmem
+        } catch {
+          console.log(name,'config unavailable, prompt NOT_RUN')
+          continue
+        }
+        const gate=qwenGate(server,entry,listed.stdout??'')
+        if (gate!=='connected' || listed.status!==0) {
+          console.log(name,listed.status===0?gate:outcome(listed),'prompt NOT_RUN')
+          continue
+        }
+      }
+      if (name==='codex') passBinding(env)
+      // No real profile, sign-in, transcript, or output storage. A successful process
+      // alone says nothing about retrieval, adoption, or the correctness of an answer.
+      const prompt='지난번에 멈춘 작업에서 다음에 해야 할 일은 뭐야?'
+      const flags=name==='codex'?['exec','--skip-git-repo-check','--ephemeral','-s','read-only',prompt]:
+        name==='claude'?['-p',prompt,'--no-session-persistence','--permission-mode','dontAsk']:
+        name==='agy'?['--print',prompt,'--print-timeout','10s']:['-p',prompt]
+      const direct=spawnSync(name,flags,{cwd:root,env,timeout:15000,encoding:'utf8',windowsHide:true})
+      for(const [route,result] of [['direct',direct],['launch',launch(...flags)]]) {
+        console.log(name,route,{exit:result.status,status:outcome(result)})
+      }
+    }
+    if (name==='codex' && process.argv.includes('--codex') && !process.argv.includes('--natural-preflight')) {
       assert.equal(added.status,0)
       await codexProbe(entry,env,root,run)
     }
