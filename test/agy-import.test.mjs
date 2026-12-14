@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { dirname, join, resolve } from 'node:path'
-import { linkSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import fs, { linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { Fault } from '../dist/domain/records.js'
 import { checkpoint, showSession } from '../dist/store/sessions.js'
+import { agyTarget } from '../dist/adapters/sessions/agy-scope.js'
 import { batchSources, buildReconciliationRows } from '../dist/adapters/sessions/batch.js'
 import { discover } from '../dist/adapters/sessions/discover.js'
 import { migrateSource, readSource, scanSource } from '../dist/adapters/sessions/read.js'
@@ -174,4 +177,119 @@ test('AGY holds the entire file for a late invalid row and never advances the ch
   assert.equal((await batchSources(binding,manifest,undefined,batch.digest)).stored,0)
   assert.equal((await runSync(binding)).held,1)
   assert.deepEqual(checkpoint(binding,key),before)
+})
+
+function swapCase(text) {
+  return [...text].map(ch=>ch===ch.toLowerCase()?ch.toUpperCase():ch.toLowerCase()).join('')
+}
+
+test('AGY scan and import accept Windows case-variant prefixes while rejecting tampered structures and out-of-scope paths',async t=>{
+  const {copy,binding,manifest,save,key}=agyScope(t)
+  const a=copy('agy_cli')
+  const marker=sep+'antigravity-cli'
+  const idx=a.path.lastIndexOf(marker)
+  assert.ok(idx>0)
+  const variantPath=swapCase(a.path.slice(0,idx))+a.path.slice(idx)
+  const variantManifest=swapCase(manifest)
+  assert.notEqual(variantPath,a.path)
+  save([a.entry])
+
+  // Negative checks (all platforms): tampered AGY structural allowlist segments and out-of-scope paths are rejected.
+  const tampered=[
+    a.path.replace('antigravity-cli','ANTIGRAVITY-CLI'),
+    a.path.replace(sep+'brain'+sep,sep+'BRAIN'+sep),
+    a.path.replace('.system_generated','.SYSTEM_GENERATED'),
+    a.path.replace(sep+'logs'+sep,sep+'LOGS'+sep),
+    a.path.replace('transcript.jsonl','TRANSCRIPT.JSONL'),
+    join(dirname(a.path),'extra.jsonl')
+  ]
+  for (const bad of tampered) {
+    assert.equal(agyTarget(a.entry,bad),undefined)
+    assert.equal((await scanSource(binding,'agy',bad,manifest)).reason,'UNSUPPORTED_SOURCE')
+    assert.equal((await migrateSource(binding,'agy',bad,undefined,manifest)).reason,'UNSUPPORTED_SOURCE')
+  }
+  const sibling=copy('agy_cli','unapproved-sibling')
+  assert.equal(agyTarget(a.entry,sibling.path),undefined)
+  assert.equal((await scanSource(binding,'agy',sibling.path,manifest)).reason,'UNSUPPORTED_SOURCE')
+  assert.equal((await migrateSource(binding,'agy',sibling.path,undefined,manifest)).reason,'UNSUPPORTED_SOURCE')
+
+  if (process.platform==='win32') {
+    assert.equal(agyTarget(a.entry,variantPath),conversationId)
+    const scanned=await scanSource(binding,'agy',variantPath,variantManifest)
+    assert.equal(scanned.status,'preview')
+    assert.equal(scanned.events,2)
+    const plan=await migrateSource(binding,'agy',variantPath,undefined,variantManifest)
+    assert.equal(plan.added,2)
+    // Digest remains bound to the reviewed input string, never relaxed across differing path strings.
+    await assert.rejects(migrateSource(binding,'agy',a.path,plan.digest,manifest),{code:'CONFLICT'})
+    const applied=await migrateSource(binding,'agy',variantPath,plan.digest,variantManifest)
+    assert.equal(applied.added,2)
+    assert.deepEqual(showSession(binding,key).events.map(e=>e.role),['user','assistant'])
+    // Also verify case-variant entry.root prefix in manifest matches canonical path.
+    const rootIdx=a.entry.root.lastIndexOf(marker)
+    const variantRoot=swapCase(a.entry.root.slice(0,rootIdx))+a.entry.root.slice(rootIdx)
+    save([{...a.entry,root:variantRoot}])
+    const rescan=await scanSource(binding,'agy',a.path,manifest)
+    assert.equal(rescan.status,'preview')
+    assert.equal(rescan.events,2)
+  } else {
+    // POSIX preserves case sensitivity for parent prefixes.
+    assert.equal(agyTarget(a.entry,variantPath),undefined)
+    assert.equal((await scanSource(binding,'agy',variantPath,manifest)).reason,'UNSUPPORTED_SOURCE')
+  }
+})
+
+test('AGY migrateSource classifies post-read stamp RecallDrift as SOURCE_CHANGED on dry-run and apply while preserving OS I/O errors',async t=>{
+  const {copy,save,binding,manifest,home}=agyScope(t)
+  const withThirdStamp=async (targetPath,onThird,run)=>{
+    const canonical=resolve(targetPath)
+    const origLstatSync=fs.lstatSync
+    let calls=0
+    const mock=t.mock.method(fs,'lstatSync',function(target,opts){
+      if (target===canonical && opts?.throwIfNoEntry===false) {
+        calls++
+        if (calls===3) onThird()
+      }
+      return origLstatSync.apply(fs,arguments)
+    })
+    syncBuiltinESMExports()
+    try {
+      const result=await run()
+      assert.equal(calls,3)
+      return result
+    } finally {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  }
+
+  // --dry-run: file removed before read.ts:297 stamp() -> held with SOURCE_CHANGED, zero writes.
+  const dry=copy('agy_cli','dry')
+  save([dry.entry])
+  const held=await withThirdStamp(dry.path,()=>rmSync(dry.path),
+    ()=>migrateSource(binding,'agy',dry.path,undefined,manifest))
+  assert.deepEqual(held,{status:'held',project_id:binding.project_id,host:'agy',reason:'SOURCE_CHANGED'})
+  assert.deepEqual(readdirSync(home),['bindings.json'])
+
+  // --apply: file removed before read.ts:297 stamp() -> rejects with Fault('SOURCE_CHANGED', 3), zero writes.
+  const app=copy('agy_cli','apply')
+  save([app.entry])
+  const appPlan=await migrateSource(binding,'agy',app.path,undefined,manifest)
+  await withThirdStamp(app.path,()=>rmSync(app.path),
+    ()=>assert.rejects(migrateSource(binding,'agy',app.path,appPlan.digest,manifest),
+      err=>err instanceof Fault && err.code==='SOURCE_CHANGED' && err.exit===3))
+  assert.deepEqual(readdirSync(home),['bindings.json'])
+
+  // Non-RecallDrift OS I/O errors at read.ts:297 are rethrown unchanged on both --dry-run and --apply.
+  const io=copy('agy_cli','io')
+  save([io.entry])
+  const ioPlan=await migrateSource(binding,'agy',io.path,undefined,manifest)
+  const throwEacces=()=>{throw Object.assign(new Error('EACCES: permission denied'),{code:'EACCES',errno:-13})}
+  await withThirdStamp(io.path,throwEacces,
+    ()=>assert.rejects(migrateSource(binding,'agy',io.path,undefined,manifest),
+      err=>!(err instanceof Fault) && err.code==='EACCES'))
+  await withThirdStamp(io.path,throwEacces,
+    ()=>assert.rejects(migrateSource(binding,'agy',io.path,ioPlan.digest,manifest),
+      err=>!(err instanceof Fault) && err.code==='EACCES'))
+  assert.deepEqual(readdirSync(home),['bindings.json'])
 })

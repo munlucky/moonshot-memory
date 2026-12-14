@@ -53,6 +53,10 @@ moonmem approve <proposal-id> --digest <review-digest>
 moonmem delete <id> --json
 moonmem delete <id> --digest <confirmation-digest> --json
 moonmem reindex
+moonmem history scan [--apply <digest>]
+moonmem history report
+moonmem history register --task <작업 ID> [--source <커밋 SHA>] [--ids <쉼표로 구분한 근거 ID>] [--target <기존 위키 ID>] [--apply <digest>]
+moonmem history isolate --ids <쉼표로 구분한 ID>
 moonmem session scan --host <codex|claude|qwen> --source <선택한 파일> --dry-run
 moonmem session scan --host agy --source <cli|app> --dry-run
 moonmem session scan --host agy --source <transcript.jsonl> --scope <manifest> --dry-run

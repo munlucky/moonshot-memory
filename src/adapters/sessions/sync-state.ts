@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { agySource, cursor, key, parserContext } from '../../domain/session.js'
@@ -284,7 +284,7 @@ export function activeSync(binding:Binding,source?:string) {
   if (saved.status==='paused') throw new Fault('SYNC_PAUSED',3)
   requireThat(saved.manifest_path && saved.manifest_digest && saved.scope_digest,'SCOPE_CHANGED',3)
   if (source!==undefined) {
-    requireThat(resolve(source)===saved.manifest_path,'SCOPE_CHANGED',3)
+    requireThat(!relative(resolve(source),saved.manifest_path),'SCOPE_CHANGED',3)
   }
   let liveManifest:ReturnType<typeof readManifest>
   try {

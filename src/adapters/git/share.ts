@@ -31,10 +31,12 @@ export function git(root:string,...args:string[]) {
   return runGit(root,args)
 }
 
+export const implementation = fileURLToPath(new URL('../../../',import.meta.url))
+
 export function checkout(binding: Binding, path: string) {
   requireThat(path && existsSync(path) && lstatSync(path).isDirectory(),'INVALID_CHECKOUT',3)
   const root = realpathSync.native(resolve(path))
-  for (const forbidden of [binding.root,realpathSync.native(home()),fileURLToPath(new URL('../../',import.meta.url))]) {
+  for (const forbidden of [binding.root,realpathSync.native(home()),realpathSync.native(implementation)]) {
     requireThat(relative(root,forbidden) && !inside(forbidden,root) && !inside(root,forbidden),'INVALID_CHECKOUT',3)
   }
   requireThat(!relative(root,git(root,'rev-parse','--show-toplevel')),'INVALID_CHECKOUT',3)

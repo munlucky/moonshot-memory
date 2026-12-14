@@ -54,7 +54,8 @@ export function agyPath(source:string,path:string) {
 
 export function agyTarget(entry:AgyScope,path:string) {
   const target=agyPath(entry.source,path)
-  if (!target?.id || target.remaining.length || agyPath(entry.source,entry.root)?.productRoot!==target.productRoot ||
+  const root=agyPath(entry.source,entry.root)
+  if (!target?.id || target.remaining.length || !root || relative(root.productRoot,target.productRoot) ||
       (relative(entry.root,path) && !inside(entry.root,path))) return
   return target.id
 }

@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import fs, { existsSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { setTimeout as delay } from 'node:timers/promises'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { zstdCompressSync } from 'node:zlib'
+import { Fault } from '../dist/domain/records.js'
 import { storeSession, showSession } from '../dist/store/sessions.js'
 import { localKey } from '../dist/domain/session.js'
 import { readIncremental, readSource } from '../dist/adapters/sessions/read.js'
@@ -16,6 +19,26 @@ import { withProject } from '../dist/store/project.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
+function checkpointCount(home,binding,sessionKey) {
+  const statePath=join(home,'projects',binding.project_id,'collection',sessionKey+'.json')
+  if (!existsSync(statePath)) return 0
+  const state=JSON.parse(readFileSync(statePath,'utf8'))
+  return state.dirty ? 0 : (state.count??0)
+}
+
+async function waitFor(predicate,timeoutMs,settled) {
+  const deadline=Date.now()+timeoutMs
+  let done=false
+  let failure
+  settled?.then(()=>{done=true},err=>{done=true;failure=err})
+  while (!predicate()) {
+    if (failure) throw failure
+    if (done) throw new Error('operation settled before expected state transition')
+    if (Date.now()>=deadline) throw new Error(`timed out after ${timeoutMs}ms waiting for state transition`)
+    await delay(15)
+  }
+}
+
 test('opt-in poll holds an unfinished turn and appends only the confirmed suffix',async t=>{
   const previous=process.cwd()
   t.after(()=>process.chdir(previous))
@@ -23,22 +46,84 @@ test('opt-in poll holds an unfinished turn and appends only the confirmed suffix
   process.chdir(root)
   const start={type:'event_msg',payload:{type:'task_started'}}
   const user=message=>({type:'event_msg',payload:{type:'user_message',message}})
-  const path=file('poll.jsonl',lines([meta(root),start,user('first'),stop]))
-  const config={interval:'1',cycles:'3'}
+  const path=resolve(file('poll.jsonl',lines([meta(root),start,user('first'),stop])))
+  const config={interval:'1',cycles:'2'}
   const plan=await syncSource(binding,'codex',path,config)
   assert.deepEqual(readdirSync(home),['bindings.json'])
   await assert.rejects(syncSource(binding,'codex',path,{},plan.digest),/CONFLICT/)
-  const timer=setTimeout(()=>appendFileSync(path,lines([start,user('later')])),250)
-  const end=setTimeout(()=>appendFileSync(path,lines([stop])),1450)
-  t.after(()=>{clearTimeout(timer);clearTimeout(end)})
-  const result=await syncSource(binding,'codex',path,config,plan.digest)
-  assert.equal(result.deferred,1)
-  assert.equal(result.added,2)
-  assert.deepEqual(showSession(binding,result.session_key).events.map(e=>e.body),['first','later'])
+  const holdRun=syncSource(binding,'codex',path,config,plan.digest)
+  await waitFor(()=>checkpointCount(home,binding,plan.session_key)===1,10_000,holdRun)
+  appendFileSync(path,lines([start,user('later')]))
+  const held=await holdRun
+  assert.equal(held.deferred,1)
+  assert.equal(held.added,1)
+  assert.equal(held.metrics.incremental_reads,1)
+  assert.deepEqual(showSession(binding,held.session_key).events.map(e=>e.body),['first'])
+
+  appendFileSync(path,lines([stop]))
+  const confirmPlan=await syncSource(binding,'codex',path,config)
+  const confirmRun=syncSource(binding,'codex',path,config,confirmPlan.digest)
+  await waitFor(()=>checkpointCount(home,binding,confirmPlan.session_key)===2,10_000,confirmRun)
+  appendFileSync(path,lines([start,user('third'),stop]))
+  const confirmed=await confirmRun
+  assert.equal(confirmed.deferred,0)
+  assert.equal(confirmed.added,2)
+  assert.equal(confirmed.metrics.incremental_reads,1)
+  assert.deepEqual(showSession(binding,confirmed.session_key).events.map(e=>e.body),['first','later','third'])
   assert.equal((await syncSource(binding,'codex',path,{})).added,0)
   const current=await readSource(binding,'codex',path)
   file('poll.jsonl',lines([meta(root),start,user('changed'),stop,start,user('later'),stop]))
   await assert.rejects(readSource(binding,'codex',path,{bytes:current.report.source_bytes,digest:current.sourceDigest}),/SOURCE_CHANGED/)
+})
+
+test('opt-in poll classifies removed or moved source after checkpoint as SOURCE_CHANGED and preserves non-RecallDrift I/O errors',async t=>{
+  const previous=process.cwd()
+  t.after(()=>process.chdir(previous))
+  const {binding,root,temp,file,home}=fixture(t)
+  process.chdir(root)
+  const start={type:'event_msg',payload:{type:'task_started'}}
+  const user=message=>({type:'event_msg',payload:{type:'user_message',message}})
+  const makeSession=(id,name)=>{
+    const header=meta(root)
+    header.payload.id=id
+    return resolve(file(name,lines([header,start,user('first'),stop])))
+  }
+  const config={interval:'1',cycles:'2'}
+
+  const removedPath=makeSession('poll-removed','poll-removed.jsonl')
+  const removedPlan=await syncSource(binding,'codex',removedPath,config)
+  const removedPending=syncSource(binding,'codex',removedPath,config,removedPlan.digest)
+  await waitFor(()=>checkpointCount(home,binding,removedPlan.session_key)===1,10_000,removedPending)
+  rmSync(removedPath)
+  await assert.rejects(removedPending,err=>err instanceof Fault && err.code==='SOURCE_CHANGED' && err.exit===3)
+
+  const movedPath=makeSession('poll-moved','poll-moved.jsonl')
+  const movedPlan=await syncSource(binding,'codex',movedPath,config)
+  const movedPending=syncSource(binding,'codex',movedPath,config,movedPlan.digest)
+  await waitFor(()=>checkpointCount(home,binding,movedPlan.session_key)===1,10_000,movedPending)
+  renameSync(movedPath,join(temp,'poll-moved-elsewhere.jsonl'))
+  await assert.rejects(movedPending,err=>err instanceof Fault && err.code==='SOURCE_CHANGED' && err.exit===3)
+
+  const ioPath=makeSession('poll-io','poll-io.jsonl')
+  const ioPlan=await syncSource(binding,'codex',ioPath,config)
+  const origLstatSync=fs.lstatSync
+  let ioStampCalls=0
+  const lstatMock=t.mock.method(fs,'lstatSync',function(target,opts){
+    if (target===ioPath && opts?.throwIfNoEntry===false) {
+      ioStampCalls++
+      if (ioStampCalls===3) throw Object.assign(new Error('EACCES: permission denied'),{code:'EACCES',errno:-13})
+    }
+    return origLstatSync.apply(fs,arguments)
+  })
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(syncSource(binding,'codex',ioPath,config,ioPlan.digest),
+      err=>!(err instanceof Fault) && err.code==='EACCES')
+    assert.equal(ioStampCalls,3)
+  } finally {
+    lstatMock.mock.restore()
+    syncBuiltinESMExports()
+  }
 })
 
 for(const host of ['claude','qwen']) test(host+' sync requires host completion and exact reviewed file',async t=>{
@@ -578,13 +663,31 @@ test('opt-in continuous sync enforces digest-gated scope, expansion re-review, U
   assert.deepEqual(showSession(binding,codexKey).events.map(e=>e.body).slice(-2),['달빛 🌙 확인','달빛 완료'])
 
   // Concurrent append during bounded in-process polling.
-  const pollTimer=setTimeout(()=>appendFileSync(codexPath,lines([start,uMsg('u3','동시 추가')])),200)
-  const pollEnd=setTimeout(()=>appendFileSync(codexPath,lines([aMsg('a3','동시 완료'),stop])),1350)
-  t.after(()=>{clearTimeout(pollTimer);clearTimeout(pollEnd)})
-  const polled=await runSync(binding,{interval:'1',cycles:'3'})
+  const syncStateFile=join(projectDir,'collection','sync-state.json')
+  const readSyncState=()=>{
+    if (!existsSync(syncStateFile)) return undefined
+    return JSON.parse(readFileSync(syncStateFile,'utf8'))
+  }
+  const beforeLastRun=readSyncState()?.last_run_at
+  while (new Date().toISOString()===beforeLastRun) await delay(2)
+  const pollRun=runSync(binding,{interval:'1',cycles:'3'})
+  await waitFor(()=>{
+    const s=readSyncState()
+    return Boolean(s?.last_run_at && s.last_run_at!==beforeLastRun)
+  },10_000,pollRun)
+  const cycle0RunAt=readSyncState().last_run_at
+  appendFileSync(codexPath,lines([start,uMsg('u3','동시 추가')]))
+  await waitFor(()=>{
+    const s=readSyncState()
+    return Boolean(s?.last_run_at && s.last_run_at!==cycle0RunAt &&
+      Object.values(s.files).some(f=>f.session_key===codexKey && f.status==='partial'))
+  },10_000,pollRun)
+  appendFileSync(codexPath,lines([aMsg('a3','동시 완료'),stop]))
+  const polled=await pollRun
   assert.equal(polled.added_events,2)
   assert.ok(polled.deferred>=1)
   assert.ok(polled.metrics.incremental_reads>=2)
+  assert.deepEqual(showSession(binding,codexKey).events.map(e=>e.body).slice(-2),['동시 추가','동시 완료'])
 
   // Archive move (.jsonl moved to codex_archive + .jsonl.zst copy) -> 0 duplicates, 0 conflicts.
   const movedPath=join(temp,'codex_archive','live.jsonl')
@@ -632,7 +735,6 @@ import { recall } from '../dist/retrieval/query.js'
 import { rebuildSessions, transaction } from '../dist/store/session-index.js'
 import { episodeId, readLinks } from '../dist/store/session-links.js'
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync } from 'node:fs'
 
 test('host-aware task boundaries separate switch/end/idle across Codex, Claude and Qwen, link explicit multi-session evidence including Relay checks, and leave ambiguous or same-title sessions L0-only',async t=>{
   const {root,home,temp,file,folder,manifest,binding}=batchFixture(t)

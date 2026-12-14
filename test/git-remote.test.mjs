@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { base } from '../dist/domain/records.js'
@@ -13,7 +14,7 @@ import { withQuery } from '../dist/store/recall-index.js'
 
 test('explicit personal remote, reviewed restore, offline retry and diverged branches',async t=>{
   const {send,receive}=await import('../dist/adapters/git/remote.js')
-  const root=mkdtempSync(resolve('p1-personal-'))
+  const root=mkdtempSync(join(tmpdir(),'p1-personal-'))
   const prior=process.env.MOONSHOT_MEMORY_HOME
   t.after(()=>{
     if (prior===undefined) delete process.env.MOONSHOT_MEMORY_HOME
@@ -71,6 +72,8 @@ test('explicit personal remote, reviewed restore, offline retry and diverged bra
   const product=join(root,'product')
   cpSync(resolve('dist'),join(product,'dist'),{recursive:true})
   cpSync(resolve('docs/sot'),join(product,'docs/sot'),{recursive:true})
+  cpSync(resolve('package.json'),join(product,'package.json'))
+  symlinkSync(resolve('node_modules'),join(product,'node_modules'),'junction')
   git(product,'init','-b','main')
   git(product,'remote','add','origin',bare)
   const built=await import(pathToFileURL(join(product,'dist/adapters/git/remote.js')).href)

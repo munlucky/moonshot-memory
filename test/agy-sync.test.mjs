@@ -158,3 +158,36 @@ test('restart reconciles committed L0 after interruption before synchronization 
   assert.equal(Object.values(state().files)[0].status,'synced')
   assert.equal(showSession(binding,key).events.length,2)
 })
+
+function swapCase(text) {
+  return [...text].map(ch=>ch===ch.toLowerCase()?ch.toUpperCase():ch.toLowerCase()).join('')
+}
+
+test('sync accepts Windows case-variant manifest path while rejecting different manifest paths and tampered AGY scopes',async t=>{
+  const {copy,binding,manifest,enable,claude,temp,key}=fixture(t)
+  const a=copy('agy_cli')
+  const entries=[a.entry,claude()]
+  enable(entries)
+
+  // Negative checks (all platforms): a different manifest path (even with identical bytes) must fail with SCOPE_CHANGED.
+  const otherManifest=join(temp,'other-manifest.json')
+  writeFileSync(otherManifest,readFileSync(manifest))
+  await assert.rejects(runSync(binding,{source:otherManifest}),{code:'SCOPE_CHANGED'})
+
+  // Negative check: tampered AGY product directory casing in manifest root must be rejected.
+  const badManifest=join(temp,'bad-agy-manifest.json')
+  writeFileSync(badManifest,JSON.stringify([{...a.entry,root:a.entry.root.replace('antigravity-cli','ANTIGRAVITY-CLI')}]))
+  assert.throws(()=>enableSync(binding,badManifest),{code:'UNSUPPORTED_SOURCE'})
+
+  const variantManifest=swapCase(manifest)
+  assert.notEqual(variantManifest,manifest)
+  if (process.platform==='win32') {
+    const run=await runSync(binding,{source:variantManifest})
+    assert.equal(run.added_events,4)
+    assert.equal(run.sources.agy_cli.synced_sessions,1)
+    assert.equal(run.sources.claude.synced_sessions,1)
+    assert.equal(showSession(binding,key).events.length,2)
+  } else {
+    await assert.rejects(runSync(binding,{source:variantManifest}),{code:'SCOPE_CHANGED'})
+  }
+})

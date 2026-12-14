@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { importPackets } from '../dist/adapters/git/share.js'
 import { base } from '../dist/domain/records.js'
 import { handoff } from '../dist/domain/handoffs.js'
@@ -13,12 +15,12 @@ import { recall } from '../dist/retrieval/query.js'
 import { withQuery } from '../dist/store/recall-index.js'
 
 test('offline Git checkout, packet integrity, explicit trust and omitted evidence', t => {
-  const root = mkdtempSync(resolve('p1-share-'))
+  const root = mkdtempSync(join(tmpdir(),'p1-share-'))
   const before = process.env.MOONSHOT_MEMORY_HOME
   t.after(() => {
     if (before === undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME = before
-    rmSync(root,{recursive:true,force:true})
+    rmSync(root,{recursive:true,force:true,maxRetries:3})
   })
   const [a,b,share,clone] = ['A','B','공유 Git','clone'].map(name=>join(root,name))
   for (const dir of [a,b,share]) mkdirSync(dir)
@@ -154,4 +156,37 @@ test('offline Git checkout, packet integrity, explicit trust and omitted evidenc
   assert.deepEqual(firstAfterUpdate,withProject(receiver,p=>recall(p,fresh)))
   assert.deepEqual(new Set(firstAfterUpdate.wiki[0].source_ids),new Set(firstAfterUpdate.evidence.map(x=>x.id)))
 
+})
+
+test('rejects nested git checkout inside implementation repository', t => {
+  const root = mkdtempSync(join(tmpdir(),'p1-share-nested-'))
+  const repoRoot = fileURLToPath(new URL('../', import.meta.url))
+  const nested = mkdtempSync(join(repoRoot,'.p1-share-nested-'))
+  const before = process.env.MOONSHOT_MEMORY_HOME
+  t.after(() => {
+    if (before === undefined) delete process.env.MOONSHOT_MEMORY_HOME
+    else process.env.MOONSHOT_MEMORY_HOME = before
+    rmSync(nested,{recursive:true,force:true,maxRetries:3})
+    rmSync(root,{recursive:true,force:true,maxRetries:3})
+  })
+  const projectDir = join(root,'project')
+  mkdirSync(projectDir)
+  execFileSync('git',['-c','core.autocrlf=false','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid','-c','commit.gpgSign=false','init','-q'],
+    {cwd:nested,env:{...process.env,GIT_CONFIG_GLOBAL:join(root,'empty.gitconfig'),
+      GIT_CONFIG_NOSYSTEM:'1'},stdio:'pipe'})
+  process.env.MOONSHOT_MEMORY_HOME = join(root,'home')
+  const source = bind(projectDir)
+  const id = withProject(source,p=>{
+    const e = base(source.project_id,'T1','격리 검사')
+    p.save({...e,kind:'evidence',source:'check',label:'격리',refs:[],observed_at:e.recorded_at,
+      exit_code:0,observed:'passed',watched:[]})
+    return e.id
+  })
+  const result = spawnSync(process.execPath,
+    [resolve('dist/cli/main.js'),'export','--to',nested,'--ids',id,'--dry-run','--json'],
+    {cwd:projectDir,encoding:'utf8',timeout:15000})
+  assert.equal(result.status,3,result.stdout + result.stderr)
+  assert.equal(JSON.parse(result.stdout).code,'INVALID_CHECKOUT')
+  assert.ok(!existsSync(join(nested,'projects')))
 })

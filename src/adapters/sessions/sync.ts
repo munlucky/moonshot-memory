@@ -5,7 +5,7 @@ import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { clearText, task, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import { current, type Binding } from '../../store/bindings.js'
 import { derive, evidence } from '../../store/episodes.js'
-import { stamp } from '../../store/recall-catalog.js'
+import { RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { transaction } from '../../store/session-index.js'
 import { advanceCursor, checkpoint, checkStoredPrefix, importSession, storeSession } from '../../store/sessions.js'
 import { discoverEntries } from './discover.js'
@@ -441,7 +441,14 @@ export async function syncSource(binding:Binding,host:SessionBatch['host'],sourc
     const live=current()
     requireThat(live.binding_id===binding.binding_id && live.project_id===binding.project_id &&
       live.root===binding.root,'UNBOUND',3)
-    if (stamp(path)===observed) continue
+    let mark:string
+    try {
+      mark=stamp(path)
+    } catch (error) {
+      if (error instanceof RecallDrift) throw new Fault('SOURCE_CHANGED',3)
+      throw error
+    }
+    if (mark===observed) continue
     const incCheckpoint:IncrementalCheckpoint|undefined=prevParser?{
       cursor:prevCursor,parser:prevParser,start:prevNext,fileIdHash:first.fileIdHash
     }:undefined

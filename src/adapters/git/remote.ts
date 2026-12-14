@@ -6,14 +6,12 @@ import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
 import { encode, withProject } from '../../store/project.js'
 import { relativeFile } from './packet.js'
-import { blob, validatePacket, checkout, git, importPackets, previewPacket, runGit } from './share.js'
+import { blob, validatePacket, checkout, git, implementation, importPackets, previewPacket, runGit } from './share.js'
 
 function clean(root:string) {
   requireThat(!git(root,'status','--porcelain','--untracked-files=all','--ignored'),
     'DIRTY_CHECKOUT',3)
 }
-
-const implementation = fileURLToPath(new URL('../../../',import.meta.url))
 
 function endpoint(root:string, address:string) {
   if (!isAbsolute(address)) {

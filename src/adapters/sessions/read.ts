@@ -7,7 +7,7 @@ import { createZstdDecompress } from 'node:zlib'
 import { Fault, hash, requireThat } from '../../domain/records.js'
 import { selectEvents, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
-import { fingerprint, stamp } from '../../store/recall-catalog.js'
+import { fingerprint, RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { Codex } from './codex.js'
 import { Messages } from './messages.js'
 import { object } from './transcript.js'
@@ -294,7 +294,16 @@ export async function migrateSource(binding:Binding,host:SessionBatch['host'],so
     const {importSession}=await import('../../store/sessions.js')
     const {batch,report,sourceDigest,mark,parser,manifestDigest}=await reviewedSource(binding,host,source,manifest)
     requireThat(host==='agy' || report.terminal_turn,'INCOMPLETE_TURN',3)
-    if (manifestDigest) requireThat(stamp(resolve(source))===mark,'SOURCE_CHANGED',3)
+    if (manifestDigest) {
+      let currentMark:string
+      try {
+        currentMark=stamp(resolve(source))
+      } catch (error) {
+        if (error instanceof RecallDrift) throw new Fault('SOURCE_CHANGED',3)
+        throw error
+      }
+      requireThat(currentMark===mark,'SOURCE_CHANGED',3)
+    }
     const scope=hash(JSON.stringify([resolve(source),mark,sourceDigest,report,...(manifestDigest?[manifestDigest]:[])]))
     const result=importSession(binding,batch,scope,apply,parser)
     return {...report,...result,source_duplicates:report.duplicates,source_held:report.held,
