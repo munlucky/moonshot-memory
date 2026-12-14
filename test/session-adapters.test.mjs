@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { zstdCompressSync } from 'node:zlib'
 import { Fault } from '../dist/domain/records.js'
-import { storeSession, showSession } from '../dist/store/sessions.js'
+import { storeSession, showSession, sessionStatus } from '../dist/store/sessions.js'
 import { localKey } from '../dist/domain/session.js'
 import { readIncremental, readSource } from '../dist/adapters/sessions/read.js'
 import { timestamp, marker, lines, fixture, meta, completed, response, stop } from './fixtures/session-adapters.mjs'
@@ -1338,4 +1338,127 @@ test('reconciliation accounting enforces SOT 10.5 invariants, fail-closed agy re
   derive(binding,'reconcile-task',epInput,derive(binding,'reconcile-task',epInput).digest)
   const knowledge=summarizeProjectKnowledge(binding)
   assert.deepEqual(knowledge,{episodes:1,candidates:3,approved:1,pending:1,corrections:1})
+})
+
+test('runSync dry-run deduplicates duplicate copies and multi-cycle previews without double-counting boundaries',async t=>{
+  const {binding,root,temp,file,home}=fixture(t)
+  const start={type:'event_msg',payload:{type:'task_started'}}
+  const header=meta(root)
+  header.payload.id='dryrun-dup-codex'
+  const u1=completed({type:'UserMessage',id:'m4-u1',content:[{type:'text',text:'중복 사본 미리보기 확인'}]})
+  const payload=lines([header,start,u1,stop])
+  mkdirSync(join(temp,'codex'),{recursive:true})
+  mkdirSync(join(temp,'codex_archive'),{recursive:true})
+  file('codex/live.jsonl',payload)
+  file('codex_archive/live.jsonl',payload)
+  const manifestPath=file('manifest.json',JSON.stringify([
+    {source:'codex',root:join(temp,'codex')},
+    {source:'codex_archive',root:join(temp,'codex_archive')}
+  ]))
+  const enablePreview=enableSync(binding,manifestPath)
+  enableSync(binding,manifestPath,enablePreview.digest)
+
+  const projectDir=join(home,'projects',binding.project_id)
+  const snapshot=()=>readdirSync(projectDir,{recursive:true}).map(String)
+    .filter(rel=>!rel.endsWith('.sqlite-shm') && !rel.endsWith('.sqlite-wal'))
+    .sort().map(rel=>{
+      const full=join(projectDir,rel)
+      return fs.lstatSync(full).isDirectory() ? [rel,'dir'] : [rel,readFileSync(full).toString('base64')]
+    })
+
+  // 1) Duplicate copies (codex + codex_archive): 1 unique new event, not 2 (1-cycle) or 4 (2-cycle).
+  const beforeDry=snapshot()
+  const beforeStatus=sessionStatus(binding)
+  const singleDry=await runSync(binding,{dryRun:true})
+  assert.equal(singleDry.status,'preview')
+  assert.equal(singleDry.added_events,1)
+  assert.equal(singleDry.held,0)
+  assert.equal(singleDry.stored_sessions,0)
+  assert.deepEqual(snapshot(),beforeDry)
+  assert.deepEqual(sessionStatus(binding),beforeStatus)
+
+  const multiDry=await runSync(binding,{dryRun:true,interval:'1',cycles:'2'})
+  assert.equal(multiDry.status,'preview')
+  assert.equal(multiDry.added_events,1)
+  assert.equal(multiDry.held,0)
+  assert.equal(multiDry.cycles_run,2)
+  assert.deepEqual(snapshot(),beforeDry)
+  assert.deepEqual(sessionStatus(binding),beforeStatus)
+
+  // 2) Live run stores exactly 1 event; rerun adds 0.
+  const applied=await runSync(binding)
+  assert.equal(applied.status,'synced')
+  assert.equal(applied.added_events,1)
+  assert.equal((await runSync(binding)).added_events,0)
+
+  // 3) Persisted L0 + new L1 check -> multi-cycle dry-run previews boundary once (not doubled across cycles).
+  check(binding,'m4-task',[],[process.execPath,'-e','process.exit(0)'],undefined,'verify',
+    {event:{host:'codex',session_id:'dryrun-dup-codex',event_id:'m4-u1'}})
+  const beforeBoundaryDry=snapshot()
+  const beforeBoundaryStatus=sessionStatus(binding)
+  const boundaryDry1=await runSync(binding,{dryRun:true})
+  const boundaryDry2=await runSync(binding,{dryRun:true,interval:'1',cycles:'2'})
+  assert.equal(boundaryDry1.added_events,0)
+  assert.equal(boundaryDry2.added_events,0)
+  assert.equal(boundaryDry1.boundaries.recovered,1)
+  assert.equal(boundaryDry2.boundaries.recovered,1)
+  assert.equal(boundaryDry2.boundaries.events.length,1)
+  assert.deepEqual(snapshot(),beforeBoundaryDry)
+  assert.deepEqual(sessionStatus(binding),beforeBoundaryStatus)
+})
+
+test('runSync dry-run matches live sync counts and holds across divergent, modified, persisted-divergent and shorter-prefix copies',async t=>{
+  const start={type:'event_msg',payload:{type:'task_started'}}
+  const msg=(id,text)=>completed({type:'UserMessage',id,content:[{type:'text',text}]})
+  const runCase=async (sessionId,liveMsgs,archiveMsgs,seedMsgs)=>{
+    const {binding,root,temp,file}=fixture(t)
+    const header=meta(root)
+    header.payload.id=sessionId
+    mkdirSync(join(temp,'codex'),{recursive:true})
+    mkdirSync(join(temp,'codex_archive'),{recursive:true})
+    const manifestPath=file('manifest.json',JSON.stringify([
+      {source:'codex',root:join(temp,'codex')},
+      {source:'codex_archive',root:join(temp,'codex_archive')}
+    ]))
+    enableSync(binding,manifestPath,enableSync(binding,manifestPath).digest)
+    if (seedMsgs) {
+      file('codex/live.jsonl',lines([header,start,...seedMsgs,stop]))
+      assert.equal((await runSync(binding)).held,0)
+    }
+    file('codex/live.jsonl',lines([header,start,...liveMsgs,stop]))
+    file('codex_archive/live.jsonl',lines([header,start,...archiveMsgs,stop]))
+    const beforeStatus=sessionStatus(binding)
+    const preview=await runSync(binding,{dryRun:true})
+    assert.deepEqual(sessionStatus(binding),beforeStatus)
+    const live=await runSync(binding)
+    return {preview,live}
+  }
+
+  // Case 1: Divergent copies (A,B vs A,C) -> preview 2 added / 1 held === live 2 added / 1 held.
+  const c1=await runCase('div-ab-ac',[msg('a','A'),msg('b','B')],[msg('a','A'),msg('c','C')])
+  assert.equal(c1.preview.added_events,2)
+  assert.equal(c1.preview.held,1)
+  assert.equal(c1.live.added_events,2)
+  assert.equal(c1.live.held,1)
+
+  // Case 2: Modified content with same event ID (A vs A',B) -> preview 1 added / 1 held === live 1 added / 1 held.
+  const c2=await runCase('div-mod-a',[msg('a','A')],[msg('a','A-modified'),msg('b','B')])
+  assert.equal(c2.preview.added_events,1)
+  assert.equal(c2.preview.held,1)
+  assert.equal(c2.live.added_events,1)
+  assert.equal(c2.live.held,1)
+
+  // Case 3: Persisted A, then live (A,B) vs archive (A,C) -> preview 1 added / 1 held === live 1 added / 1 held.
+  const c3=await runCase('div-persisted',[msg('a','A'),msg('b','B')],[msg('a','A'),msg('c','C')],[msg('a','A')])
+  assert.equal(c3.preview.added_events,1)
+  assert.equal(c3.preview.held,1)
+  assert.equal(c3.live.added_events,1)
+  assert.equal(c3.live.held,1)
+
+  // Case 4: Shorter archived prefix (A,B vs A) -> preview 2 added / 0 held === live 2 added / 0 held.
+  const c4=await runCase('prefix-ab-a',[msg('a','A'),msg('b','B')],[msg('a','A')])
+  assert.equal(c4.preview.added_events,2)
+  assert.equal(c4.preview.held,0)
+  assert.equal(c4.live.added_events,2)
+  assert.equal(c4.live.held,0)
 })

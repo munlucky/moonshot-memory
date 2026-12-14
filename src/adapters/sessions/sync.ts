@@ -7,7 +7,7 @@ import { current, type Binding } from '../../store/bindings.js'
 import { derive, evidence } from '../../store/episodes.js'
 import { RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { transaction } from '../../store/session-index.js'
-import { advanceCursor, checkpoint, checkStoredPrefix, importSession, storeSession } from '../../store/sessions.js'
+import { advanceCursor, checkpoint, checkStoredPrefix, importSession, previewSession, storeSession, type PreviewOverlay } from '../../store/sessions.js'
 import { discoverEntries } from './discover.js'
 import { activeSync, blockedSources, emptySources, saveSyncState, type SyncSourceStatus, type SyncState, type TrackedFile } from './sync-state.js'
 import { reconcileAgy } from './agy-sync.js'
@@ -56,9 +56,10 @@ export async function runSync(binding:Binding,raw:object={}) {
   let totalAdded=0,totalDeferred=0,totalHeld=0,totalExcluded=0,totalUnchanged=0
   let readBytes=0,incrementalReads=0,fullReads=0,fallbacks=0
   let boundariesRecovered=0,boundariesAlreadyConfirmed=0,boundariesSkippedNoEvidence=0,boundariesConflicts=0
-  const boundaryFailed:BoundaryFailure[]=[]
-  const boundaryEvents:RecoveredBoundaryEvent[]=[]
+  let boundaryFailed:BoundaryFailure[]=[]
+  let boundaryEvents:RecoveredBoundaryEvent[]=[]
   const storedSessions=new Set<string>()
+  const dryRunOverlay:PreviewOverlay|undefined=dryRun?new Map():undefined
   let blocked=blockedSources(binding)
   let lastSources:Record<string,SyncSourceStatus>=emptySources([],blocked)
   let lastScopeDigest:string|null=null
@@ -84,7 +85,7 @@ export async function runSync(binding:Binding,raw:object={}) {
       bucket.set(source,set)
     }
 
-    const agy=await reconcileAgy(binding,saved,candidates.filter(item=>item.host==='agy'),dryRun)
+    const agy=await reconcileAgy(binding,saved,candidates.filter(item=>item.host==='agy'),dryRun,dryRunOverlay)
     readBytes+=agy.bytes
     fullReads+=agy.reads
     cycleAdded+=agy.added
@@ -145,7 +146,11 @@ export async function runSync(binding:Binding,raw:object={}) {
       const isCompressed=/\.jsonl\.zst$/i.test(item.path)
       if (!isCompressed && prior && prior.cursor?.format==='jsonl' && prior.parser &&
           prior.session_key && prior.next!==undefined) {
-        const sessionState=checkpoint(binding,prior.session_key)
+        const sessionKey=prior.session_key
+        // A previous copy in this cycle can advance the preview without moving the stored cursor.
+        const previewAdvanced=dryRunOverlay?.has(sessionKey) &&
+          [...syncedSessionsBySource.values()].some(keys=>keys.has(sessionKey))
+        const sessionState=previewAdvanced ? undefined : checkpoint(binding,sessionKey)
         if (sessionState && !sessionState.excluded && sessionState.cursor?.format==='jsonl' &&
             sessionState.cursor.position===prior.cursor.position &&
             sessionState.cursor.fingerprint===prior.cursor.fingerprint &&
@@ -243,22 +248,11 @@ export async function runSync(binding:Binding,raw:object={}) {
         continue
       }
 
-      if (dryRun) {
-        recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
-        if (result.batch) {
-          const existingSession=checkpoint(binding,result.session_key)
-          if (existingSession?.excluded) cycleExcluded++
-          else if (result.batch.start>0) cycleAdded+=result.batch.events.length
-          else if (!existingSession) cycleAdded+=result.batch.events.length
-          else if (result.batch.events.length>existingSession.count) cycleAdded+=result.batch.events.length-existingSession.count
-        }
-        continue
-      }
-
       try {
         if (result.batch) {
-          // If seen_complete was false on incremental read and duplicates exist, do safe full reconcile.
-          let savedResult=storeSession(binding,result.batch,result.parser)
+          const savedResult=dryRun
+            ? previewSession(binding,result.batch,dryRunOverlay)
+            : storeSession(binding,result.batch,result.parser)
           if (savedResult.status==='excluded') {
             cycleExcluded++
             nextFiles[item.file_key]={
@@ -269,29 +263,35 @@ export async function runSync(binding:Binding,raw:object={}) {
           }
           if (savedResult.added>0) {
             cycleAdded+=savedResult.added
-            storedSessions.add(result.session_key)
+            if (!dryRun) storedSessions.add(result.session_key)
           }
-          const confirmed=checkpoint(binding,result.session_key)
-          nextFiles[item.file_key]={
-            file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
-            file_id_hash:result.fileIdHash,session_key:result.session_key,status:'synced',
-            cursor:result.cursor,next:confirmed?.next??(result.batch.start+result.batch.events.length),
-            ...(result.cursor.format==='jsonl' && result.parser?{parser:result.parser}:{}),
-            last_synced_at:now
-          }
+          const confirmed=dryRun?undefined:checkpoint(binding,result.session_key)
+          nextFiles[item.file_key]=dryRun
+            ? {file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
+                session_key:result.session_key,status:'synced'}
+            : {
+                file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
+                file_id_hash:result.fileIdHash,session_key:result.session_key,status:'synced',
+                cursor:result.cursor,next:confirmed?.next??(result.batch.start+result.batch.events.length),
+                ...(result.cursor.format==='jsonl' && result.parser?{parser:result.parser}:{}),
+                last_synced_at:now
+              }
           recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
-          catStats.last_success_at=now
+          if (!dryRun) catStats.last_success_at=now
         } else if (prior?.cursor && result.cursor.format==='jsonl') {
-          if (result.cursor.position>prior.cursor.position) {
+          if (!dryRun && result.cursor.position>prior.cursor.position) {
             advanceCursor(binding,result.session_key,prior.cursor.fingerprint,result.cursor,result.parser)
           }
-          nextFiles[item.file_key]={
-            ...prior,source:sourceCategory,mark:result.mark,file_id_hash:result.fileIdHash,
-            status:'synced',reason:undefined,cursor:result.cursor,
-            ...(result.parser?{parser:result.parser}:{}),last_synced_at:now
-          }
+          nextFiles[item.file_key]=dryRun
+            ? {file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
+                session_key:result.session_key,status:'synced'}
+            : {
+                ...prior,source:sourceCategory,mark:result.mark,file_id_hash:result.fileIdHash,
+                status:'synced',reason:undefined,cursor:result.cursor,
+                ...(result.parser?{parser:result.parser}:{}),last_synced_at:now
+              }
           recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
-          catStats.last_success_at=now
+          if (!dryRun) catStats.last_success_at=now
         }
       } catch (error) {
         if (!(error instanceof Fault) || error.exit!==3) throw error
@@ -299,13 +299,14 @@ export async function runSync(binding:Binding,raw:object={}) {
         const shrunkSameFile=!!(prior && prior.session_key===result.session_key &&
           prior.cursor && result.report.source_bytes<prior.cursor.position)
         if (!shrunkSameFile && error.code==='SOURCE_CHANGED' && result.batch && result.batch.start===0 &&
-            checkStoredPrefix(binding,result.batch)==='match') {
+            checkStoredPrefix(binding,result.batch,dryRunOverlay)==='match') {
           nextFiles[item.file_key]={
             file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
-            file_id_hash:result.fileIdHash,session_key:result.session_key,status:'synced',last_synced_at:now
+            ...(dryRun?{}:{file_id_hash:result.fileIdHash,last_synced_at:now}),
+            session_key:result.session_key,status:'synced'
           }
           recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
-          catStats.last_success_at=now
+          if (!dryRun) catStats.last_success_at=now
           continue
         }
         cycleHeld++
@@ -350,12 +351,21 @@ export async function runSync(binding:Binding,raw:object={}) {
       dryRun,
       terminalBySession
     })
-    boundariesRecovered+=boundaryReport.recovered
-    boundariesAlreadyConfirmed=boundaryReport.already_confirmed
-    boundariesSkippedNoEvidence=boundaryReport.skipped_no_evidence
-    boundariesConflicts+=boundaryReport.conflicts
-    boundaryFailed.push(...boundaryReport.failed)
-    boundaryEvents.push(...boundaryReport.events)
+    if (dryRun) {
+      boundariesRecovered=boundaryReport.recovered
+      boundariesAlreadyConfirmed=boundaryReport.already_confirmed
+      boundariesSkippedNoEvidence=boundaryReport.skipped_no_evidence
+      boundariesConflicts=boundaryReport.conflicts
+      boundaryFailed=boundaryReport.failed
+      boundaryEvents=boundaryReport.events
+    } else {
+      boundariesRecovered+=boundaryReport.recovered
+      boundariesAlreadyConfirmed=boundaryReport.already_confirmed
+      boundariesSkippedNoEvidence=boundaryReport.skipped_no_evidence
+      boundariesConflicts+=boundaryReport.conflicts
+      boundaryFailed.push(...boundaryReport.failed)
+      boundaryEvents.push(...boundaryReport.events)
+    }
 
     totalAdded+=cycleAdded
     totalDeferred+=cycleDeferred

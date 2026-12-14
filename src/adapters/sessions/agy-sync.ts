@@ -2,7 +2,7 @@ import { Fault, requireThat } from '../../domain/records.js'
 import { localKey } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
 import { stamp } from '../../store/recall-catalog.js'
-import { importSession, storeSession } from '../../store/sessions.js'
+import { previewSession, storeSession, type PreviewOverlay } from '../../store/sessions.js'
 import { agyCopyReason, agyPath } from './agy-scope.js'
 import type { Candidate } from './discover.js'
 import { readSource } from './read.js'
@@ -12,7 +12,8 @@ import { blockedSources, checkActiveSnapshot,
 type Read=Awaited<ReturnType<typeof readSource>>
 
 // One batch in memory at a time. Never use the unchanged-file or prefix shortcuts.
-export async function reconcileAgy(binding:Binding,saved:SyncState,items:Candidate[],dryRun:boolean) {
+export async function reconcileAgy(binding:Binding,saved:SyncState,items:Candidate[],dryRun:boolean,
+  dryRunOverlay?:PreviewOverlay) {
   const blocked=blockedSources(binding,saved)
   const groups=new Map<string,Candidate[]>()
   const files:TrackedFile[]=[]
@@ -60,9 +61,9 @@ export async function reconcileAgy(binding:Binding,saved:SyncState,items:Candida
         }
       }
       try {
-        const result=dryRun ? importSession(binding,first.batch,first.sourceDigest)
+        const result=dryRun ? previewSession(binding,first.batch,dryRunOverlay)
           : storeSession(binding,first.batch,undefined,guard)
-        if ('status' in result && result.status==='excluded') reason='EXCLUDED'
+        if (result.status==='excluded') reason='EXCLUDED'
         else {
           added+=result.added
           if (result.added && !dryRun) stored.push(sessionKey)

@@ -130,26 +130,60 @@ function initial(b:Selected,project_id:string):State {
     next:0,excluded:false,dirty:false}
 }
 
-export function importSession(binding:Binding,input:SessionBatch,source:string,apply?:string,parser?:ParserContext) {
-  const b=selectEvents(binding.project_id,input)
+function inspectPending(binding:Binding,b:Selected) {
   const id=b.session_key
   const root=join(home(),'projects',binding.project_id)
-  const scope=(s?:State)=>inputDigest('session import',[source,root,binding.root,binding.binding_id,b,s])
-  const preview=(p?:Project)=>{
+  const inspect=(p?:Project)=>{
     const s=p?state(p,id):undefined
-    requireThat(!s?.excluded,'EXCLUDED',3)
+    if (s?.excluded) return {excluded:true as const,state:s,pending:[] as Omit<SessionEvent,'segment_id'>[]}
     valid(!s?.dirty && (!p || s || !hasFolder(p,id)))
     if (p?.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()) {
       valid(count(p,id)===(s?.count??0))
     } else valid(!s)
     const pending=compare(s?p:undefined,s??initial(b,binding.project_id),b)
-    const estimated_bytes=pending.reduce((n,e)=>n+Buffer.byteLength(JSON.stringify({...e,segment_id:id}))+1,0)
-    return {digest:scope(s),project_id:binding.project_id,session_key:id,estimated_bytes,
-      existing:s?.count??0,added:pending.length}
+    return {excluded:false as const,state:s,pending}
   }
   const indexed=existsSync(join(root,'index.sqlite'))
   valid(indexed || !(existsSync(join(root,'sessions')) || existsSync(join(root,'collection'))))
-  const plan=indexed?transaction(binding,false,preview):preview()
+  return indexed?transaction(binding,false,inspect):inspect()
+}
+
+export type PreviewOverlay = Map<string, {event_key:string,digest:string}[]>
+
+export function previewSession(binding:Binding,input:SessionBatch,overlay?:PreviewOverlay) {
+  const b=selectEvents(binding.project_id,input)
+  const inspected=inspectPending(binding,b)
+  if (inspected.excluded) return {status:'excluded' as const,session_key:b.session_key,added:0}
+  const prior=overlay?.get(b.session_key)??[]
+  const byKey=new Map(prior.map((item,seq)=>[item.event_key,{seq,digest:item.digest}]))
+  const added:{event_key:string,digest:string}[]=[]
+  let matched=0
+  for (const e of inspected.pending) {
+    const digest=identity(e)
+    const existing=byKey.get(e.event_key)
+    if (existing) {
+      requireThat(existing.digest===digest,'CONFLICT',3)
+      requireThat(existing.seq===matched++,'SOURCE_CHANGED',3)
+    } else {
+      requireThat(matched===prior.length,'SOURCE_CHANGED',3)
+      added.push({event_key:e.event_key,digest})
+    }
+  }
+  requireThat(matched===prior.length,'SOURCE_CHANGED',3)
+  if (overlay && added.length) overlay.set(b.session_key,[...prior,...added])
+  return {status:'ok' as const,session_key:b.session_key,added:added.length}
+}
+
+export function importSession(binding:Binding,input:SessionBatch,source:string,apply?:string,parser?:ParserContext) {
+  const b=selectEvents(binding.project_id,input)
+  const id=b.session_key
+  const root=join(home(),'projects',binding.project_id)
+  const scope=(s?:State)=>inputDigest('session import',[source,root,binding.root,binding.binding_id,b,s])
+  const inspected=inspectPending(binding,b)
+  requireThat(!inspected.excluded,'EXCLUDED',3)
+  const estimated_bytes=inspected.pending.reduce((n,e)=>n+Buffer.byteLength(JSON.stringify({...e,segment_id:id}))+1,0)
+  const plan={digest:scope(inspected.state),project_id:binding.project_id,session_key:id,estimated_bytes,
+    existing:inspected.state?.count??0,added:inspected.pending.length}
   if (apply===undefined) return plan
   requireThat(plan.digest===apply,'CONFLICT',3)
   return transaction(binding,true,p=>{
@@ -187,19 +221,38 @@ export function advanceCursor(binding:Binding,id:string,previous:string,nextCurs
   })
 }
 
-export function checkStoredPrefix(binding:Binding,input:SessionBatch):'match'|'conflict'|'not_stored'|'excluded' {
+export function checkStoredPrefix(binding:Binding,input:SessionBatch,overlay?:PreviewOverlay):'match'|'conflict'|'not_stored'|'excluded' {
   const b=selectEvents(binding.project_id,input)
   const id=b.session_key
+  const extra=overlay?.get(id)??[]
   const root=join(home(),'projects',binding.project_id)
-  if (!existsSync(join(root,'index.sqlite'))) return 'not_stored'
+  if (!existsSync(join(root,'index.sqlite'))) {
+    if (!extra.length) return 'not_stored'
+    if (b.events.length>extra.length) return 'conflict'
+    const seen=new Map<string,string>()
+    let matched=0
+    for (const e of b.events) {
+      const digest=identity(e)
+      const dup=seen.get(e.event_key)
+      if (dup) {
+        if (dup!==digest) return 'conflict'
+        continue
+      }
+      seen.set(e.event_key,digest)
+      const item=extra[matched++]
+      if (!item || item.event_key!==e.event_key || item.digest!==digest) return 'conflict'
+    }
+    return 'match'
+  }
   return transaction(binding,false,p=>{
     const s=state(p,id)
-    if (!s) return 'not_stored'
-    if (s.excluded) return 'excluded'
-    valid(!s.dirty && s.count===count(p,id))
-    if (b.events.length>s.count) return 'conflict'
+    if (!s && !extra.length) return 'not_stored'
+    if (s?.excluded) return 'excluded'
+    if (s) valid(!s.dirty && s.count===count(p,id))
+    const storedCount=s?.count??0
+    if (b.events.length>storedCount+extra.length) return 'conflict'
     const cache=new Map<string,ReturnType<typeof load>>()
-    const prior=p.db.prepare('SELECT seq FROM session_events WHERE host=? AND session_key=? AND event_key=?')
+    const prior=s?p.db.prepare('SELECT seq FROM session_events WHERE host=? AND session_key=? AND event_key=?'):undefined
     let matched=0
     const seen=new Map<string,string>()
     for (const e of b.events) {
@@ -210,10 +263,15 @@ export function checkStoredPrefix(binding:Binding,input:SessionBatch):'match'|'c
         continue
       }
       seen.set(e.event_key,digest)
-      const old=prior.get(s.host,id,e.event_key)
-      if (!old || Number(old.seq)!==matched++) return 'conflict'
-      const saved=readRange(p,s,Number(old.seq),1,cache)[0]!
-      if (identity(saved)!==digest) return 'conflict'
+      if (matched<storedCount && s && prior) {
+        const old=prior.get(s.host,id,e.event_key)
+        if (!old || Number(old.seq)!==matched++) return 'conflict'
+        const saved=readRange(p,s,Number(old.seq),1,cache)[0]!
+        if (identity(saved)!==digest) return 'conflict'
+      } else {
+        const item=extra[matched++-storedCount]
+        if (!item || item.event_key!==e.event_key || item.digest!==digest) return 'conflict'
+      }
     }
     return 'match'
   })
