@@ -12,12 +12,12 @@ import { Codex } from './codex.js'
 import { Messages } from './messages.js'
 import { object } from './transcript.js'
 import { Agy } from './agy.js'
-import { verifyAgyAccess, type AgyAccess } from './agy-scope.js'
+import { agyReasons, verifyAgyAccess, type AgyAccess } from './agy-scope.js'
 
 const maxLine=8*1024*1024
 export const maxDecoded=64*1024*1024
 
-export const agyReasons={cli:'AGY_CLI_NO_READ_ONLY_EXPORT',app:'AGY_APP_NO_READ_ONLY_EXPORT'}
+export { agyReasons }
 
 export type ReadMetrics={
   mode:'full'|'incremental'
@@ -57,8 +57,8 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
     let agy:Agy|undefined
     if (host==='agy') {
       requireThat(!prior && access && !compressed,'UNSUPPORTED_SOURCE')
-      const {id,verified}=verifyAgyAccess(binding,path,access)
-      agy=new Agy(binding,id,verified)
+      const id=verifyAgyAccess(binding,path,access)
+      agy=new Agy(binding,id)
     }
     requireThat(!relative(path,realpathSync.native(path)),'UNSAFE_SOURCE')
     const mark=stamp(path)
@@ -293,7 +293,7 @@ export async function migrateSource(binding:Binding,host:SessionBatch['host'],so
   try {
     const {importSession}=await import('../../store/sessions.js')
     const {batch,report,sourceDigest,mark,parser,manifestDigest}=await reviewedSource(binding,host,source,manifest)
-    requireThat(report.terminal_turn,'INCOMPLETE_TURN',3)
+    requireThat(host==='agy' || report.terminal_turn,'INCOMPLETE_TURN',3)
     if (manifestDigest) requireThat(stamp(resolve(source))===mark,'SOURCE_CHANGED',3)
     const scope=hash(JSON.stringify([resolve(source),mark,sourceDigest,report,...(manifestDigest?[manifestDigest]:[])]))
     const result=importSession(binding,batch,scope,apply,parser)

@@ -11,34 +11,33 @@ export const agyReadPolicy = {
   incremental_offset:'DISABLED'
 } as const
 
-// Candidate rows only. The adapter verifies whole-file ordering, attribution
-// and public finality separately. No transcript field asserts finality.
+// A completed public utterance does not imply a completed turn.
 export const agyStep = z.strictObject({
   step_index:z.number().int().nonnegative(), created_at:z.iso.datetime(),
-  status:z.literal('DONE'),
-  truncated_fields:z.array(z.string()).max(0).optional(),
   model:z.unknown().optional(), input_tokens:z.unknown().optional(),
   cache_read_tokens:z.unknown().optional(), output_tokens:z.unknown().optional()
 })
-const agyTextRow = agyStep.extend({content:z.string().refine(s=>!!s.trim())})
+const agyTextRow = agyStep.extend({
+  status:z.literal('DONE'), truncated_fields:z.array(z.string()).max(0).optional(),
+  content:z.string().refine(s=>!!s.trim())
+})
 export const agyUser = agyTextRow.extend({type:z.literal('USER_INPUT'),source:z.literal('USER_EXPLICIT')})
 export const agyReply = agyTextRow.extend({
   type:z.literal('PLANNER_RESPONSE'),source:z.literal('MODEL'),thinking:z.unknown().optional()
 })
-export function agyPublicTurn(user:unknown, reply:unknown, verifiedPublicFinal:boolean) {
-  if (verifiedPublicFinal!==true) return
-  const u=agyUser.safeParse(user), r=agyReply.safeParse(reply)
-  if (!u.success || !r.success || u.data.step_index>=r.data.step_index || !r.data.content.trim()) return
-  const input=u.data.content.trimStart()
+// Only the metadata outside USER_REQUEST has a defined private boundary.
+export function agyPublicBody(content:string) {
+  if (content.trim() && !/<\/?ADDITIONAL_METADATA\b/.test(content)) return content
+}
+export function agyRequest(content:string) {
+  const input=content.trimStart()
   const open='<USER_REQUEST>', close='</USER_REQUEST>'
   const end=input.indexOf(close)
   if (!input.startsWith(open) || end<open.length || input.lastIndexOf(open)!==0 ||
       end!==input.lastIndexOf(close)) return
   const tail=input.slice(end+close.length).trimStart()
   if (!tail.startsWith('<ADDITIONAL_METADATA>') || !tail.includes('</ADDITIONAL_METADATA>')) return
-  const request=input.slice(open.length,end)
-  if (request.trim() && !/<\/?ADDITIONAL_METADATA>/.test(request))
-    return {user:request,assistant:r.data.content}
+  return agyPublicBody(input.slice(open.length,end))
 }
 const role = z.enum(['user','assistant','tool','subagent','summary','quote','resume','system','reasoning'])
 const opaque = z.string().min(1).max(512)

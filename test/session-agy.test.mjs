@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agyPublicTurn, agyReadPolicy, agySource, completeJsonl, parserContext, selectEvents } from '../dist/domain/session.js'
+import { agyRequest, agyReadPolicy, agySource, completeJsonl, parserContext, selectEvents } from '../dist/domain/session.js'
 import { agyCases, agyFixture } from './fixtures/agy.mjs'
 
 const project='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -21,22 +21,10 @@ for (const source of agySource.options) {
     }
     const [user,reply]=wire
     const content=user.content.trimStart().replace('\n<ADDITIONAL_METADATA>', '<ADDITIONAL_METADATA>')
-    const bodies=agyPublicTurn({...user,content:content+'TAIL_EXCLUDED'},reply,true)
-    assert.deepEqual(bodies,{user:expected.events[0].body,assistant:expected.events[1].body})
-  })
-  test(source+' requires verified finality and exposes only request and response bodies',()=>{
-    const [user,reply]=rows(cases.pair)
-    assert.deepEqual(agyPublicTurn(user,reply,true),{
-      user:expected.events[0].body,assistant:expected.events[1].body
-    })
-    for (const [name,input] of Object.entries(cases.ambiguous)) {
-      const [question,candidate]=rows(input)
-      assert.equal(agyPublicTurn(question,candidate,false),undefined,name)
-    }
-    for (const [name,input] of Object.entries(cases.invalid)) {
-      const pair=rows(input)
-      assert.equal(agyPublicTurn(pair.at(-2),pair.at(-1),true),undefined,name)
-    }
+    assert.equal(agyRequest(content+'TAIL_EXCLUDED'),expected.events[0].body)
+    assert.equal(agyRequest(reply.content),undefined)
+    for (const name of ['missingRequest','duplicateRequest','unclosedRequest','unexpectedPrefix'])
+      assert.equal(agyRequest(rows(cases.invalid[name])[0].content),undefined)
   })
 
   test(source+' truncated reply stays pending and mixed project events fail selection',()=>{

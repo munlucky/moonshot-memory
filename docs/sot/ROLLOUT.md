@@ -32,6 +32,17 @@ $cli = Join-Path $version 'node_modules/.bin/moonmem.cmd'
 
 ## 2. 선택 활성화와 복구
 
+기존 AGY Stop을 설치한 사용자는 새 버전으로 경로를 전환하기 전에 아래 해제 절차를 수행한다. 신규 설치나 Hook을 사용하지 않은 환경에서는 건너뛴다.
+
+### 업그레이드 전 기존 AGY Stop 해제
+
+1. 설치에 사용한 **구버전** `moonmem.cmd` 절대 경로를 `$oldCli`로 보관한다. 당시 사용자와 데이터 홈에서 `& $oldCli setup agy --hook --diagnose`로 확인한다. 새 버전은 Hook 명령을 거부한다. 새 설치가 예전 전역 설정을 자동으로 편집하지 않는다.
+2. `configured`이면 `& $oldCli setup agy --hook --disable --dry-run`의 대상과 동작을 확인한다. 검토한 값으로 `& $oldCli setup agy --hook --disable --apply <digest>`를 실행한다. 같은 구버전으로 다시 진단해 `disabled` 또는 `missing`을 확인한다. 다른 Hook과 MCP 등록은 유지한다.
+3. 항목까지 제거하려면 기존 설치 영수증과 변경 순서를 먼저 확인한다. 호스트를 종료한 상태에서만 `& $oldCli setup agy --hook --restore <변경-digest>`로 변경을 역순 복원한다. 비활성화를 복원하면 일시적으로 다시 켜지므로 바로 설치 변경까지 복원하고 `missing`을 확인한다. 비활성화만 원하는 경우 복원하지 않는다.
+4. 구버전 분실·중복·사용자 편집·`CONFLICT`이면 자동 전환을 중지한다. 사용자 설정 `~/.gemini/config/hooks.json`에서 `moonmem-agy-stop`의 소유자와 실행 경로를 확인한다. 설정 파일 전체를 덮어쓰지 않는다. 비활성화 확인 후 새 버전에서 [대화별 v2 승인](CLIENTS.md)을 별도로 검토한다.
+
+### 설치본 선택
+
 ~~~powershell
 $pathPlan = & ./scripts/moonmem-path.ps1 -VersionRoot $version
 if ($pathPlan.status -eq 'preview') {
@@ -140,6 +151,54 @@ Qwen 전환 시험은 빌드 경로에서 별도 패키지 설치 경로로 전�
 반복 조회와 인계 저장 직후 recall, read, resume 결과는 모두 일치했다. 반복 p95는 각각 1.1ms와 0.5ms 증가했다. 첫 연결은 규모별 한 번만 측정했다.
 
 실제 main 반영·개인 설치·사용자 PATH 변경·네 호스트 실제 호출·첫 프로젝트의 에이전트 간 재사용·추가 다섯 프로젝트 이력 조사 및 승인·외부 원격 송수신·실서비스와 모델 평가·Linux 실증은 NOT_RUN이다. 이 결과를 실사용 출시 승인으로 해석하지 않는다.
+
+## 네 호스트 수집 운영 계약 (2026-12-14)
+
+1. 등록한 프로젝트 루트에서 [범위와 대화 매핑](CLIENTS.md)을 확인한다. Codex·Claude·Qwen·AGY의 수집 범위는 `moonmem session sync enable --source <범위 파일> --dry-run`으로 검토한 뒤 같은 명령에서 `--dry-run`을 `--apply <digest>`로 바꿔 승인한다. AGY CLI와 앱은 각각 대화별로 명시 승인한다. 이전 승인의 지원 범위가 달라지면 변경 내역과 새 digest를 확인한다.
+2. 기본은 `moonmem session sync run` 수동 일회 실행이다. `moonmem session sync status`로 출처별 성공·부분·보류를 확인한다. AGY는 파일 전체와 모든 승인 사본을 다시 대조하고 공개 발화를 순서대로 저장한다. 종료 근거가 없는 대화도 저장할 수 있다. 같은 입력으로 재실행하면 신규 사건이 0건이어야 한다.
+3. 자정 실행은 기본으로 꺼 둔다. 수집 승인과 별도로 사용자가 동의할 때만 현지 시각 매일 00:00에 같은 사용자·설치본·데이터 홈을 사용하고 같은 프로젝트 루트를 작업 디렉터리로 지정해 `moonmem session sync run`을 한 번 호출한다. 예약에 승인 명령이나 digest를 넣지 않는다. 호스트 Hook을 등록하지 않는다.
+4. 예약을 해제해도 수동 실행 권한은 유지한다. 수집을 `pause` 또는 `disable`하면 예약 호출도 쓸 수 없다. 범위나 바인딩이 달라지면 예약으로 재승인하지 않는다. 예약 실행 이력과 실제 수집 결과는 따로 확인한다.
+
+승인한 대화에 발화가 추가될 때마다 재승인할 필요는 없다. 새 대화는 기존 매핑에 없으면 `PROJECT_UNKNOWN`으로 보류한다. 출처별 매핑을 검토하고 새 digest로 승인한다. 공개 행 오류나 미완성 끝줄로 `held`가 늘면 원본을 수정하지 말고 호스트 기록이 완성된 후 같은 명령으로 다시 대조한다. [격리 인수표](../../research/session-agy-acceptance.md)는 실제 화면·예약 검증과 구분한다.
+
+### Windows 작업 스케줄러에서 프로젝트별로 예약하기
+
+수집 요청을 받으면 먼저 바인딩과 범위를 확인한다. 승인 범위가 없으면 승인 미리보기에서 멈춘다. 수동 실행과 예약 실행은 체크포인트를 공유한다. 날짜 필터가 없으므로 어제 자료만 수집한다고 안내하지 않는다. 선별 이관은 별도로 `session scan`·`import` 또는 `session batch`에서 검토한다. 조회 도구는 수집을 시작하지 않는다. 기존 `--interval`과 `--cycles`는 명시 실행에만 사용한다.
+
+예약 중에도 수동 실행할 수 있다. PC가 꺼져 있으면 다음 수동 또는 예약 실행에서 누락분을 대조한다. 경합 시 기존 상태를 덮어쓰지 말고 실행이 끝난 뒤 상태와 다음 실행의 신규 건수를 확인한다. 경합과 입력 오류를 구분한다. 루트 이동·계정·바인딩 변경 시 예약을 끄고 재확인한다. 자동 재바인딩·승인·무한 재시도는 설정하지 않는다. 공유 로그에서 원문·대화 ID·개인 경로를 제외한다. 유휴 시간 경과 후에도 다음 경계 검사가 있어야 파생 기록을 만들 수 있다.
+
+먼저 예약 없이 등록 루트에서 `moonmem session sync status`의 프로젝트와 활성 범위를 확인한다. `moonmem session sync run --dry-run`을 검토하고 수동 실행을 확인한다. 예약에 동의하지 않으면 여기서 끝난다. 여러 프로젝트를 순회하는 전역 작업은 만들지 않는다.
+
+1. 작업 스케줄러의 **작업 만들기**에서 프로젝트당 한 작업을 만든다. 구분 가능한 이름을 사용하고 수동 실행과 같은 일반 사용자로 로그인한 동안만 실행한다. 최고 권한을 요청하지 않는다.
+2. **트리거**에서 매일 로컬 시각 00:00을 지정한다. 반복 간격이나 로그인 트리거는 추가하지 않는다.
+3. **동작 → 프로그램 시작**에서 다음 세 필드를 따로 입력한다. [Microsoft 실행 동작](https://learn.microsoft.com/en-us/windows/win32/taskschd/execaction)의 작업 디렉터리가 프로젝트 선택 기준이다.
+
+| 필드 | 입력 |
+|---|---|
+| 프로그램/스크립트 | 수동 실행에 사용한 `node.exe` 절대 경로 |
+| 인수 추가 | `"<설치 버전 루트>\node_modules\moonshot-memory\dist\cli\main.js" session sync run` |
+| 시작 위치 | 해당 프로젝트에 등록된 checkout 루트 절대 경로 |
+
+설치 버전 루트는 1절의 `$version` 실제 값으로 바꾼다. 임시 셸의 PATH·환경변수에 의존하지 않는다. 별도 `MOONSHOT_MEMORY_HOME`을 쓴다면 예약 계정에서도 같은 홈인지 확인한다. 일치하지 않으면 예약을 켜지 않는다. `enable`, `--apply`, `--interval`, `--cycles` 또는 원문·승인값을 인수에 넣지 않는다.
+
+4. **설정**에서 이미 실행 중이면 새 인스턴스를 시작하지 않도록 한다. 누락한 실행의 뒤늦은 시작과 **조건**의 절전 해제는 서로 다른 [작업 설정](https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings)이다. 예약에 동의한 경우 **예약된 시작 시간을 놓친 경우 가능한 대로 빨리 작업 시작**(`StartWhenAvailable`)을 켠다. 누락한 실행은 다음 실행 가능 시 한 번 보충한다. 여러 날을 놓쳐도 날짜별로 반복 호출하지 않는다. **이 작업을 실행하기 위해 컴퓨터의 절전 모드 해제**(`WakeToRun`)는 꺼 둔다. 전원 정책과 실제 보충 시각은 별도 확인한다. 자정은 수집 경계가 아니다. 다음 실행에서 마지막 확정 위치 이후의 누락분을 대조하고 AGY는 파일 전체를 다시 읽는다.
+5. **상태 확인**은 작업 스케줄러의 다음 실행 시각·마지막 실행 시각·결과·기록과 같은 루트의 `moonmem session sync status`를 함께 본다. 종료 코드 0이어도 출처별 `blocked_reason`, `held_files`, `partial_sessions`, `last_success_at`을 확인한다. `SCOPE_CHANGED`나 `UNBOUND`면 작업을 비활성화하고 범위와 바인딩을 다시 확인한다. 설치 경로나 checkout 변경 후에는 동작과 시작 위치도 재검토한다.
+6. **예약만 중지**하려면 해당 작업을 **사용 안 함**으로 전환하고 실행 중인 인스턴스가 끝났는지 확인한다. 수집도 멈추려면 프로젝트 루트에서 `moonmem session sync pause`를 실행한다. 승인 해제는 `moonmem session sync disable`이다. 두 명령 모두 Windows 작업의 사용 여부는 바꾸지 않는다. 수집 재개 전에 범위와 예약 상태를 각각 확인한다. 수동으로만 재개하려면 예약을 끈 상태에서 새 digest로 범위를 승인한다.
+
+### 변경 전 검증 기록
+
+2026-12-14 Windows, Node 24.18.0에서 격리 worktree HEAD와 로컬 main은 모두 `14f9f3adc30bf881d21215c3905508c210ae036a`였다. 추적 파일 차이는 없었다. `npm.cmd ci --offline --no-audit --no-fund`로 잠금 파일 기준 97개 패키지를 설치했다. 각 명령의 제한은 60초다. 재검사는 프로세스의 TEMP와 TMP만 worktree의 `.npm-cache/tmp`로 지정했다.
+
+| 명령 | 기본 환경 | 임시 경로 지정 |
+|---|---|---|
+| `npm.cmd run typecheck` | PASS | PASS |
+| `npm.cmd run build` | PASS | PASS |
+| `npm.cmd test` | FAIL (임시 디렉터리 생성 EPERM 확인) | TIMEOUT |
+| `npm.cmd run test:stdio` | PASS 2/2 | PASS 2/2 |
+| `npm.cmd run test:package` | TIMEOUT | PASS 1/1 |
+| `py -3 -B docs/sot/verify.py` | PASS | PASS |
+
+시간을 초과한 시험은 합격 여부 미확인이다. 실제 AGY 화면 대조, 예약 등록·실행과 절전 복귀, 실홈 수집은 NOT_RUN이다. 아래 과거 기록의 실측 시점과 판정은 유지한다.
 
 ## 세션 확대 인수 절차
 

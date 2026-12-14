@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { bind } from '../../dist/store/bindings.js'
 import { localKey } from '../../dist/domain/session.js'
-import { agyTurnKey } from '../../dist/adapters/sessions/agy.js'
 import { agyCases, agyFixture, conversationId } from './agy.mjs'
 
 export function agyScope(t) {
@@ -27,13 +26,9 @@ export function agyScope(t) {
     const path=join(temp,folder,fixture.path)
     mkdirSync(dirname(path),{recursive:true})
     const cases=agyCases(source,project_id)
-    const mapping={conversation_id:conversationId,project_id,binding_id,verified_finals:[]}
+    const mapping={conversation_id:conversationId,project_id,binding_id}
     const entry={source,root:join(temp,folder,fixture.path.split(sep)[0]),conversations:[mapping]}
     function review(input) {
-      const rows=input.trimEnd().split('\n').map(line=>JSON.parse(line))
-      mapping.verified_finals=[]
-      for (let i=0;i<rows.length;i+=2)
-        mapping.verified_finals.push(agyTurnKey(key,rows[i],rows[i+1]))
       writeFileSync(path,input)
     }
     review(cases.pair)

@@ -145,36 +145,25 @@ a958bb6 CLI로 생성한 검사, 인계, 제안, 위키 4건을 현재 빌드로
 | Codex | 일반·보관 JSONL과 JSONL.ZST의 세션 키와 순서를 대조한다. Node 24 Zstd 스트림으로 메모리에서만 해제한다. 구조화된 질문 회신은 answer만 순서대로 선별한다. 호스트 질문과 라우팅 ID를 제외하고 불완전한 회신은 본문을 보류한다. |
 | Claude Code | 부모와 subagents를 연결한다. 전달 지시를 사용자 발화로 분류하지 않는다. |
 | Qwen Code | 본 대화·하위 실행·도구 결과·요약·재개 중복을 구분한다. |
-| agy | CLI와 앱을 별도로 평가한다. [공식 Hooks](https://antigravity.google/docs/hooks/)의 transcriptPath는 출처 후보 경로다. 경로만으로 사건 형식과 귀속을 확정하지 않는다. 내부 DB, 잠금과 암호화를 변경하지 않는다. |
+| agy | CLI와 앱을 별도로 평가한다. 대화별 승인과 현재 바인딩을 확인한다. 내부 DB, 잠금과 암호화를 변경하지 않는다. |
 
 P2에서는 명시적으로 선택한 파일을 읽는다. [표본 결과와 보류 사유](../../research/local-session-p2.md)를 확인한다. Codex는 session_meta와 turn_context의 실제 루트, Claude와 Qwen은 대상 메시지의 cwd를 현재 바인딩의 실제 루트와 대조한다. 복수 루트·소속 불명·다른 프로젝트가 섞인 파일은 통째로 보류한다. 현재 프로세스 경로나 디렉터리 별칭만으로 귀속하지 않는다. terminal_turn은 마지막 턴의 종료 신호다. 이후 재개 가능성과 생성 PC는 판별하지 않는다.
 
-### agy 세션 수집 계약
+### AGY 공개 발화 배치 계약 (2026-12-14)
+
+사용자 요청 바깥의 정상 `ADDITIONAL_METADATA` 블록은 제외한다. 추출한 요청 본문이나 공개 응답 본문 안에 해당 여는 태그나 닫는 태그가 있으면 공개 범위를 확정할 수 없으므로 파일 전체를 `INVALID_ROW`로 보류한다. 앞부분만 저장하지 않고 기존 사건과 체크포인트를 유지한다. 도구 호출 행의 본문은 계속 제외한다.
 
 [합성 인수 결과](../../research/session-agy-acceptance.md)에서 CLI와 앱의 원본 분리 복구 및 프로젝트 격리 근거를 확인한다. 실제 공개 최종 본문과 화면의 대조는 출처별로 별도 판정한다.
 
 - 호스트는 `agy` 하나다. 범위의 `agy_cli`(antigravity-cli)와 `agy_app`(antigravity)은 별도 집계한다. 두 출처 모두 승인 범위 안의 `brain/<conversationId>/.system_generated/logs/transcript.jsonl`만 읽는다. 기존 경로 없는 `--source cli`와 `--source app`은 각각 `AGY_CLI_NO_READ_ONLY_EXPORT`, `AGY_APP_NO_READ_ONLY_EXPORT`로 보류한다. 임의 JSONL·내부 DB는 수집하지 않는다.
-- 검증된 transcript 귀속, 훅 `workspacePaths`와 등록 바인딩의 대조, 명시 승인한 대화별 매핑 순으로 확인한다. 독립 근거가 충돌하거나 프로젝트가 섞이거나 귀속이 불명확하면 파일 전체를 보류한다. cwd·제목·요약만으로 결정하지 않는다. `rootConversationId`로 직계 부모를 만들지 않는다.
-- `USER_INPUT / USER_EXPLICIT / DONE`에서 유일한 `USER_REQUEST` 내부만 사용자 본문으로 취한다. 도구 호출이 없는 `PLANNER_RESPONSE / MODEL / DONE`의 `content`는 응답 후보다. 파일 끝이나 다음 사용자 행 직전이라는 위치만으로 최종 응답을 확정하지 않는다. 공개 최종 여부를 검증한 본문만 assistant로 전달한다. 주변 문맥·`thinking`·도구 인수와 출력·메타데이터는 제외한다. 기존 `selectEvents`의 보호·마스킹을 적용한다.
-- 잘린 입력, 중복 순서, 사용자 부재, 귀속 충돌, 미확인 조합과 완료 불명 턴은 보류한다. 이때 체크포인트를 전진하지 않는다.
-- 승인 범위가 활성 상태일 때만 Stop 입력의 `transcriptPath` 한 파일을 전체 대조한다. 저장 사건과 불일치하면 보류한다. 다른 파일을 탐색하지 않는다. [출처별 조사와 재개 조건](../../research/session-agy-sources.md)에 따라 과거 이관과 지속 수집을 따로 판정한다. Stop은 실행 루프의 종료 신호다. 취소·오류·백그라운드 작업·후속 실행을 확인하고 세션 폐쇄나 검사 성공을 추정하지 않는다. 사용자 선택 없이 훅을 등록하거나 대화를 재개하지 않는다.
-
-종료 표본에서 형식·경로·권한·프로젝트·사건 역할과 알림을 확인한다. 로컬 존재와 생성 PC를 구분한다. 확인할 수 없는 출처는 미확인으로 남긴다. 수동 검증 후 지원 알림이나 사용자가 켠 주기 수집으로 확정 턴만 비동기 처리한다. 수집 문장의 명령이나 권한 요청은 실행하지 않는다.
+- 출처별 범위의 `root` 아래에서 `conversations`에 명시한 `conversation_id`만 허용한다. 키가 없는 구 범위는 미지원으로 유지한다. 빈 배열은 승인된 대화가 없는 범위이므로 발견한 대화를 본문 열람 전에 `PROJECT_UNKNOWN`으로 보류한다. 본문을 읽기 전에 경로의 대화 ID와 매핑, 현재 `project_id`·`binding_id`를 대조한다. 디렉터리 승인으로 새 대화를 자동 추가하지 않는다. cwd·제목·요약·Hook 입력으로 승인을 대신하지 않는다. 귀속 충돌·혼합·불명은 파일 전체를 보류한다. `root_conversation_id`가 다르면 부모 불명으로 보류한다.
+- `USER_INPUT / USER_EXPLICIT / DONE`의 유일한 `USER_REQUEST` 내부와 도구 호출 없는 `PLANNER_RESPONSE / MODEL / DONE`의 공개 `content`를 각각 user와 assistant 사건으로 취한다. 중간 응답과 연속된 발화를 합치거나 마지막 응답만 고르지 않는다. 주변 문맥·메타데이터·후행 문자열·thinking·도구 인수와 출력·GENERIC·SYSTEM_MESSAGE·CHECKPOINT는 제외한다. 기존 `selectEvents`의 보호·마스킹을 적용한다. 수집한 명령은 실행하지 않는다.
+- `verified_finals`는 이전 방식의 검증값이다. 빈 배열을 포함해 이 필드가 남아 있으면 구 형식으로 판독하고 해당 출처의 본문 접근을 `AGY_REAPPROVAL_REQUIRED`로 차단한다. v2에서는 이 필드를 빼고 대화별 매핑을 다시 검토한다. 단건과 배치는 검토한 새 범위 파일을 지정한다. 동기화는 출처별 v2 지원 해시를 다시 승인한다. `session sync enable --source <범위 파일> --dry-run`에서 `support_changes`와 대화 매핑을 검토하고 새 `--apply <digest>`로 승인한다.
+- 읽을 때마다 파일 전체를 검사한다. 같은 대화의 승인된 CLI·앱 사본 모두를 쓰기 전에 대조한다. 짧은 사본도 일치로 간주하지 않는다. 공개 행의 잘림·오류, 미완성 끝줄(`pendingBytes`), 중복 순서·시간 역전·사용자 부재·미확인 형식·사본 불일치·저장된 사건과의 충돌 시 해당 파일 전체를 보류하고 체크포인트를 유지한다. 미완성 끝줄은 동기화에서도 `held`다.
+- 비공개 행도 순번과 시각을 검사한다. 도구 호출이 있는 PLANNER_RESPONSE, SYSTEM_MESSAGE, CHECKPOINT, GENERIC에는 모두 DONE·ERROR·RUNNING을 허용한다. 세 상태 모두 해당 행의 본문을 저장하지 않는다. 비공개 행의 잘림과 error는 공개 발화에 영향을 주지 않는다. 공개 발화는 DONE만 허용하며 잘림이나 error가 있으면 파일 전체를 보류한다. 사용자 한 명의 요청에 공개 응답이 여러 개면 각각 순서대로 남긴다. 재실행은 기존 순서를 확인하고 신규 발화만 추가한다.
+- 발화의 DONE은 세션 종료 신호가 아니다. 파일 끝·다음 사용자 발화·배치 시각만으로 최종 여부나 종료를 추정하지 않는다. 단건·배치·동기화는 `terminal_turn=false`에서도 저장한다. 동기화의 성공과 복구 시 파서 상태 부재는 모두 종료 근거에서 제외한다. 독립적인 경계와 검사 근거가 없으면 L0에만 남긴다. [기존 조사](../../research/session-agy-sources.md)의 관찰과 당시 최종 응답 검증 한계는 그대로 둔다.
 
 이관 전 정답과 허용 근거·금지 ID를 평가기에 고정한다. 각 호스트의 새 일반 세션에서 기존 판단·신규 결정·열린 작업과 닫힌 작업·타 프로젝트 격리를 각각 3회 시험한다. 도구명과 정답을 질문에서 뺀다. 도구 발견, 자동 호출, 위키 적중, 근거 대조, 답변 반영, 불필요한 쓰기를 따로 센다. 직접 호출, 앱, launch 결과는 별도다. 승인 전후 Claude, agy와 Qwen의 근거 확인, 정정 후 Codex의 최신판 적중을 구분한다.
-
-### agy Stop 선택 설치와 복원
-
-[공식 Hooks 계약](https://antigravity.google/docs/hooks/)에 따라 앱과 CLI가 공유하는 전역 `~/.gemini/config/hooks.json`에 `moonmem-agy-stop` 한 항목을 관리한다. 등록 명령은 Node와 진입점의 절대 경로, `agy-stop`, 데이터 홈을 사용한다. MCP 설정·지침과 다른 훅은 편집하지 않는다. 동명 항목이 다르거나 중복되면 충돌로 중단한다.
-
-1. `moonmem setup agy --hook --dry-run`으로 미리 보고 `moonmem setup agy --hook --apply <digest>`로 설치한다. `--diagnose`는 설정 일치만 확인한다.
-2. 출처별로 승인한 범위 파일에 `source`(`agy_cli` 또는 `agy_app`), `root`(해당 제품 디렉터리부터 대상 파일까지의 절대 경로 중 하나), `conversations` 배열을 둔다. 각 매핑에 `conversation_id`, `project_id`, `binding_id`, `verified_finals`를 지정한다. 선택 항목 `root_conversation_id`가 대화 ID와 다르면 부모 불명으로 보류한다. `verified_finals`는 [agyTurnKey](../../src/adapters/sessions/agy.ts)로 검증된 질문·응답 쌍에 연결한 해시 배열이다. 해시 계산 자체가 공개 최종 응답을 입증하지 않는다. 현재 외부 검증값 제공은 합성 시험에서만 확인했다.
-3. `moonmem session sync enable --source <범위 파일> --dry-run`에서 `support_changes`와 범위 확대를 확인하고 같은 명령의 `--apply <digest>`로 승인한다. 이전 승인에 AGY 읽기 권한을 추가하지 않는다. 매핑·검증값이 바뀌면 다시 승인한다.
-4. 비활성화는 `moonmem setup agy --hook --disable --dry-run` 후 `moonmem setup agy --hook --disable --apply <digest>`로 실행한다. `moonmem setup agy --hook --restore <digest>`에는 취소할 변경의 digest를 사용한다. 설치 후 비활성화했다면 비활성화와 설치를 역순으로 복원한다. 변경 후 사용자가 편집한 파일은 덮어쓰지 않는다. 훅을 꺼도 별도 승인한 전체 동기화는 유지된다.
-
-Stop은 표준 입력의 다음 일곱 필드를 검사한다. `hookEventName`은 `Stop`, `conversationId`는 경로와 같은 UUID, `workspacePaths`는 등록 루트 하나, `transcriptPath`는 승인된 절대 경로여야 한다. `terminationReason=NO_TOOL_CALL`, `fullyIdle=true`, `continuationActive=false`일 때만 처리한다. 전달된 `rootConversationId`를 대조하고 `executionNum`이 0이 아니거나 `error`가 비어 있지 않으면 보류한다. 입력은 최대 1 MiB다. `cwd`와 `lastUserInput`을 귀속이나 본문 근거로 사용하지 않는다.
-
-호스트에는 항상 `{"decision":"stop"}`만 반환한다. 이 응답으로 저장 성공을 판단하지 않는다. 단일 파일 처리 중 다른 파일을 열거하거나 전역 경계를 파생하지 않는다. 저장 사건과 충돌하거나 최종 응답이 미확인이면 체크포인트를 유지한다. 훅 누락·경합 후에는 `session sync run`에서 관찰한 사본 전체를 대조한다. 최초 귀속 근거가 없으면 자동으로 대화 매핑을 만들지 않는다. 실제 호출·시점·배경 상태는 NOT_RUN이다.
 
 ### 일괄 미리보기와 적용
 
@@ -194,9 +183,9 @@ Stop은 표준 입력의 다음 일곱 필드를 검사한다. `hookEventName`�
 - unique_sessions는 existing·new·partial·held·excluded의 합이다. 기존 세션의 추가분도 new에 포함한다. 본문 보류와 마스킹은 대표 입력 전체 기준이다. selected, existing_events, new_events, estimated_bytes는 선택 범위 기준이다. 예상 바이트는 추가 L0 JSONL 크기이며 DB나 백업 비용은 별도다.
 - 기본 선택은 적용 가능한 전체 세션이다. 일부만 적용하려면 `--ids`에 session_key를 쉼표로 연결해 다시 미리 본다. 선택해도 사본·충돌 대조를 위해 허용한 입력 범위 전체를 읽는다. 검토 후 같은 범위와 선택으로 `--dry-run`을 `--apply <digest>`로 바꾼다. stored는 실제로 추가한 세션 수다. 오류가 나면 확정된 세션과 원본을 대조하고 필요할 때만 색인을 복구한다. 새 미리보기에서 남은 추가분을 확인하고 새 digest로 재개한다.
 
-### 승인 범위의 지속 증분 동기화
+### 네 호스트의 수동 실행과 선택 예약
 
-- `moonmem session sync enable --source <범위 파일> --dry-run`으로 일괄 범위 JSON을 검토한 뒤 `--apply <digest>`로 프로젝트별 지속 수집을 켠다. `session sync run [--interval <초> --cycles <횟수>]`은 승인된 범위 안의 새 파일과 완결 턴만 처리하며 상주 데몬을 띄우지 않는다.
+- Codex·Claude·Qwen·AGY 모두 범위 파일을 `moonmem session sync enable --source <범위 파일> --dry-run`으로 검토하고 `--apply <digest>`로 수집 범위만 승인한다. 기본은 등록 루트에서 `moonmem session sync run`을 수동으로 한 번 실행하는 것이다. 앞의 세 호스트는 승인 범위의 새 파일과 완결 턴을, AGY는 승인한 대화의 공개 발화를 처리한다. 별도 동의한 [자정 예약](ROLLOUT.md)도 같은 프로젝트에서 같은 명령을 한 번 호출한다. 상주 데몬이나 Stop Hook을 설치하지 않는다.
 - `session sync status`는 출처별 활성 여부, 마지막 성공 시각, 보류·부분 건수를 경로·원문·원래 ID 없이 보여 준다. `pause`와 `disable` 후 `run`은 쓰기 0건으로 거부한다. 승인 후 범위 파일을 수정·확장하면 `SCOPE_CHANGED`로 차단하고 새 `enable --dry-run`/`--apply`를 요구한다.
 - Codex·Claude·Qwen의 일반 JSONL 추가는 확정 바이트 오프셋, 직전 4 KiB 해시, 파서 문맥을 대조해 추가 바이트만 읽고 읽은 바이트와 소요 시간을 계측한다. `.jsonl.zst`와 agy에는 JSONL 바이트 오프셋을 적용하지 않는다. agy 두 출처 모두 `append_only=NOT_VERIFIED`, `full_reconcile=ENABLED`, `incremental_offset=DISABLED`다. Claude와 Qwen에서 assistant 종료 뒤에 도착한 이미지 단독 사용자 턴은 `terminal_turn`을 미완료로 되돌려 후속 완료 신호 전까지 보류한다.
 

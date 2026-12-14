@@ -4,8 +4,8 @@ import { z } from 'zod'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, inside } from '../../store/bindings.js'
 import { fingerprint } from '../../store/recall-catalog.js'
-import { agyReasons, maxDecoded } from './read.js'
-import { agyPath, agyTarget, conversations, type AgyAccess } from './agy-scope.js'
+import { maxDecoded } from './read.js'
+import { agyPath, agyReasons, agyScopeBlocks, agyTarget, conversations, type AgyAccess } from './agy-scope.js'
 
 export const scopeSchema=z.array(z.strictObject({
   source:z.enum(['codex','codex_archive','claude','qwen','agy_cli','agy_app']),
@@ -45,6 +45,7 @@ export function readManifest(manifest:string) {
 }
 
 export function discoverEntries(entries:ScopeEntry[]) {
+  const blocked=agyScopeBlocks(entries)
   const candidates:Candidate[]=[]
   const seen=new Set<string>()
   const store=realpathSync.native(home())
@@ -58,6 +59,7 @@ export function discoverEntries(entries:ScopeEntry[]) {
     const route=host==='agy'?agyPath(kind,path):undefined
     if (host==='agy' && entry.conversations) {
       requireThat(route,'UNSUPPORTED_SOURCE')
+      if (blocked[source]) item.reason=blocked[source]
       if (!route.remaining.length) item.agy={entry:{...entry,
         conversations:entry.conversations.filter(c=>c.conversation_id===route.id)}}
     }
@@ -102,7 +104,10 @@ export function singleAgyAccess(manifest:string,path:string) {
   const {entries,file,stat,manifestDigest}=readManifest(manifest)
   const matches=entries.filter(entry=>entry.conversations && agyTarget(entry,resolve(path)))
   requireThat(matches.length===1,'UNSUPPORTED_SOURCE')
-  return {access:{entry:matches[0]!},manifestDigest:inputDigest('agy file scope',[file,fingerprint(stat),manifestDigest])}
+  const entry=matches[0]!
+  const reason=agyScopeBlocks(entries)[entry.source]
+  requireThat(!reason,reason)
+  return {access:{entry},manifestDigest:inputDigest('agy file scope',[file,fingerprint(stat),manifestDigest])}
 }
 
 // Inventory metadata before parsing any transcript. No implicit host home or linked tree.

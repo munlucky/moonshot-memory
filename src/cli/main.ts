@@ -22,7 +22,7 @@ import { rebuildSessions, transaction } from '../store/session-index.js'
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
     session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run'],
-    history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run','hook','disable'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
+    history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
@@ -42,7 +42,6 @@ function main() {
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
     apply:{type:'string'}, restore:{type:'string'}, diagnose:{type:'boolean'},
-    hook:{type:'boolean'}, disable:{type:'boolean'},
     source:{type:'string'}, scope:{type:'string'}, target:{type:'string'}, digest:{type:'string'}, label:{type:'string'},
     ids:{type:'string'}, to:{type:'string'}, 'dry-run':{type:'boolean'},
     remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
@@ -214,16 +213,7 @@ function main() {
 }
 
 try {
-  if (cmd==='agy-stop') {
-    // Never ask the host to continue or echo hook payloads, including on error.
-    try {
-      const { runStop }=await import('./agy-stop.js')
-      await runStop(args)
-    } catch {
-      // A missed notification is recovered by the next approved full sync.
-    }
-    console.log(JSON.stringify({decision:'stop'}))
-  } else if (process.argv[2] === 'serve') {
+  if (process.argv[2] === 'serve') {
     const { serve } = await import('../adapters/mcp/server.js')
     await trace.measureAsync('startup', () => serve(process.argv.slice(3)))
   } else if (process.argv[2] === 'launch') trace.measure('service', () => launch(process.argv.slice(3)))

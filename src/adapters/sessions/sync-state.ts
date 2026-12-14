@@ -7,7 +7,7 @@ import { forServer, home, type Binding } from '../../store/bindings.js'
 import { stage } from '../../store/files.js'
 import { transaction } from '../../store/session-index.js'
 import { discoverEntries, readManifest, scopeSchema, type ScopeEntry } from './discover.js'
-import { agyReasons } from './read.js'
+import { agyScopeBlocks } from './agy-scope.js'
 
 const ALL_SOURCES=['codex_jsonl','codex_zst','codex_archive_jsonl','codex_archive_zst',
   'claude','claude_subagents','qwen','qwen_subagents','agy_cli','agy_app'] as const
@@ -75,20 +75,20 @@ function enabledSet(entries:ScopeEntry[]) {
   return set
 }
 
-// Legacy scopes contain only a directory inventory. Never infer read approval
-// from the presence of an entry or a previously enabled source flag.
+// Directory-only inventories and v1 final-pair approvals cannot authorize v2 reads.
 function supportFor(binding:Binding,entries:ScopeEntry[]) {
-  return Object.fromEntries(agySource.options.filter(name=>entries.some(e=>e.source===name && e.conversations))
-    .map(name=>[name,inputDigest('agy full reconcile v1',[binding.project_id,binding.binding_id,
+  const blocked=agyScopeBlocks(entries)
+  return Object.fromEntries(agySource.options.filter(name=>!blocked[name])
+    .map(name=>[name,inputDigest('agy public batch v2',[binding.project_id,binding.binding_id,
       entries.filter(e=>e.source===name)])]))
 }
 
 export function blockedSources(binding:Binding,state?:Pick<SyncState,'entries'|'agy_support'>) {
   const supported=supportFor(binding,state?.entries??[])
-  const blocked:Record<string,string>={}
+  const blocked=agyScopeBlocks(state?.entries??[])
   for (const name of agySource.options) {
-    if (!supported[name]) blocked[name]=name==='agy_cli'?agyReasons.cli:agyReasons.app
-    else if (state?.agy_support?.[name]!==supported[name]) blocked[name]='AGY_REAPPROVAL_REQUIRED'
+    if (supported[name] && state?.agy_support?.[name]!==supported[name])
+      blocked[name]='AGY_REAPPROVAL_REQUIRED'
   }
   return blocked
 }

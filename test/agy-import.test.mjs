@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
-import { linkSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { checkpoint, showSession } from '../dist/store/sessions.js'
 import { batchSources, buildReconciliationRows } from '../dist/adapters/sessions/batch.js'
 import { discover } from '../dist/adapters/sessions/discover.js'
@@ -46,18 +46,17 @@ for (const source of ['agy_cli','agy_app']) {
     const duplicate=join(temp,'duplicate.json')
     writeFileSync(duplicate,readFileSync(manifest))
     await assert.rejects(migrateSource(binding,'agy',path,plan.digest,duplicate),{code:'CONFLICT'})
-    const read=workspacePaths=>readSource(binding,'agy',path,undefined,{entry,workspacePaths})
-    assert.equal((await read([binding.root])).report.events,2)
-    await assert.rejects(read([temp]),{code:'PROJECT_MISMATCH'})
-    await assert.rejects(read([temp,binding.root]),{code:'PROJECT_UNKNOWN'})
+    assert.equal((await readSource(binding,'agy',path,undefined,{entry})).report.terminal_turn,false)
     save([{...entry,conversations:[]}])
+    assert.equal((await scan()).reason,'PROJECT_UNKNOWN')
+    save([{...entry,conversations:[{...mapping,conversation_id:cases.conflictingProject}]}])
     assert.equal((await scan()).reason,'PROJECT_UNKNOWN')
     for (const field of ['binding_id','project_id']) {
       save([{...entry,conversations:[{...mapping,[field]:cases.conflictingProject}]}])
       assert.equal((await scan()).reason,'PROJECT_MISMATCH')
     }
     save([{...entry,conversations:[{...mapping,verified_finals:[]}]}])
-    assert.equal((await scan()).reason,'AGY_FINAL_UNVERIFIED')
+    assert.equal((await scan()).reason,'AGY_REAPPROVAL_REQUIRED')
     save([{...entry,root:path}])
     await assert.rejects(migrateSource(binding,'agy',path,plan.digest,manifest),{code:'CONFLICT'})
     writeFileSync(path,cases.pair+'{')
@@ -102,11 +101,12 @@ test('AGY batch vetoes every divergent or unverified copy regardless of order an
       save(entries)
       const result=await batch()
       assert.equal(result.sessions[0].status,'held')
-      assert.equal(result.sessions[0].reason,bytes===a.cases.pair?'AGY_FINAL_UNVERIFIED':'EVENT_CONFLICT')
+      assert.equal(result.sessions[0].reason,bytes===a.cases.pair?'AGY_REAPPROVAL_REQUIRED':'EVENT_CONFLICT')
       assert.equal((await batch(result.digest)).stored,0)
     }
   }
   assert.deepEqual(readdirSync(home),['bindings.json'])
+  delete b.mapping.verified_finals
   b.review(a.cases.pair)
   save([a.entry,b.entry])
   const plan=await batch()
@@ -135,4 +135,43 @@ test('legacy AGY scopes cannot silently acquire conversation approvals',async t=
   assert.equal(enableSync(binding,manifest).expansion.expanded,true)
   await assert.rejects(runSync(binding),{code:'SCOPE_CHANGED'})
   assert.throws(()=>enableSync(binding,manifest,plan.digest),{code:'CONFLICT'})
+})
+
+test('AGY rejects linked product roots and data-home transcripts before reading bodies',async t=>{
+  const {copy,binding,manifest,save,temp,home}=agyScope(t)
+  const a=copy('agy_cli')
+  const alias=join(temp,'alias','antigravity-cli')
+  mkdirSync(dirname(alias))
+  symlinkSync(a.entry.root,alias,process.platform==='win32'?'junction':'dir')
+  for (const root of [alias,join(home,'antigravity-cli')]) {
+    const entry={...a.entry,root}
+    const path=a.path.replace(a.entry.root,root)
+    if (root!==alias) {
+      mkdirSync(dirname(path),{recursive:true})
+      writeFileSync(path,a.cases.pair)
+    }
+    save([entry])
+    let bytes=0
+    await assert.rejects(readSource(binding,'agy',path,undefined,{entry},n=>bytes+=n),{code:'UNSAFE_SOURCE'})
+    assert.equal(bytes,0)
+    assert.equal((await batchSources(binding,manifest)).totals.selected,0)
+    enableSync(binding,manifest,enableSync(binding,manifest).digest)
+    assert.equal((await runSync(binding)).metrics.read_bytes,0)
+  }
+})
+
+test('AGY holds the entire file for a late invalid row and never advances the checkpoint',async t=>{
+  const {copy,binding,manifest,save,key}=agyScope(t)
+  const a=copy('agy_app')
+  save([a.entry])
+  enableSync(binding,manifest,enableSync(binding,manifest).digest)
+  await runSync(binding)
+  const before=checkpoint(binding,key)
+  a.review(a.cases.repeated+JSON.stringify({type:'UNKNOWN'})+'\n')
+  assert.equal((await migrateSource(binding,'agy',a.path,undefined,manifest)).reason,'INVALID_ROW')
+  const batch=await batchSources(binding,manifest)
+  assert.equal(batch.sessions[0].reason,'INVALID_ROW')
+  assert.equal((await batchSources(binding,manifest,undefined,batch.digest)).stored,0)
+  assert.equal((await runSync(binding)).held,1)
+  assert.deepEqual(checkpoint(binding,key),before)
 })

@@ -5,8 +5,8 @@ import { forServer, home, type Binding } from '../../store/bindings.js'
 import { verifySource } from '../../store/project.js'
 import { importSession } from '../../store/sessions.js'
 import { discover, type Candidate } from './discover.js'
-import { agyReasons, readSource } from './read.js'
-import { agyCopyReason, agyPath } from './agy-scope.js'
+import { readSource } from './read.js'
+import { agyCopyReason, agyPath, agyScopeBlocks } from './agy-scope.js'
 import { localKey } from '../../domain/session.js'
 
 export const ROLLOUT_PROJECTS = [
@@ -74,7 +74,7 @@ async function inspect(binding:Binding,item:Candidate) {
   const copy:Copy={item,report,scope:origin(item,data),content:inputDigest('events',batch.events),
     session_key:data.session_key,digest:data.sourceDigest}
   if (data.unknownParent || parents.size>1 || (batch.session_id && parents.has(batch.session_id))) copy.reason='PARENT_UNKNOWN'
-  else if (!report.terminal_turn) copy.reason='INCOMPLETE_TURN'
+  else if (item.host!=='agy' && !report.terminal_turn) copy.reason='INCOMPLETE_TURN'
   else {
     try {copy.plan=importSession(binding,batch,copy.scope)}
     catch (error) {
@@ -198,9 +198,7 @@ export async function batchSources(binding:Binding,manifest:string,ids?:string[]
       events:report.events,existing:plan?.existing,added,estimated_bytes,body_held:report.held,masked:report.masked})
   }
   requireThat(!selection || selection.size===totals.selected,'INVALID_SELECTION')
-  const blocked=Object.fromEntries(Object.entries(agyReasons)
-    .filter(([kind])=>!entries.some(e=>e.source==='agy_'+kind && e.conversations))
-    .map(([kind,reason])=>['agy_'+kind,reason]))
+  const blocked=agyScopeBlocks(entries)
   const report={project_id:binding.project_id,blocked,sources,totals,files,sessions}
   const proof=Array.from(groups.values(),copies=>copies.map(c=>[c.scope,c.plan?.digest,c.reason]))
   const digest=inputDigest('batch review',[binding.binding_id,binding.root,home(),scope,ids,proof,report])

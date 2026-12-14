@@ -28,20 +28,26 @@ def verify_agy():
     for policy in ("append_only=NOT_VERIFIED", "full_reconcile=ENABLED",
                    "incremental_offset=DISABLED"):
         require(policy in clients and all(policy in cell for cell in rows[9][1:]), policy)
+    current = report.split("## B6 당시 실제 호스트")[0]
+    require("공개 발화 배치 v2" in current and "공개 발화 배치 v2" in sources, "AGY v2 scope")
     for key in ("agy_cli", "agy_app"):
-        require(f"| {key} | NOT_RUN | NOT_RUN | NOT_RUN |" in report, key + " live scope")
-    refs = re.findall(r"^\| ([RV]\d+) \| [^|]+\| \[([^]]+)\]\(([^)]+)\)", report, re.M)
-    require([key for key, _, _ in refs] ==
-            [f"R{i}" for i in range(1, 11)] + [f"V{i}" for i in range(1, 5)],
+        require(f"| {key} | NOT_RUN | NOT_RUN | NOT_RUN |" in current, key + " live scope")
+    refs = re.findall(r"^\| ([RVC]\d+) \| [^|]+\| ([^|]+)\|$", report, re.M)
+    require([key for key, _ in refs] ==
+            [f"C{i}" for i in range(1, 18)] + [f"R{i}" for i in range(1, 11)] +
+            [f"V{i}" for i in range(1, 8)],
             "AGY regression references")
-    for key, title, path in refs:
-        target = (research / path).resolve()
-        require(target.parent == research.parent / "test" and target.suffix == ".mjs"
-                and title in target.read_text(encoding="utf-8"), key + " test reference")
+    for key, cell in refs:
+        links = re.findall(r"\[([^]]+)\]\(([^)]+)\)", cell)
+        require(links, key + " missing test")
+        for title, path in links:
+            target = (research / path).resolve()
+            require(target.parent == research.parent / "test" and target.suffix == ".mjs"
+                    and title in target.read_text(encoding="utf-8"), key + " test reference")
 
 
 verify_agy()
-print("PASS agy_design_only phase_a=11 regression_refs=14")
+print("PASS agy_design_only phase_a=11 regression_refs=17 four_host_refs=17")
 
 from jsonschema import Draft202012Validator as Validator
 

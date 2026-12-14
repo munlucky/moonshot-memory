@@ -266,15 +266,11 @@ function commit(changes:Change[]) {
   }
 }
 
-type SetupOptions={apply?:string,restore?:string,diagnose?:boolean,'dry-run'?:boolean,hook?:boolean,disable?:boolean}
+type SetupOptions={apply?:string,restore?:string,diagnose?:boolean,'dry-run'?:boolean}
 
 export function setup(host:string, options:SetupOptions) {
   const {apply,restore,diagnose} = options
   requireThat([apply,restore,diagnose,options['dry-run']].filter(v=>v !== undefined).length <= 1)
-  if (options.hook || options.disable) {
-    requireThat(host==='agy' && options.hook && !(restore!==undefined && options.disable))
-    return setupStop(options)
-  }
   const files = paths(host)
   const directory = join(home(),'setup')
   const entry = fileURLToPath(new URL('./main.js',import.meta.url))
@@ -325,85 +321,4 @@ export function setup(host:string, options:SetupOptions) {
   write(join(directory,digest+'.json'),JSON.stringify(entries))
   commit(changes)
   return {...result,status:'applied',digest}
-}
-
-const stopName='moonmem-agy-stop'
-function shellPath(value:string) {
-  requireThat(!/[\r\n\0]/.test(value),'CONFLICT',3)
-  if (process.platform!=='win32') return "'"+value.replaceAll("'","'\\''")+"'"
-  requireThat(!/["%!$&|<>^`]/.test(value),'CONFLICT',3)
-  return '"'+value+'"'
-}
-
-function stopMember(enabled:boolean) {
-  const entry=fileURLToPath(new URL('./main.js',import.meta.url))
-  const command=[shellPath(process.execPath),shellPath(entry),'agy-stop',shellPath(home())].join(' ')
-  return JSON.stringify(stopName)+':'+JSON.stringify({enabled,Stop:[{type:'command',command}]})
-}
-
-// Edit only our exact top-level member. Do not reserialize other hooks or
-// recover ownership from a duplicate JSON key (including escaped spellings).
-function stopSlot(text:string) {
-  const data=JSON.parse(text.replace(/^\uFEFF/,''))
-  requireThat(object(data),'CONFLICT',3)
-  let depth=0,start=-1
-  for (const token of text.matchAll(/"(?:\\.|[^"\\])*"|[{}[\]]/g)) {
-    const value=token[0]
-    if (value==='{' || value==='[') depth++
-    else if (value==='}' || value===']') depth--
-    else if (depth===1 && JSON.parse(value)===stopName && /^\s*:/.test(text.slice(token.index+value.length))) {
-      requireThat(start<0,'CONFLICT',3)
-      start=token.index
-    }
-  }
-  if (start<0) return {start:text.indexOf('{')+1,comma:Object.keys(data).length?',':''}
-  for (const enabled of [true,false]) {
-    const member=stopMember(enabled)
-    if (text.startsWith(member,start)) return {start,member,enabled}
-  }
-  requireThat(false,'CONFLICT',3)
-}
-
-function setupStop({apply,restore,disable,diagnose}:SetupOptions) {
-  const file=join(homedir(),'.gemini','config','hooks.json')
-  for (const parent of [dirname(dirname(file)),dirname(file)]) {
-    const stat=lstatSync(parent,{throwIfNoEntry:false})
-    requireThat(!stat || stat.isDirectory(),'CONFLICT',3)
-  }
-  const stat=lstatSync(file,{throwIfNoEntry:false})
-  requireThat(!stat || stat.isFile() && stat.nlink===1,'CONFLICT',3)
-  const before=read(file)
-  const result={host:'agy',hook:'Stop',host_call:'NOT_RUN'}
-  const receiptPath=(digest:string)=>join(home(),'setup',digest+'.json')
-  if (restore!==undefined) {
-    requireThat(/^[a-f0-9]{64}$/.test(restore))
-    const raw=read(receiptPath(restore))
-    requireThat(raw,'CONFLICT',3)
-    const record=JSON.parse(raw)
-    requireThat(inputDigest(stopName,record)===restore && record.target===signature(file),'CONFLICT',3)
-    if (signature(before)!==record.before) {
-      requireThat(before!==null && signature(before)===record.after,'CONFLICT',3)
-      const prior=record.previous===null?'':stopMember(record.previous)
-      const after=record.created?null:before.slice(0,record.start)+prior+before.slice(record.start+record.length)
-      requireThat(signature(after)===record.before,'CONFLICT',3)
-      commit([{file,before,after}])
-    }
-    return {...result,status:'restored'}
-  }
-  const text=before??'{}\n'
-  const slot=stopSlot(text)
-  if (diagnose || slot.enabled===!disable || disable && !slot.member) {
-    return {...result,status:slot.enabled?'configured':slot.member?'disabled':'missing'}
-  }
-  const replacement=stopMember(!disable)+(slot.comma??'')
-  const after=text.slice(0,slot.start)+replacement+text.slice(slot.start+(slot.member?.length??0))
-  const record={target:signature(file),before:signature(before),after:signature(after),created:before===null,
-    start:slot.start,length:replacement.length,previous:slot.enabled??null}
-  const digest=inputDigest(stopName,record)
-  const report={...result,action:disable?'disable':'enable',digest}
-  if (apply===undefined) return {...report,status:'preview'}
-  requireThat(digest===apply,'CONFLICT',3)
-  write(receiptPath(digest),JSON.stringify(record))
-  commit([{file,before,after}])
-  return {...report,status:'applied'}
 }

@@ -4,19 +4,35 @@ import { z } from 'zod'
 import { requireThat, uuid } from '../../domain/records.js'
 import { agySource, key } from '../../domain/session.js'
 import { forServer, home, inside, type Binding } from '../../store/bindings.js'
-import { checkRoot } from './transcript.js'
 
 // Scoped, external review evidence. A path alone never opts an old scope in.
 export const conversations=z.array(z.strictObject({
   conversation_id:uuid, project_id:uuid, binding_id:uuid,
-  verified_finals:z.array(key), root_conversation_id:uuid.optional()
+  verified_finals:z.array(key).optional(), root_conversation_id:uuid.optional()
 })).refine(rows=>new Set(rows.map(r=>r.conversation_id)).size===rows.length)
 
 export type AgyScope={
   source:string, root:string, conversations?:z.infer<typeof conversations>
 }
-export type AgyAccess={
-  entry:AgyScope, workspacePaths?:string[], rootConversationId?:string
+export type AgyAccess={entry:AgyScope}
+
+// Keep the original key order for v1 manifest and state digest comparisons.
+// Even an empty verified_finals array identifies the old approval contract.
+function legacyAgy(entry:AgyScope) {
+  return entry.conversations?.some(c=>c.verified_finals!==undefined)??false
+}
+
+export const agyReasons={cli:'AGY_CLI_NO_READ_ONLY_EXPORT',app:'AGY_APP_NO_READ_ONLY_EXPORT'}
+
+export function agyScopeBlocks(entries:AgyScope[]) {
+  const blocked:Record<string,string>={}
+  for (const name of agySource.options) {
+    const scoped=entries.filter(e=>e.source===name)
+    if (scoped.some(legacyAgy)) blocked[name]='AGY_REAPPROVAL_REQUIRED'
+    else if (!scoped.some(e=>e.conversations!==undefined))
+      blocked[name]=name==='agy_cli'?agyReasons.cli:agyReasons.app
+  }
+  return blocked
 }
 
 const products={agy_cli:'antigravity-cli',agy_app:'antigravity'}
@@ -44,24 +60,16 @@ export function agyTarget(entry:AgyScope,path:string) {
 }
 
 export function verifyAgyAccess(binding:Binding,path:string,access:AgyAccess) {
-  const {entry,workspacePaths,rootConversationId}=access
+  const {entry}=access
   const id=agyTarget(entry,path)
   requireThat(id && entry.conversations,'UNSUPPORTED_SOURCE')
   const live=forServer(binding.binding_id,binding.root)
   requireThat(live.project_id===binding.project_id,'UNBOUND',3)
   const mapping=entry.conversations.find(c=>c.conversation_id===id)
-  // Phase A has no verified transcript project fields. Hook evidence, when
-  // present, must agree with the binding even if a mapping also exists.
-  if (workspacePaths!==undefined) {
-    requireThat(workspacePaths.length===1,'PROJECT_UNKNOWN')
-    checkRoot(binding,workspacePaths[0])
-  }
-  requireThat(mapping || workspacePaths,'PROJECT_UNKNOWN')
-  if (mapping) requireThat(mapping.project_id===binding.project_id &&
-    mapping.binding_id===binding.binding_id,'PROJECT_MISMATCH')
-  if (rootConversationId!==undefined && mapping?.root_conversation_id)
-    requireThat(rootConversationId===mapping.root_conversation_id,'PARENT_UNKNOWN')
-  const root=rootConversationId??mapping?.root_conversation_id
+  requireThat(!legacyAgy(entry),'AGY_REAPPROVAL_REQUIRED')
+  requireThat(mapping,'PROJECT_UNKNOWN')
+  requireThat(mapping.project_id===binding.project_id && mapping.binding_id===binding.binding_id,'PROJECT_MISMATCH')
+  const root=mapping.root_conversation_id
   requireThat(root===undefined || root===id,'PARENT_UNKNOWN')
   const store=realpathSync.native(home())
   requireThat(!inside(store,path) && relative(store,path) && !relative(path,realpathSync.native(path)),
@@ -73,7 +81,7 @@ export function verifyAgyAccess(binding:Binding,path:string,access:AgyAccess) {
     if (basename(p)===products[entry.source as keyof typeof products]) break
     requireThat(dirname(p)!==p,'UNSAFE_SOURCE')
   }
-  return {id,verified:new Set(mapping?.verified_finals)}
+  return id
 }
 
 // Batch and full sync must decide the entire observed set before any write.

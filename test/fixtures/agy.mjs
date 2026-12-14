@@ -4,7 +4,7 @@ import { join } from 'node:path'
 export const conversationId='aaabbbcc-1111-4222-8333-abcdefabcdef'
 const roots={agy_cli:'antigravity-cli',agy_app:'antigravity'}
 
-// Phase A wire keys only. Binding and finality evidence stay outside the file.
+// Phase A wire keys only. Conversation approval stays outside the file.
 export function agyCases(source,project) {
   const fixture=agyFixture(source,project)
   const at=step_index=>({step_index,created_at:new Date(Date.UTC(2026,0,1,0,0,step_index)).toISOString()})
@@ -21,11 +21,16 @@ export function agyCases(source,project) {
   return {
     pair,
     repeated:jsonl(user,reply,{...user,...at(2)},{...reply,...at(3)}),
-    ambiguous:{
-      eof:pair,
-      beforeUser:jsonl(user,reply,{...user,...at(2)}),
-      intermediate:jsonl(user,reply,{...generic,...at(2)},{...reply,...at(3)})
-    },
+    privateRows:{tool,generic,checkpoint,system},
+    excluded:[
+      {...tool,truncated_fields:['tool_calls']},
+      {...tool,content:'MIXED_EXCLUDED',thinking:'THINKING_EXCLUDED',error:'ERROR_EXCLUDED'},
+      {...generic,truncated_fields:['content']},
+      {...generic,status:'ERROR',error:'ERROR_EXCLUDED'},
+      {...generic,status:'RUNNING'},
+      {...system,truncated_fields:['content']},
+      {...checkpoint,error:'ERROR_EXCLUDED'}
+    ],
     invalid:{
       duplicateOrder:jsonl(user,{...reply,step_index:0}),
       reversedOrder:jsonl({...user,step_index:2},reply),
@@ -39,18 +44,11 @@ export function agyCases(source,project) {
       wrongReply:jsonl(user,{...reply,source:'USER_EXPLICIT'}),
       unknownStatus:jsonl(user,{...reply,status:'UNKNOWN'}),
       unknownField:jsonl(user,{...reply,verifiedPublicFinal:true}),
-      toolCall:jsonl(user,tool),
-      mixed:jsonl(user,{...reply,tool_calls:tool.tool_calls}),
       thinkingOnly:jsonl(user,{...reply,content:''}),
-      generic:jsonl(user,generic),
-      error:jsonl(user,{...generic,status:'ERROR',error:'ERROR_EXCLUDED'}),
-      running:jsonl(user,{...generic,status:'RUNNING'}),
-      checkpoint:jsonl(user,checkpoint),
+      userError:jsonl({...user,error:'ERROR_EXCLUDED'},reply),
+      replyError:jsonl(user,{...reply,error:'ERROR_EXCLUDED'}),
       userCut:jsonl({...user,truncated_fields:['content']},reply),
       replyCut:jsonl(user,{...reply,truncated_fields:['content']}),
-      genericCut:jsonl(user,{...generic,truncated_fields:['content']}),
-      systemCut:jsonl({...system,truncated_fields:['content']},reply),
-      toolCut:jsonl(user,{...tool,truncated_fields:['tool_calls']}),
       thinkingCut:jsonl(user,{...reply,truncated_fields:['thinking']})
     },
     truncated:pair.slice(0,-2),

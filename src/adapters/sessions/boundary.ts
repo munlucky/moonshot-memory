@@ -678,7 +678,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
       const events = readAllSessionEvents(p, s)
       const existingLinks = sessionLinksSummary(p, sk)
       const hint = options.terminalBySession?.get(sk) ?? {
-        terminal: s.parser ? s.parser.finished : true,
+        terminal: s.host !== 'agy' && (s.parser?.finished ?? true),
         archived: s.cursor?.format === 'zstd'
       }
       const { detected, skipped_no_evidence } = detectSessionBoundaries(events, sk, catalog, hint, idleMs, now)

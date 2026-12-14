@@ -32,7 +32,11 @@
 | SYSTEM_MESSAGE | SYSTEM | DONE | 공개 본문 제외 |
 | CHECKPOINT | SYSTEM | DONE | 공개 본문 제외 |
 
-### 지원 조건과 보류 경계
+### 공개 발화 배치 v2 (2026-12-14)
+
+Phase A의 표본과 제품 버전은 당시 관찰이다. [현행 계약](../docs/sot/CLIENTS.md)은 두 출처 모두 명시적으로 승인한 대화의 전체 파일을 대조한다. 구 매핑의 `verified_finals`와 Hook 입력은 읽기 권한을 주지 않는다. 사용자 요청과 도구 없는 공개 응답을 중간 위치에서도 각각 저장한다. 이 분류는 실제 화면 일치 또는 최종 응답 여부를 입증하지 않는다. 도구 호출이 있는 PLANNER_RESPONSE와 SYSTEM_MESSAGE·CHECKPOINT·GENERIC의 DONE·ERROR·RUNNING은 잘림과 error가 있어도 순서 검사 후 제외한다. 세 상태의 허용은 현재 파서 계약이며, 위 표는 조사 당시에 관찰한 조합만 표시한다. 공개 행의 잘림·오류, 미완성 끝줄, 순서 오류와 미지원 조합은 해당 파일 전체를 보류한다. 실제 화면 대조는 NOT_RUN이다.
+
+### 당시 지원 조건과 보류 경계 (v2 이전)
 
 - 두 출처 모두 행 최상위에 project·workspace·cwd·conversation·version·parent·id 계열 키가 없었다. [귀속 계약](../docs/sot/CLIENTS.md)에 따라 검증된 transcript 근거, 공식 Hook workspacePaths와 바인딩 대조, 명시 승인된 대화별 매핑 순으로 확인한다. 근거 충돌은 보류한다. rootConversationId는 직계 부모를 뜻하지 않는다. 사본 관계가 불확실하면 병합하지 않는다.
 - 유일한 USER_REQUEST 내부만 허용한다. 메타데이터·후행 문자열·thinking·도구·GENERIC·SYSTEM_MESSAGE·CHECKPOINT는 공개 본문에서 제외한다. 다른 필드에서 본문이나 비공개 데이터를 추정하지 않는다.
@@ -75,7 +79,7 @@ Windows, Node 24.18.0, 기준 0664ab7fbf7dbe1f3e336316d06a169aaf478c42. [P2](loc
 
 ## 검증 결과와 재개 입력
 
-- PASS — [격리 시험](../test/session-adapters.test.mjs)에서 CLI와 앱 각각 scan·import 미리보기·적용·sync 미리보기·적용의 보류를 확인한다. 임의 transcript.jsonl은 UNSUPPORTED_SOURCE다. 합성 파일과 바인딩 바이트가 유지되고 프로젝트 데이터가 생성되지 않는다.
+- PASS — [격리 시험](../test/session-import.test.mjs)에서 CLI와 앱 각각 scan·import 미리보기·적용·sync 미리보기·적용의 보류를 확인한다. 임의 transcript.jsonl은 UNSUPPORTED_SOURCE다. 합성 파일과 바인딩 바이트가 유지되고 프로젝트 데이터가 생성되지 않는다.
 - NOT_RUN — 두 제품의 실제 원본 전후 해시, 자동 전환 여부, 사건·역할·순서·도구 일치, 혼합 프로젝트 격리, 원본 분리 복원, 재수집 신규 0건, 양쪽 사본 중복 대조. 합성 보류 시험을 실제 수집 성공에 포함하지 않는다.
 - 01은 생성 버전을 확인한 CLI 종료 대화와 상태 표시줄 또는 훅의 대응 메타데이터가 필요하다. 02는 앱 버전과 앱에서 별도로 선택한 종료 대화 및 대응 메타데이터가 필요하다. 각 제품에서 바인딩을 확인한 뒤 읽기 전용 격리 사본과 실제 화면의 정답을 대조한다. 훅 전체 인수·출력·숨은 문맥은 저장하지 않는다.
 - 확인된 형식만 기존 Transcript와 selectEvents로 연결한다. 출처별로 읽기 전후 해시와 재처리 결과를 비교하고, 격리본에서 원본 없이 재색인한 뒤 사건·분기·근거를 확인한다. 지속 수집은 새 턴·재시작·중단과 훅 누락을 추가 검증한다. 한쪽만 통과하면 다른 쪽은 계속 보류한다.

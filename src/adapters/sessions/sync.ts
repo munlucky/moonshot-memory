@@ -339,7 +339,7 @@ export async function runSync(binding:Binding,raw:object={}) {
       const archived=tf.source.includes('archive') || tf.source.endsWith('_zst')
       const prev=terminalBySession.get(tf.session_key)
       if (tf.status==='synced') {
-        terminalBySession.set(tf.session_key,{terminal:true,archived:archived || !!prev?.archived})
+        terminalBySession.set(tf.session_key,{terminal:tf.host!=='agy',archived:archived || !!prev?.archived})
       } else if (tf.status==='partial' && !prev) {
         terminalBySession.set(tf.session_key,{terminal:false,archived:false})
       }

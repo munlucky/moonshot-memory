@@ -129,7 +129,6 @@ test('versioned installation, reversible activation, installed stdio and six iso
     }
     return [hit.id,...hit.source_ids]
   }
-  const ids=[await pilot(first),...await Promise.all(projects.slice(1).map(pilot))]
   // Register the build entry first, then switch to the independently installed package.
   const previous=resolve('dist/cli/main.js')
   const oldSetup=(...args)=>JSON.parse(execFileSync(process.execPath,[previous,'setup','qwen',...args],{cwd:root,env}))
@@ -142,28 +141,37 @@ test('versioned installation, reversible activation, installed stdio and six iso
   writeFileSync(settings,original)
   writeFileSync(guide,rules)
   const snapshot=()=>[settings,guide].map(file=>readFileSync(file,'utf8'))
-  const oldPlan=oldSetup('--dry-run')
-  assert.equal(oldSetup('--apply',oldPlan.digest).status,'applied')
-  const installed=snapshot()
-  assert.deepEqual(JSON.parse(installed[0]).mcpServers.moonmem.args,[previous,'serve','--qwen'])
-  assert.deepEqual((await setupQwen('--dry-run')).files.map(f=>f.state),['conflict','matched'])
-  await assert.rejects(setupQwen('--apply',oldPlan.digest),{code:3})
-  assert.deepEqual(snapshot(),installed)
-  assert.equal(oldSetup('--restore',oldPlan.digest).status,'restored')
-  const plan=await setupQwen('--dry-run')
-  assert.deepEqual(plan.args,[entry,'serve','--qwen'])
-  assert.notEqual(plan.digest,oldPlan.digest)
-  await assert.rejects(setupQwen('--apply',oldPlan.digest),{code:3})
-  assert.deepEqual(snapshot(),[original,rules])
-  assert.equal((await setupQwen('--apply',plan.digest)).status,'applied')
-  assert.equal((await setupQwen('--apply',plan.digest)).status,'configured')
-  const [current,instructions]=snapshot()
-  assert.equal(instructions,installed[1])
-  assert.ok(instructions.startsWith(rules))
-  assert.ok(current.includes('9007199254740993'))
-  const {other,moonmem}=JSON.parse(current).mcpServers
-  assert.deepEqual(other,{command:'keep'})
-  assert.deepEqual(moonmem.args,plan.args)
+  async function prepareQwen() {
+    const oldPlan=oldSetup('--dry-run')
+    assert.equal(oldSetup('--apply',oldPlan.digest).status,'applied')
+    const installed=snapshot()
+    assert.deepEqual(JSON.parse(installed[0]).mcpServers.moonmem.args,[previous,'serve','--qwen'])
+    assert.deepEqual((await setupQwen('--dry-run')).files.map(f=>f.state),['conflict','matched'])
+    await assert.rejects(setupQwen('--apply',oldPlan.digest),{code:3})
+    assert.deepEqual(snapshot(),installed)
+    assert.equal(oldSetup('--restore',oldPlan.digest).status,'restored')
+    const plan=await setupQwen('--dry-run')
+    assert.deepEqual(plan.args,[entry,'serve','--qwen'])
+    assert.notEqual(plan.digest,oldPlan.digest)
+    await assert.rejects(setupQwen('--apply',oldPlan.digest),{code:3})
+    assert.deepEqual(snapshot(),[original,rules])
+    assert.equal((await setupQwen('--apply',plan.digest)).status,'applied')
+    assert.equal((await setupQwen('--apply',plan.digest)).status,'configured')
+    const [current,instructions]=snapshot()
+    assert.equal(instructions,installed[1])
+    assert.ok(instructions.startsWith(rules))
+    assert.ok(current.includes('9007199254740993'))
+    const {other,moonmem}=JSON.parse(current).mcpServers
+    assert.deepEqual(other,{command:'keep'})
+    assert.deepEqual(moonmem.args,plan.args)
+    return {oldPlan,installed,plan,moonmem}
+  }
+  // Bindings are complete. Each pilot writes only its own project, setup writes only
+  // the Qwen fixture and receipts. Settle all children before cleanup on failure.
+  const results=await Promise.allSettled([...projects.map(pilot),prepareQwen()])
+  for (const result of results) if (result.status==='rejected') throw result.reason
+  const {oldPlan,installed,plan,moonmem}=results.pop().value
+  const ids=results.map(result=>result.value)
   const qwen=new Client({name:'installed-qwen-profile',version:'1'})
   try {
     await qwen.connect(new StdioClientTransport({...moonmem,cwd:first.cwd,
