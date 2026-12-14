@@ -160,10 +160,11 @@ export function importSession(binding:Binding,input:SessionBatch,source:string,a
   })
 }
 
-export function storeSession(binding:Binding,input:SessionBatch,parser?:ParserContext) {
+export function storeSession(binding:Binding,input:SessionBatch,parser?:ParserContext,checkApproval?:()=>void) {
   const b=selectEvents(binding.project_id,input)
   const id=b.session_key
   return transaction(binding,true,p=>{
+    checkApproval?.()
     let s=state(p,id)
     if (s?.excluded) return {status:'excluded',session_key:id,added:0} as const
     if (s?.dirty || (!s && hasFolder(p,id)) || count(p,id)!==(s?.count??0)) s=restore(p,id)

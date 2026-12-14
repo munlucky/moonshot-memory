@@ -4,8 +4,6 @@ import re
 import sqlite3
 from pathlib import Path
 
-from jsonschema import Draft202012Validator as Validator
-
 root = Path(__file__).resolve().parent
 
 
@@ -17,6 +15,35 @@ def require(ok, label):
     if not ok:
         raise ValueError(label)
 
+
+def verify_agy():
+    research = root.parents[1] / "research"
+    sources = (research / "session-agy-sources.md").read_text(encoding="utf-8")
+    report = (research / "session-agy-acceptance.md").read_text(encoding="utf-8")
+    clients = (root / "CLIENTS.md").read_text(encoding="utf-8")
+    phase = sources.split("### 관찰한 JSONL")[0]
+    rows = re.findall(r"^\| (\d+) [^|]+\| ([^|]+)\| ([^|]+)\|$", phase, re.M)
+    require([int(n) for n, cli, app in rows if cli.strip() and app.strip()] == list(range(1, 12)),
+            "AGY Phase A coverage by product")
+    for policy in ("append_only=NOT_VERIFIED", "full_reconcile=ENABLED",
+                   "incremental_offset=DISABLED"):
+        require(policy in clients and all(policy in cell for cell in rows[9][1:]), policy)
+    for key in ("agy_cli", "agy_app"):
+        require(f"| {key} | NOT_RUN | NOT_RUN | NOT_RUN |" in report, key + " live scope")
+    refs = re.findall(r"^\| ([RV]\d+) \| [^|]+\| \[([^]]+)\]\(([^)]+)\)", report, re.M)
+    require([key for key, _, _ in refs] ==
+            [f"R{i}" for i in range(1, 11)] + [f"V{i}" for i in range(1, 5)],
+            "AGY regression references")
+    for key, title, path in refs:
+        target = (research / path).resolve()
+        require(target.parent == research.parent / "test" and target.suffix == ".mjs"
+                and title in target.read_text(encoding="utf-8"), key + " test reference")
+
+
+verify_agy()
+print("PASS agy_design_only phase_a=11 regression_refs=14")
+
+from jsonschema import Draft202012Validator as Validator
 
 catalog = load("mcp-tools.v1.json")["tools"]
 tools = {tool["name"]: tool for tool in catalog}

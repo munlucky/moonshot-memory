@@ -1,20 +1,22 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
-import { inputDigest, requireThat } from '../../domain/records.js'
+import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, inside } from '../../store/bindings.js'
 import { fingerprint } from '../../store/recall-catalog.js'
 import { agyReasons, maxDecoded } from './read.js'
+import { agyPath, agyTarget, conversations, type AgyAccess } from './agy-scope.js'
 
 export const scopeSchema=z.array(z.strictObject({
   source:z.enum(['codex','codex_archive','claude','qwen','agy_cli','agy_app']),
-  root:z.string().min(1).refine(isAbsolute)
-})).min(1)
+  root:z.string().min(1).refine(isAbsolute),
+  conversations:conversations.optional()
+}).refine(e=>!e.conversations || e.source==='agy_cli' || e.source==='agy_app')).min(1)
 export type ScopeEntry=z.infer<typeof scopeSchema>[number]
 type Source=ScopeEntry['source']
 export type Candidate={
   path:string, file_key:string, host:'codex'|'claude'|'qwen'|'agy', source:string,
-  bytes:number, mark:string, reason?:string, unavailable?:boolean
+  bytes:number, mark:string, reason?:string, unavailable?:boolean, agy?:AgyAccess
 }
 
 function category(kind:Source,path:string) {
@@ -34,9 +36,11 @@ export function readManifest(manifest:string) {
   requireThat(stat && stat.isFile() && stat.nlink===1n && stat.size<=1024*1024 &&
     !relative(file,realpathSync.native(file)),'UNSAFE_SOURCE')
   const raw=readFileSync(file,'utf8')
-  const parsed=scopeSchema.safeParse(JSON.parse(raw))
+  let value:unknown
+  try {value=JSON.parse(raw)} catch {requireThat(false,'INVALID_INPUT')}
+  const parsed=scopeSchema.safeParse(value)
   requireThat(parsed.success)
-  const entries=parsed.data.map(entry=>({source:entry.source,root:resolve(entry.root)}))
+  const entries=parsed.data.map(entry=>({...entry,root:resolve(entry.root)}))
   return {file,stat,raw,entries,manifestDigest:inputDigest('batch manifest',[raw,entries])}
 }
 
@@ -44,12 +48,19 @@ export function discoverEntries(entries:ScopeEntry[]) {
   const candidates:Candidate[]=[]
   const seen=new Set<string>()
   const store=realpathSync.native(home())
-  function visit(kind:Source,path:string) {
+  function visit(entry:ScopeEntry,path:string) {
+    const kind=entry.source
     const name=process.platform==='win32'?path.toLowerCase():path
     requireThat(!seen.has(name),'OVERLAPPING_SCOPE')
     seen.add(name)
     const {host,source}=category(kind,path)
     const item:Candidate={host,source,path,file_key:inputDigest('batch file',[kind,path]),bytes:0,mark:''}
+    const route=host==='agy'?agyPath(kind,path):undefined
+    if (host==='agy' && entry.conversations) {
+      requireThat(route,'UNSUPPORTED_SOURCE')
+      if (!route.remaining.length) item.agy={entry:{...entry,
+        conversations:entry.conversations.filter(c=>c.conversation_id===route.id)}}
+    }
     try {
       const s=lstatSync(path,{bigint:true})
       item.mark=fingerprint(s)
@@ -57,11 +68,22 @@ export function discoverEntries(entries:ScopeEntry[]) {
       if (s.isSymbolicLink() || relative(path,realpathSync.native(path)) ||
           !relative(store,path) || inside(store,path)) item.reason='UNSAFE_SOURCE'
       else if (s.isDirectory()) {
+        if (route && !route.remaining.length) {
+          item.reason='UNSAFE_SOURCE'
+          candidates.push(item)
+          return
+        }
+        const next=route?.remaining[0]
         const names=readdirSync(path).sort()
-        for (const child of names) visit(kind,join(path,child))
+        for (const child of names) {
+          if (host==='agy' && route && (next===null ? !uuid.safeParse(child).success : child!==next)) continue
+          if (host==='agy' && !route && !entry.conversations &&
+            lstatSync(join(path,child)).isDirectory()) continue
+          visit(entry,join(path,child))
+        }
         return
       } else if (!s.isFile() || s.nlink!==1n) item.reason='UNSAFE_SOURCE'
-      else if (host==='agy') item.reason=source==='agy_cli'?agyReasons.cli:agyReasons.app
+      else if (host==='agy' && !item.agy) item.reason=source==='agy_cli'?agyReasons.cli:agyReasons.app
       else if (!(host==='codex'?/\.jsonl(\.zst)?$/i:/\.jsonl$/i).test(path)) item.reason='UNSUPPORTED_FORMAT'
       else if (!item.bytes) item.reason='EMPTY_SOURCE'
       else if (item.bytes>maxDecoded && !/\.zst$/i.test(path)) item.reason='SOURCE_TOO_LARGE'
@@ -72,8 +94,15 @@ export function discoverEntries(entries:ScopeEntry[]) {
     }
     candidates.push(item)
   }
-  for (const entry of entries) visit(entry.source,resolve(entry.root))
+  for (const entry of entries) visit(entry,resolve(entry.root))
   return candidates
+}
+
+export function singleAgyAccess(manifest:string,path:string) {
+  const {entries,file,stat,manifestDigest}=readManifest(manifest)
+  const matches=entries.filter(entry=>entry.conversations && agyTarget(entry,resolve(path)))
+  requireThat(matches.length===1,'UNSUPPORTED_SOURCE')
+  return {access:{entry:matches[0]!},manifestDigest:inputDigest('agy file scope',[file,fingerprint(stat),manifestDigest])}
 }
 
 // Inventory metadata before parsing any transcript. No implicit host home or linked tree.

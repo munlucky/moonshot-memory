@@ -3,6 +3,43 @@ import { hash, inputDigest, requireThat, uuid } from './records.js'
 
 export const key = z.string().regex(/^[a-f0-9]{64}$/)
 export const host = z.enum(['codex','claude','agy','qwen'])
+// Source is for scope and accounting only. Both copies share the agy key space.
+export const agySource = z.enum(['agy_cli','agy_app'])
+export const agyReadPolicy = {
+  append_only:'NOT_VERIFIED',
+  full_reconcile:'ENABLED',
+  incremental_offset:'DISABLED'
+} as const
+
+// Candidate rows only. The adapter verifies whole-file ordering, attribution
+// and public finality separately. No transcript field asserts finality.
+export const agyStep = z.strictObject({
+  step_index:z.number().int().nonnegative(), created_at:z.iso.datetime(),
+  status:z.literal('DONE'),
+  truncated_fields:z.array(z.string()).max(0).optional(),
+  model:z.unknown().optional(), input_tokens:z.unknown().optional(),
+  cache_read_tokens:z.unknown().optional(), output_tokens:z.unknown().optional()
+})
+const agyTextRow = agyStep.extend({content:z.string().refine(s=>!!s.trim())})
+export const agyUser = agyTextRow.extend({type:z.literal('USER_INPUT'),source:z.literal('USER_EXPLICIT')})
+export const agyReply = agyTextRow.extend({
+  type:z.literal('PLANNER_RESPONSE'),source:z.literal('MODEL'),thinking:z.unknown().optional()
+})
+export function agyPublicTurn(user:unknown, reply:unknown, verifiedPublicFinal:boolean) {
+  if (verifiedPublicFinal!==true) return
+  const u=agyUser.safeParse(user), r=agyReply.safeParse(reply)
+  if (!u.success || !r.success || u.data.step_index>=r.data.step_index || !r.data.content.trim()) return
+  const input=u.data.content.trimStart()
+  const open='<USER_REQUEST>', close='</USER_REQUEST>'
+  const end=input.indexOf(close)
+  if (!input.startsWith(open) || end<open.length || input.lastIndexOf(open)!==0 ||
+      end!==input.lastIndexOf(close)) return
+  const tail=input.slice(end+close.length).trimStart()
+  if (!tail.startsWith('<ADDITIONAL_METADATA>') || !tail.includes('</ADDITIONAL_METADATA>')) return
+  const request=input.slice(open.length,end)
+  if (request.trim() && !/<\/?ADDITIONAL_METADATA>/.test(request))
+    return {user:request,assistant:r.data.content}
+}
 const role = z.enum(['user','assistant','tool','subagent','summary','quote','resume','system','reasoning'])
 const opaque = z.string().min(1).max(512)
 const time = z.iso.datetime({offset:true})
@@ -26,6 +63,7 @@ const source = z.object({
 export const cursor = z.strictObject({
   format:z.enum(['jsonl','zstd','db']), position, fingerprint:key
 })
+// Incremental checkpoints only. AGY always starts at the beginning of the file.
 export const parserContext = z.strictObject({
   version:z.literal(1),
   host:z.enum(['codex','claude','qwen']),

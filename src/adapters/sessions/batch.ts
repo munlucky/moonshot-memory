@@ -6,6 +6,8 @@ import { verifySource } from '../../store/project.js'
 import { importSession } from '../../store/sessions.js'
 import { discover, type Candidate } from './discover.js'
 import { agyReasons, readSource } from './read.js'
+import { agyCopyReason, agyPath } from './agy-scope.js'
+import { localKey } from '../../domain/session.js'
 
 export const ROLLOUT_PROJECTS = [
   'moonshot-memory',
@@ -50,13 +52,14 @@ export type KnowledgeCounts = {
 type Read=Awaited<ReturnType<typeof readSource>>
 type Plan=ReturnType<typeof importSession>
 type Copy={
-  item:Candidate, session_key:string, content:string, scope:string, report:Read['report'],
+  item:Candidate, session_key:string, content:string, scope:string, digest?:string,
+  report:Pick<Read['report'],'events'|'held'|'masked'|'decoded_bytes'|'duplicates'|'ignored'>,
   plan?:Plan, reason?:string
 }
 const origin=(item:Candidate,data:Read)=>inputDigest('batch input',[item.path,data.mark,data.sourceDigest,data.report])
 
 async function checked(binding:Binding,item:Candidate) {
-  const data=await readSource(binding,item.host,item.path)
+  const data=await readSource(binding,item.host,item.path,undefined,item.agy)
   requireThat(data.mark===item.mark,'SOURCE_CHANGED',3)
   return data
 }
@@ -66,9 +69,10 @@ async function inspect(binding:Binding,item:Candidate) {
   const data=await checked(binding,item)
   const {batch,report}=data
   const parents=new Set(batch.events.map(e=>e.parent_session_id))
-  if (item.host!=='codex' && batch.events.some(e=>e.parent_session_id)) item.source=item.host+'_subagents'
+  if ((item.host==='qwen'||item.host==='claude') && batch.events.some(e=>e.parent_session_id))
+    item.source=item.host+'_subagents'
   const copy:Copy={item,report,scope:origin(item,data),content:inputDigest('events',batch.events),
-    session_key:data.session_key}
+    session_key:data.session_key,digest:data.sourceDigest}
   if (data.unknownParent || parents.size>1 || (batch.session_id && parents.has(batch.session_id))) copy.reason='PARENT_UNKNOWN'
   else if (!report.terminal_turn) copy.reason='INCOMPLETE_TURN'
   else {
@@ -82,6 +86,10 @@ async function inspect(binding:Binding,item:Candidate) {
 }
 
 async function reconcile(binding:Binding,copies:Copy[]) {
+  if (copies[0]!.item.host==='agy') {
+    copies.sort((a,b)=>a.item.file_key.localeCompare(b.item.file_key))
+    return agyCopyReason(copies)
+  }
   copies.sort((a,b)=>b.report.events-a.report.events)
   const first=copies[0]!
   let longer:Read|undefined
@@ -100,7 +108,7 @@ async function reconcile(binding:Binding,copies:Copy[]) {
 }
 
 function counts() {
-  return {files:0,unavailable:0,source_bytes:0,unidentified_files:0,oversize_files:0,oversize_bytes:0,
+  return {files:0,child_files:0,unavailable:0,source_bytes:0,unidentified_files:0,oversize_files:0,oversize_bytes:0,
     copies:0,unique_sessions:0,existing:0,new:0,partial:0,held:0,excluded:0,
     selected:0,existing_events:0,new_events:0,estimated_bytes:0,body_held:0,masked:0}
 }
@@ -112,7 +120,7 @@ function verifyBinding(binding:Binding) {
 
 export async function batchSources(binding:Binding,manifest:string,ids?:string[],apply?:string) {
   verifyBinding(binding)
-  const {scope,candidates}=discover(manifest)
+  const {scope,candidates,entries}=discover(manifest)
   const groups=new Map<string,Copy[]>()
   const files=[]
   const sources=Object.fromEntries(RECONCILIATION_SOURCES.map(s=>[s,counts()]))
@@ -127,10 +135,19 @@ export async function batchSources(binding:Binding,manifest:string,ids?:string[]
       }
     }
     const {host,source,file_key,bytes,reason}=item
+    // Even a rejected AGY copy with a known conversation must veto the group.
+    const id=host==='agy'?agyPath(source,item.path)?.id:undefined
+    if (!copy && id && reason) {
+      copy={item,session_key:localKey(binding.project_id,'agy',id),reason,
+        content:'',scope:inputDigest('held copy',[file_key,item.mark,reason]),
+        report:{events:0,held:0,masked:0,decoded_bytes:0,duplicates:0,ignored:0}}
+    }
+    const root=item.agy?.entry.conversations?.[0]?.root_conversation_id
     const stats=sources[source]!
     for (const n of [totals,stats]) {
       if (item.unavailable) {n.unavailable++;continue}
       n.files++
+      if (root && root!==id) n.child_files++
       n.source_bytes+=bytes
       if (!copy) n.unidentified_files++
       if (reason==='SOURCE_TOO_LARGE'||reason==='LINE_TOO_LARGE') {
@@ -181,7 +198,9 @@ export async function batchSources(binding:Binding,manifest:string,ids?:string[]
       events:report.events,existing:plan?.existing,added,estimated_bytes,body_held:report.held,masked:report.masked})
   }
   requireThat(!selection || selection.size===totals.selected,'INVALID_SELECTION')
-  const blocked={agy_cli:agyReasons.cli,agy_app:agyReasons.app}
+  const blocked=Object.fromEntries(Object.entries(agyReasons)
+    .filter(([kind])=>!entries.some(e=>e.source==='agy_'+kind && e.conversations))
+    .map(([kind,reason])=>['agy_'+kind,reason]))
   const report={project_id:binding.project_id,blocked,sources,totals,files,sessions}
   const proof=Array.from(groups.values(),copies=>copies.map(c=>[c.scope,c.plan?.digest,c.reason]))
   const digest=inputDigest('batch review',[binding.binding_id,binding.root,home(),scope,ids,proof,report])
@@ -191,6 +210,14 @@ export async function batchSources(binding:Binding,manifest:string,ids?:string[]
   requireThat(digest===apply,'CONFLICT',3)
   let stored=0
   for (const copy of pending) {
+    if (copy.item.host==='agy') {
+      requireThat(discover(manifest).scope===scope,'SOURCE_CHANGED',3)
+      for (const other of groups.get(copy.session_key)!) {
+        if (other===copy) continue
+        const verified=await checked(binding,other.item)
+        requireThat(origin(other.item,verified)===other.scope,'SOURCE_CHANGED',3)
+      }
+    }
     const data=await checked(binding,copy.item)
     requireThat(origin(copy.item,data)===copy.scope,'SOURCE_CHANGED',3)
     verifyBinding(binding)
@@ -218,10 +245,9 @@ export function buildReconciliationRows(initial:BatchReport,rerun?:BatchReport) 
       requireThat(after.unique_sessions===after.existing+after.new+after.partial+after.held+after.excluded,'ACCOUNTING_MISMATCH',4)
     }
     const reasons=new Set<string>()
-    if (source==='agy_cli') reasons.add(agyReasons.cli)
-    if (source==='agy_app') reasons.add(agyReasons.app)
+    if (initial.blocked[source]) reasons.add(initial.blocked[source])
     for (const f of initial.files) {
-      if (f.source===source && !f.session_key && f.reason) reasons.add(f.reason)
+      if (f.source===source && (!f.session_key || f.host==='agy') && f.reason) reasons.add(f.reason)
     }
     for (const s of initial.sessions) {
       if (s.source===source && (s.status==='partial'||s.status==='held'||s.status==='excluded') && s.reason) {

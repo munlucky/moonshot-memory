@@ -38,8 +38,9 @@ export class Transcript {
   duplicates=0
   ignored=0
   finished=false
-  constructor(readonly binding:Binding,readonly host:'codex'|'claude'|'qwen',seed?:ParserContext) {
+  constructor(readonly binding:Binding,readonly host:SessionBatch['host'],seed?:ParserContext) {
     if (seed) {
+      requireThat(seed.host===host,'SOURCE_CHANGED')
       this.sessionKey=seed.session_key
       this.finished=seed.finished
       this.seenComplete=seed.seen_complete

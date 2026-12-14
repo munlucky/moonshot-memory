@@ -11,6 +11,8 @@ import { fingerprint, stamp } from '../../store/recall-catalog.js'
 import { Codex } from './codex.js'
 import { Messages } from './messages.js'
 import { object } from './transcript.js'
+import { Agy } from './agy.js'
+import { verifyAgyAccess, type AgyAccess } from './agy-scope.js'
 
 const maxLine=8*1024*1024
 export const maxDecoded=64*1024*1024
@@ -40,9 +42,10 @@ async function readExact(file:FileHandle,buf:Buffer,position:number) {
 }
 
 // Explicit local file only. No discovery by cwd, directory slug or git remote.
-export async function readSource(binding:Binding,host:SessionBatch['host'],source:string,prior?:{bytes:number,digest:string}) {
+export async function readSource(binding:Binding,host:SessionBatch['host'],source:string,
+  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void) {
   const startedAt=performance.now()
-  if (host==='agy') {
+  if (host==='agy' && !access) {
     requireThat(source==='cli'||source==='app','UNSUPPORTED_SOURCE')
     throw new Fault(agyReasons[source])
   }
@@ -51,12 +54,18 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
   requireThat(/\.jsonl$/i.test(path) || compressed && host==='codex','UNSUPPORTED_FORMAT')
   let file:FileHandle|undefined
   try {
+    let agy:Agy|undefined
+    if (host==='agy') {
+      requireThat(!prior && access && !compressed,'UNSUPPORTED_SOURCE')
+      const {id,verified}=verifyAgyAccess(binding,path,access)
+      agy=new Agy(binding,id,verified)
+    }
     requireThat(!relative(path,realpathSync.native(path)),'UNSAFE_SOURCE')
     const mark=stamp(path)
     file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW))
     const stat=await file.stat({bigint:true})
     requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
-    const parser=host==='codex'?new Codex(binding):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
+    const parser=host==='agy'?agy!:host==='codex'?new Codex(binding):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
     const input=file.createReadStream({autoClose:false})
     const digest=createHash('sha256')
     const prefix=prior && createHash('sha256')
@@ -65,6 +74,7 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
     const decoder=new TextDecoder('utf8',{fatal:true})
     const consume=async (stream:AsyncIterable<Buffer>)=>{
       for await (const chunk of stream) {
+        onRead?.(chunk.length)
         if (prior && bytes<prior.bytes) prefix!.update(chunk.subarray(0,prior.bytes-bytes))
         bytes+=chunk.length
         requireThat(bytes<=maxDecoded,'SOURCE_TOO_LARGE')
@@ -91,11 +101,13 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
     else await pipeline(input,consume)
     requireThat(fingerprint(await file.stat({bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
     if (prior) requireThat(prefix!.digest('hex')===prior.digest,'SOURCE_CHANGED')
-    const parsed=parser.result()
+    if (agy) verifyAgyAccess(binding,path,access!)
+    const parsed=agy?agy.result(pending.length):parser.result()
     const sourceDigest=digest.digest('hex')
     const batch:SessionBatch={project_id:binding.project_id,host,session_id:parsed.session_id,
       session_key:parsed.session_key,start:0,
-      cursor:compressed?{format:'zstd',position:lines,fingerprint:sourceDigest}:
+      cursor:agy?{format:'jsonl',position:0,fingerprint:sourceDigest}:
+        compressed?{format:'zstd',position:lines,fingerprint:sourceDigest}:
         {format:'jsonl',position:bytes-pending.length,fingerprint:hash(tail)},events:parsed.events}
     const selected=selectEvents(binding.project_id,batch)
     const roles:Record<string,number>={}
@@ -260,19 +272,30 @@ export async function readIncremental(
   return fallback(fallbackReason)
 }
 
-export async function scanSource(binding:Binding,host:SessionBatch['host'],source:string) {
-  try {return (await readSource(binding,host,source)).report}
+async function reviewedSource(binding:Binding,host:SessionBatch['host'],source:string,manifest?:string) {
+  if (manifest===undefined) return {...await readSource(binding,host,source),manifestDigest:undefined}
+  requireThat(host==='agy' && manifest,'UNSUPPORTED_SOURCE')
+  const {singleAgyAccess}=await import('./discover.js')
+  const {access,manifestDigest}=singleAgyAccess(manifest,source)
+  const data=await readSource(binding,host,source,undefined,access)
+  requireThat(singleAgyAccess(manifest,source).manifestDigest===manifestDigest,'SCOPE_CHANGED',3)
+  return {...data,manifestDigest}
+}
+
+export async function scanSource(binding:Binding,host:SessionBatch['host'],source:string,manifest?:string) {
+  try {return (await reviewedSource(binding,host,source,manifest)).report}
   catch (error) {
     return {status:'held',host,reason:error instanceof Fault?error.code:'SOURCE_READ_FAILED'}
   }
 }
 
-export async function migrateSource(binding:Binding,host:SessionBatch['host'],source:string,apply?:string) {
+export async function migrateSource(binding:Binding,host:SessionBatch['host'],source:string,apply?:string,manifest?:string) {
   try {
-    const {batch,report,sourceDigest,mark,parser}=await readSource(binding,host,source)
-    requireThat(report.terminal_turn,'INCOMPLETE_TURN',3)
     const {importSession}=await import('../../store/sessions.js')
-    const scope=hash(JSON.stringify([resolve(source),mark,sourceDigest,report]))
+    const {batch,report,sourceDigest,mark,parser,manifestDigest}=await reviewedSource(binding,host,source,manifest)
+    requireThat(report.terminal_turn,'INCOMPLETE_TURN',3)
+    if (manifestDigest) requireThat(stamp(resolve(source))===mark,'SOURCE_CHANGED',3)
+    const scope=hash(JSON.stringify([resolve(source),mark,sourceDigest,report,...(manifestDigest?[manifestDigest]:[])]))
     const result=importSession(binding,batch,scope,apply,parser)
     return {...report,...result,source_duplicates:report.duplicates,source_held:report.held,
       source_masked:report.masked,duplicates:report.events-result.added}

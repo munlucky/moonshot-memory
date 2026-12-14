@@ -21,8 +21,8 @@ import { rebuildSessions, transaction } from '../store/session-index.js'
 
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
-    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','dry-run'],
-    history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
+    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run'],
+    history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run','hook','disable'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
@@ -42,7 +42,8 @@ function main() {
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
     apply:{type:'string'}, restore:{type:'string'}, diagnose:{type:'boolean'},
-    source:{type:'string'}, target:{type:'string'}, digest:{type:'string'}, label:{type:'string'},
+    hook:{type:'boolean'}, disable:{type:'boolean'},
+    source:{type:'string'}, scope:{type:'string'}, target:{type:'string'}, digest:{type:'string'}, label:{type:'string'},
     ids:{type:'string'}, to:{type:'string'}, 'dry-run':{type:'boolean'},
     remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
     run:{type:'string'}, confirm:{type:'string'},
@@ -63,6 +64,8 @@ function main() {
   const binding = trace.measure('binding', current)
   if (cmd==='session') {
     const [action,id]=positionals
+    requireThat(values.scope===undefined || (values.scope && values.host==='agy' &&
+      (action==='scan'||action==='import')))
     const {from,limit,digest}=values
     const {boundary,interval,cycles,ids}=values
     if (action==='batch') {
@@ -119,7 +122,7 @@ function main() {
       const host=context.shape.event.unwrap().shape.host.safeParse(values.host)
       requireThat(host.success)
       return import('../adapters/sessions/read.js').then(({migrateSource})=>
-        migrateSource(binding,host.data,values.source!,values.apply))
+        migrateSource(binding,host.data,values.source!,values.apply,values.scope))
     }
     requireThat(values.apply===undefined)
     if (action==='scan') {
@@ -128,7 +131,7 @@ function main() {
       const host=context.shape.event.unwrap().shape.host.safeParse(values.host)
       requireThat(host.success)
       return import('../adapters/sessions/read.js').then(({scanSource})=>
-        scanSource(binding,host.data,values.source!))
+        scanSource(binding,host.data,values.source!,values.scope))
     }
     requireThat(values.host===undefined && values.source===undefined && !values['dry-run'])
     if (action==='show') {
@@ -211,7 +214,16 @@ function main() {
 }
 
 try {
-  if (process.argv[2] === 'serve') {
+  if (cmd==='agy-stop') {
+    // Never ask the host to continue or echo hook payloads, including on error.
+    try {
+      const { runStop }=await import('./agy-stop.js')
+      await runStop(args)
+    } catch {
+      // A missed notification is recovered by the next approved full sync.
+    }
+    console.log(JSON.stringify({decision:'stop'}))
+  } else if (process.argv[2] === 'serve') {
     const { serve } = await import('../adapters/mcp/server.js')
     await trace.measureAsync('startup', () => serve(process.argv.slice(3)))
   } else if (process.argv[2] === 'launch') trace.measure('service', () => launch(process.argv.slice(3)))

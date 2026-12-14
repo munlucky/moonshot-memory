@@ -37,6 +37,8 @@ moonmem init
 moonmem bind --project <id> --root <checkout>
 moonmem doctor
 moonmem setup <codex|claude|agy|qwen> [--dry-run | --apply <digest> | --restore <digest> | --diagnose]
+moonmem setup agy --hook [--disable] [--dry-run | --apply <digest> | --diagnose]
+moonmem setup agy --hook --restore <digest>
 moonmem launch <codex|claude|agy|qwen>
 moonmem serve [--qwen] [--episodes-v1 | --v1-only] [binding-id]
 moonmem check --task T1 --watch src/cache.ts --watch test/cache.ts -- npm test
@@ -55,6 +57,8 @@ moonmem delete <id> --digest <confirmation-digest> --json
 moonmem reindex
 moonmem session scan --host <codex|claude|qwen> --source <선택한 파일> --dry-run
 moonmem session scan --host agy --source <cli|app> --dry-run
+moonmem session scan --host agy --source <transcript.jsonl> --scope <manifest> --dry-run
+moonmem session import --host agy --source <transcript.jsonl> --scope <manifest> (--dry-run | --apply <digest>)
 moonmem session import --host <codex|claude|qwen> --source <종료 파일> --dry-run
 moonmem session import --host <같은 호스트> --source <같은 파일> --apply <검토한 digest>
 moonmem session batch --source <범위 JSON 파일> [--ids <쉼표로 구분한 session_key>] --dry-run
@@ -135,7 +139,7 @@ bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 bindin
 
 - [저장기](../src/store/sessions.ts)는 바인딩과 각 사건의 프로젝트가 일치하는 확정 묶음을 받는다. P1의 입력은 합성 시험에서 호출하는 내부 API다. 원시 호스트 로그를 직접 쓰는 CLI는 제공하지 않는다. 어댑터가 공개 여부와 보호 대상을 분류하고 [선별기](../src/domain/session.ts)가 허용 필드만 남긴다. 공개 분류가 없는 발화는 보류한다. 인식한 인증값과 개인 식별 정보의 마스킹 범위는 원문 UTF-16 단위의 시작 이상·끝 미만이다. 보호 대상과 분리하기 어려운 본문은 통째로 보류한다. 패턴 검사만으로 개인정보가 전부 식별된다고 가정하지 않는다.
 - 세션과 사건 키는 프로젝트·호스트 범위의 SHA-256 파생값이다. 외부 식별자를 그대로 노출하지 않는다. 사건 ID가 없으면 입력 순번과 선별 결과를 대조한다. 입력 순번 ordinal과 중복을 제외한 seq를 구분한다. 구간당 최대 64건·256 KiB다. 96 KiB를 넘는 단일 본문은 oversize로 보류한다. segment_id는 자기 참조를 제외한 사건 배열의 정규화 해시다. 별도로 파일 바이트 해시를 검사한다.
-- collection 아래 세션별 v1 체크포인트에 형식·위치·직전 확인값·다음 입력 순번·마지막 구간 해시를 남긴다. 일반 JSONL은 마지막 LF까지의 바이트 위치와 직전 최대 4 KiB를 확인한다. 형식 전환과 위치 불일치 시 해당 입력을 처음부터 재대조한다. 출처가 바뀌거나 잘렸으면 SOURCE_CHANGED 또는 CONFLICT로 중단한다. 확정 중단 시 이전 위치를 유지하고 다음 쓰기에서 해당 세션만 복구한다.
+- collection 아래 세션별 v1 체크포인트에 형식·위치·직전 확인값·다음 입력 순번·마지막 구간 해시를 남긴다. 증분 읽기를 지원하는 JSONL은 마지막 LF까지의 바이트 위치와 직전 최대 4 KiB를 확인한다. 형식 전환과 위치 불일치 시 해당 입력을 처음부터 재대조한다. 출처가 바뀌거나 잘렸으면 SOURCE_CHANGED 또는 CONFLICT로 중단한다. 확정 중단 시 이전 위치를 유지하고 다음 쓰기에서 해당 세션만 복구한다.
 - P3에서는 [평가표](../research/local-session-p3-evaluation.md)를 먼저 확정한다. 종료 여부와 범위를 사람이 검토한 파일 하나에 import를 사용한다. 마지막 턴이 끝나지 않았거나 미완성 줄이 있으면 보류한다. 실홈 적용 전 별도 백업과 격리 복원을 확인한다. digest는 사용자 승인이나 백업을 증명하지 않는다.
 - import 미리보기는 저장소와 수집 위치를 만들거나 변경하지 않는다. project_id, 로컬 키, 기존·신규 사건 수와 신규 JSONL 예상 바이트를 반환한다. ignored는 어댑터 제외 수, source_duplicates는 입력 내부 중복, duplicates는 저장 대상에서 제외된 중복이다. source_held와 source_masked는 전체 선별 사건 중 본문 보류와 마스킹 수다. 적용 결과의 held와 masked는 신규분이다. 보류한 입력은 사유 코드만 제공하며 적용값을 발급하지 않는다.
 - 적용은 경로·파일 정보·해독한 내용·선별 결과와 대상 홈·바인딩·해당 세션 상태를 다시 대조한다. 쓰기 잠금 안에서 대상 상태를 재확인한다. 입력 전체를 다시 검사하고 기존 순서가 일치하는 경우만 새 사건을 추가한다. 적용 뒤 다시 실행하려면 새 미리보기를 사용한다. 복원 시험은 별도 홈에서 동일 project_id로 바인딩하고 sessions와 collection을 복사한 뒤 session reindex와 show로 대조한다.
@@ -144,11 +148,13 @@ bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 bindin
 
 ### 선택한 파일과 승인 범위의 증분 동기화
 
+[agy Stop 설치와 복원](sot/CLIENTS.md)은 MCP와 독립된 선택 사항이다. 설치가 수집 범위를 승인하지 않는다. 기존 범위의 AGY 본문 읽기는 출처별 지원 변경을 검토하고 새 digest로 활성화한 뒤에만 허용한다. Stop은 활성 범위의 대상 한 파일만 처리한다. 실행 루프 종료로 세션 폐쇄나 검사 성공을 기록하지 않는다. 호출 누락과 상태 저장 중단은 다음 전체 대조에서 복구한다.
+
 종료 신호와 프로젝트 귀속을 확인한 단일 JSONL에서는 기존 `session sync --host <호스트> --source <JSONL>`으로 동기화한다. 검토한 옵션을 유지하고 `--dry-run`을 `--apply`와 digest로 교체한다. 기본은 한 번이다. `interval`(1~3600초)과 `cycles`(첫 회 포함 2~86400회)를 함께 지정하면 해당 프로세스에서만 주기 수집한다.
 
 승인한 범위의 지속 증분 수집은 [일괄 탐색](../src/adapters/sessions/discover.ts)의 범위 JSON 파일을 재사용한다. `session sync enable --source <범위 파일> --dry-run`으로 대상 출처와 확장 차이를 확인한 뒤 `--apply <digest>`로 활성화한다. 범위와 파일별 상태는 프로젝트 `collection/sync-state.json`에 보관하며 상주 데몬이나 암묵적 호스트 홈 탐색을 두지 않는다. `session sync status`는 출처별 활성 상태·마지막 성공·보류·부분 건수만 반환한다. `pause`와 `disable` 이후 `session sync run`은 쓰기 0건으로 차단한다. 범위 파일이 바뀌거나 확장되면 `SCOPE_CHANGED`로 중단하며 새 digest로 다시 활성화해야 한다.
 
-일반 JSONL의 정상 추가는 [증분 리더](../src/adapters/sessions/read.ts)가 저장된 확정 바이트 위치, 직전 최대 4 KiB 구간 해시, 파일 식별 해시와 파서 문맥(세션·부모·도구 호출·턴 상태)을 검증한 뒤 추가된 끝부분만 읽는다. `.jsonl.zst`와 DB·agy 출처에는 JSONL 바이트 오프셋을 쓰지 않는다. 파일 교체·잘림·재작성·보관 이동·끝 구간 해시 불일치 시 해당 입력을 처음부터 재대조하며 `SOURCE_CHANGED`와 `CONFLICT` 차단을 유지한다. 미완성 줄, UTF-8 분할, 미완료 턴, Claude·Qwen의 이미지 단독 사용자 발화는 `terminal_turn`을 미완료로 두고 확정 위치를 전진하지 않는다. 일반 `recall`·`read`·`resume`은 동기화와 호스트 읽기를 실행하지 않는다.
+Codex·Claude·Qwen 일반 JSONL의 정상 추가는 [증분 리더](../src/adapters/sessions/read.ts)가 저장된 확정 바이트 위치, 직전 최대 4 KiB 구간 해시, 파일 식별 해시와 파서 문맥(세션·부모·도구 호출·턴 상태)을 검증한 뒤 추가된 끝부분만 읽는다. `.jsonl.zst`와 DB·agy 출처에는 JSONL 바이트 오프셋을 쓰지 않는다. [agy CLI·앱](sot/CLIENTS.md)의 추가 전용 기록은 미검증이다. 매번 대상 파일 전체를 읽고 배치와 전체 동기화에서는 관찰한 모든 사본을 쓰기 전에 대조한다. 승인된 Stop 훅은 지정한 파일 하나와 저장된 사건만 대조한다. 파일 교체·잘림·재작성·보관 이동·끝 구간 해시 불일치 시 해당 입력을 처음부터 재대조하며 `SOURCE_CHANGED`와 `CONFLICT` 차단을 유지한다. 미완성 줄, UTF-8 분할, 미완료 턴, Claude·Qwen의 이미지 단독 사용자 발화는 `terminal_turn`을 미완료로 두고 확정 위치를 전진하지 않는다. 일반 `recall`·`read`·`resume`은 동기화와 호스트 읽기를 실행하지 않는다.
 
 수동 단일 파일 `--boundary <switch|end|idle>` 옵션은 기존 호환성을 유지하며 L0 저장 후 지정한 순번부터 마지막 사건까지 같은 작업의 검사와 연결한다. 지속 동기화(`session sync run`)는 [경계 복구](../src/adapters/sessions/boundary.ts)로 호스트별 전환(`switch`)·종료(`end`)·장기 유휴(`idle`) 경계와 명시적 작업 연결(`task_id`, 검증된 인계 참조, 실제 `check`·가져온 Relay 검사 참조)을 판별하고 세션별 경계 상태와 [session-links](../src/store/session-links.ts)를 대조한다. 누락된 종료 신호, L0 확정 직후 중단, L2 파생 실패는 다음 동기화에서 미처리 완료 구간만 한 번 복구하며 중복 경험·검사·후보를 만들지 않는다. 경과 시간이나 제목 일치만으로 작업을 닫거나 병합하지 않으며 불명확한 구간과 검사 없는 구간은 L0 전용으로 남긴다. 파생 실패 시 저장한 L0는 보존하며 `handoff`·`closure`·Relay 기록은 변경하지 않는다.
 
@@ -309,12 +315,14 @@ history는 현재 바인딩의 정확한 Git 루트에서만 동작한다. main�
 
 ## 10. 세션 수집과 재사용 인수 계약
 
+[agy 합성 인수 보고서](../research/session-agy-acceptance.md)는 출처별 복구와 호환성 시험, 실제 호스트에서 확인할 항목을 구분한다.
+
 [기준선](../research/session-completion-baseline.md)은 당시 관측값이다. 아래는 후속 합격 기준이다. 5절의 누락 종료 보완과 [경계 복구](../src/adapters/sessions/boundary.ts)는 기준 구현 이후 지속 동기화 경로에서 미처리 완료 구간만 [session-links](../src/store/session-links.ts)와 대조해 한 번 복구하도록 구현했다.
 
 moonshot-memory는 구현 저장소다. 로컬 정본과 색인은 별도 MOONSHOT_MEMORY_HOME(기본 ~/.moonshot-memory)에 둔다. 개인 원격 없이 수집·검토·조회가 가능해야 한다. 제품 Git에 원본, 패킷, 로그, 색인, 운영 ID나 검토값을 넣지 않는다. 개인 공유는 별도 checkout과 별도 원격을 명시하고 검토한 경우에만 허용한다. 7절의 send와 receive는 경로 검사에 더해 구현 checkout과 바인딩 루트에서 확인되는 origin의 fetch·push 주소 및 해당 로컬 저장소와 같은 목적지를 네트워크 접근 전에 거부한다. 저장소 이름만으로 판정하지 않는다. Git 정보가 없는 설치본이나 서버 별칭은 자동 대조에 한계가 있으므로 사용자가 목적지 분리를 확인한다.
 
-1. [출처별 인수](sot/CLIENTS.md)에서 실제 종료 표본의 귀속·역할·순서·분기와 원본 불변을 검증한다. 원본을 분리한 격리본에서 L4를 재생성해 L0와 근거를 복원한다. 재적용 신규는 0건이다. agy CLI와 앱은 독립 판정한다.
-2. 승인한 프로젝트·호스트·출처 안에서만 새 파일과 완결 턴을 지속 수집한다. 미리보기는 쓰지 않는다. 입력·대상·바인딩·선택 변경 시 digest를 폐기한다. 묶음 확정 후에만 위치를 전진한다. 정상 JSONL 추가는 이전 구간을 검증해 증분 처리하고 교체·잘림·재작성은 해당 입력을 재대조한다. ZST와 DB에 줄 오프셋을 쓰지 않는다. 재시작·신호 누락·파생 중단 후 미처리 구간만 한 번 복구한다. 중복과 확인된 누락은 0건이다. 시간이나 제목만으로 종료·병합하지 않는다.
+1. [출처별 인수](sot/CLIENTS.md)에서 실제 종료 표본의 귀속·역할·순서·분기와 원본 불변을 검증한다. 원본을 분리한 격리본에서 L4를 재생성해 L0와 근거를 복원한다. 재적용 신규는 0건이다. agy CLI와 앱의 과거 이관·지속 수집·Stop 호출을 각각 독립 판정한다. [Phase A 정적 관찰](../research/session-agy-sources.md)과 합성 시험은 실환경 인수 건수에서 제외한다. 공개 본문만 남고 귀속 충돌·불명확한 완료·미승인 경로에서 쓰기가 없는지 확인한다.
+2. 승인한 프로젝트·호스트·출처 안에서만 새 파일과 완결 턴을 지속 수집한다. 미리보기는 쓰지 않는다. 입력·대상·바인딩·선택 변경 시 digest를 폐기한다. 묶음 확정 후에만 위치를 전진한다. Codex·Claude·Qwen의 정상 JSONL 추가는 이전 구간을 검증해 증분 처리하고 교체·잘림·재작성은 해당 입력을 재대조한다. ZST·DB·agy에는 줄 오프셋을 쓰지 않는다. agy는 같은 사본 집합의 탐색 순서를 바꿔도 중복·충돌 판정이 같아야 한다. Stop 시점에 발견하지 않은 사본은 다음 전체 대조에서 확인한다. 재시작·신호 누락·파생 중단 후 미처리 구간만 한 번 복구한다. 중복과 확인된 누락은 0건이다. 시간이나 제목만으로 종료·병합하지 않는다.
 3. L2는 근거 구간이 있는 목표·시도·실패·변경·결과·남은 일만 기록한다. L1은 실제 검사다. 로컬 후보 추출에서 결정의 사용자 출처와 교훈의 실패·성공 쌍을 대조한다. 유사·상반 문안은 차이를 보여 주고 자동 병합하지 않는다. 승인 전 비노출, 사용자 승인 후 L3 재사용, 정정 후 최신판 적중을 각각 시험한다. 자동 승인과 타 프로젝트 노출은 0건이다.
 4. 네 기본 CLI의 교차 재사용은 [평가 사례](sot/cases.json)의 새 세션 72회로 검증한다. 일반 조회는 수집을 실행하지 않는다. 호스트 로그·L0 본문 접근과 전체 원본 열거는 각각 0회다.
 5. 여섯 프로젝트에서 출처별 고유 세션 수는 기존 완료·신규 완료·부분·보류·제외의 합이다. 식별 불가 파일은 따로 센다. 미지원·미분류·미승인 수와 사유도 유지한다. 표본 결과는 해당 범위에서만 인정한다.

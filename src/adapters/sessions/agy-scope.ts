@@ -1,0 +1,85 @@
+import { lstatSync, realpathSync } from 'node:fs'
+import { basename, dirname, relative, resolve, sep } from 'node:path'
+import { z } from 'zod'
+import { requireThat, uuid } from '../../domain/records.js'
+import { agySource, key } from '../../domain/session.js'
+import { forServer, home, inside, type Binding } from '../../store/bindings.js'
+import { checkRoot } from './transcript.js'
+
+// Scoped, external review evidence. A path alone never opts an old scope in.
+export const conversations=z.array(z.strictObject({
+  conversation_id:uuid, project_id:uuid, binding_id:uuid,
+  verified_finals:z.array(key), root_conversation_id:uuid.optional()
+})).refine(rows=>new Set(rows.map(r=>r.conversation_id)).size===rows.length)
+
+export type AgyScope={
+  source:string, root:string, conversations?:z.infer<typeof conversations>
+}
+export type AgyAccess={
+  entry:AgyScope, workspacePaths?:string[], rootConversationId?:string
+}
+
+const products={agy_cli:'antigravity-cli',agy_app:'antigravity'}
+// Return the remaining exact components below an approved product/brain,
+// conversation, logs directory or file. Never walk unrelated subtrees.
+export function agyPath(source:string,path:string) {
+  const kind=agySource.safeParse(source)
+  if (!kind.success) return
+  const parts=path.split(sep)
+  const product=products[kind.data]
+  const index=parts.lastIndexOf(product)
+  if (index<0) return
+  const tail=parts.slice(index+1)
+  const expected=['brain',null,'.system_generated','logs','transcript.jsonl']
+  if (tail.length>expected.length || !tail.every((part,i)=>
+    expected[i]===null ? uuid.safeParse(part).success : part===expected[i])) return
+  return {id:tail[1],productRoot:parts.slice(0,index+1).join(sep),remaining:expected.slice(tail.length)}
+}
+
+export function agyTarget(entry:AgyScope,path:string) {
+  const target=agyPath(entry.source,path)
+  if (!target?.id || target.remaining.length || agyPath(entry.source,entry.root)?.productRoot!==target.productRoot ||
+      (relative(entry.root,path) && !inside(entry.root,path))) return
+  return target.id
+}
+
+export function verifyAgyAccess(binding:Binding,path:string,access:AgyAccess) {
+  const {entry,workspacePaths,rootConversationId}=access
+  const id=agyTarget(entry,path)
+  requireThat(id && entry.conversations,'UNSUPPORTED_SOURCE')
+  const live=forServer(binding.binding_id,binding.root)
+  requireThat(live.project_id===binding.project_id,'UNBOUND',3)
+  const mapping=entry.conversations.find(c=>c.conversation_id===id)
+  // Phase A has no verified transcript project fields. Hook evidence, when
+  // present, must agree with the binding even if a mapping also exists.
+  if (workspacePaths!==undefined) {
+    requireThat(workspacePaths.length===1,'PROJECT_UNKNOWN')
+    checkRoot(binding,workspacePaths[0])
+  }
+  requireThat(mapping || workspacePaths,'PROJECT_UNKNOWN')
+  if (mapping) requireThat(mapping.project_id===binding.project_id &&
+    mapping.binding_id===binding.binding_id,'PROJECT_MISMATCH')
+  if (rootConversationId!==undefined && mapping?.root_conversation_id)
+    requireThat(rootConversationId===mapping.root_conversation_id,'PARENT_UNKNOWN')
+  const root=rootConversationId??mapping?.root_conversation_id
+  requireThat(root===undefined || root===id,'PARENT_UNKNOWN')
+  const store=realpathSync.native(home())
+  requireThat(!inside(store,path) && relative(store,path) && !relative(path,realpathSync.native(path)),
+    'UNSAFE_SOURCE')
+  for (let p=resolve(path);;p=dirname(p)) {
+    const stat=lstatSync(p)
+    requireThat(!stat.isSymbolicLink() && (p===path ? stat.isFile() && stat.nlink===1 : stat.isDirectory()),
+      'UNSAFE_SOURCE')
+    if (basename(p)===products[entry.source as keyof typeof products]) break
+    requireThat(dirname(p)!==p,'UNSAFE_SOURCE')
+  }
+  return {id,verified:new Set(mapping?.verified_finals)}
+}
+
+// Batch and full sync must decide the entire observed set before any write.
+// A shorter or unverifiable copy is not evidence of an earlier AGY revision.
+export function agyCopyReason(copies:ReadonlyArray<{digest?:string,reason?:string}>) {
+  const reasons=copies.flatMap(c=>c.reason?[c.reason]:[]).sort()
+  if (reasons.length) return reasons[0]
+  if (!copies[0]?.digest || copies.some(c=>c.digest!==copies[0]?.digest)) return 'EVENT_CONFLICT'
+}
