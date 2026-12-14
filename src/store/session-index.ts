@@ -3,17 +3,29 @@ import { join } from 'node:path'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
 import { z } from 'zod'
 import { Fault, hash, requireThat, uuid } from '../domain/records.js'
-import { cursor, host, key, segmentKey, stored, type SessionEvent } from '../domain/session.js'
+import { cursor, host, key, parserContext, segmentKey, stored, task, type SessionEvent } from '../domain/session.js'
 import { stage } from './files.js'
 import { Project, sessionDDL } from './project.js'
 import type { Binding } from './bindings.js'
 
 const maxBytes=256*1024
+export const boundaryEntry=z.strictObject({
+  boundary:z.enum(['switch','end','idle']),
+  task_id:task,
+  first_seq:z.number().int().nonnegative(),
+  last_seq:z.number().int().nonnegative(),
+  evidence_ids:z.array(uuid).max(12),
+  episode_id:key.optional(),
+  status:z.enum(['pending','confirmed'])
+})
+export type BoundaryEntry=z.infer<typeof boundaryEntry>
 const stateSchema=z.strictObject({
   schema_version:z.literal(1),project_id:uuid,session_key:key,host,
   count:z.number().int().nonnegative(),last_digest:key.optional(),
   dirty:z.boolean(),excluded:z.boolean(),cursor:cursor.optional(),next:z.number().int().nonnegative(),
-  last_batch:key.optional(),removed:z.array(z.strictObject({segment_id:key,digest:key})).optional()
+  last_batch:key.optional(),removed:z.array(z.strictObject({segment_id:key,digest:key})).optional(),
+  parser:parserContext.optional(),
+  boundaries:z.array(boundaryEntry).optional()
 })
 export type State=z.infer<typeof stateSchema>
 export function valid(value:unknown):asserts value {
@@ -167,7 +179,8 @@ export function restore(p:Project,id:string) {
   }).sort((a,b)=>a.seq-b.seq)
   valid(parts.length || old?.count===0)
   const s:State={schema_version:1,project_id:p.binding.project_id,session_key:id,host:old?.host??parts[0]!.host,
-    count:0,dirty:false,excluded:false,next:old?.next??0,cursor:old?.cursor,last_batch:old?.last_batch}
+    count:0,dirty:false,excluded:false,next:old?.next??0,cursor:old?.cursor,last_batch:old?.last_batch,
+    parser:old?.parser,...(old?.boundaries?.length?{boundaries:old.boundaries}:{})}
   p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(id)
   let matched=!old?.count
   for (const part of parts) {
@@ -177,7 +190,7 @@ export function restore(p:Project,id:string) {
   valid(matched)
   // Keep the previous confirmed source position when a batch was interrupted.
   // A retry compares the already published prefix before advancing the cursor.
-  if (old?.count!==s.count) s.last_batch=undefined
+  if (old?.count!==s.count) {s.last_batch=undefined;s.parser=undefined}
   save(p,s)
   return s
 }
@@ -188,6 +201,7 @@ export function sessionIds(p:Project) {
     if (!lstatSync(dir,{throwIfNoEntry:false})) continue
     for (const file of readdirSync(directory(dir))) {
       if (file.endsWith('.tmp')) continue
+      if (name==='collection' && file==='sync-state.json') continue
       const id=name==='sessions'?file:file.replace(/\.json$/,'')
       valid(key.safeParse(id).success)
       ids.add(id)

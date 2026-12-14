@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { home } from './bindings.js'
 import { inputDigest, requireThat } from '../domain/records.js'
-import { key, selectEvents, type SessionBatch, type SessionEvent } from '../domain/session.js'
+import { cursor, key, parserContext, selectEvents, type ParserContext, type SessionBatch, type SessionEvent } from '../domain/session.js'
 import type { Binding } from './bindings.js'
 import { verifySource, type Project } from './project.js'
 import { count, hasFolder, load, publish, purge, restore, save, segments, sessionIds, state, transaction, valid, type State } from './session-index.js'
@@ -130,7 +130,7 @@ function initial(b:Selected,project_id:string):State {
     next:0,excluded:false,dirty:false}
 }
 
-export function importSession(binding:Binding,input:SessionBatch,source:string,apply?:string) {
+export function importSession(binding:Binding,input:SessionBatch,source:string,apply?:string,parser?:ParserContext) {
   const b=selectEvents(binding.project_id,input)
   const id=b.session_key
   const root=join(home(),'projects',binding.project_id)
@@ -156,22 +156,69 @@ export function importSession(binding:Binding,input:SessionBatch,source:string,a
     const s=state(p,id)
     requireThat(scope(s)===apply,'CONFLICT',3)
     valid(!s?.dirty && (s || !hasFolder(p,id)) && count(p,id)===(s?.count??0))
-    return {...plan,...writeBatch(p,b,s)}
+    return {...plan,...writeBatch(p,b,s,parser)}
   })
 }
 
-export function storeSession(binding:Binding,input:SessionBatch) {
+export function storeSession(binding:Binding,input:SessionBatch,parser?:ParserContext) {
   const b=selectEvents(binding.project_id,input)
   const id=b.session_key
   return transaction(binding,true,p=>{
     let s=state(p,id)
     if (s?.excluded) return {status:'excluded',session_key:id,added:0} as const
     if (s?.dirty || (!s && hasFolder(p,id)) || count(p,id)!==(s?.count??0)) s=restore(p,id)
-    return writeBatch(p,b,s)
+    return writeBatch(p,b,s,parser)
   })
 }
 
-function writeBatch(p:Project,b:Selected,s=initial(b,p.binding.project_id)) {
+export function advanceCursor(binding:Binding,id:string,previous:string,nextCursor:ReturnType<typeof cursor.parse>,parser?:ParserContext) {
+  const parsedCursor=cursor.parse(nextCursor)
+  requireThat(parsedCursor.format==='jsonl','UNSUPPORTED_FORMAT')
+  const parsedParser=parser?parserContext.parse(parser):undefined
+  return transaction(binding,true,p=>{
+    const s=ready(p,id)
+    requireThat(s.cursor && s.cursor.format==='jsonl' && s.cursor.fingerprint===previous &&
+      parsedCursor.position>s.cursor.position,'SOURCE_CHANGED',3)
+    s.cursor=parsedCursor
+    s.parser=parsedParser
+    save(p,s)
+    return {status:'advanced',session_key:id,count:s.count} as const
+  })
+}
+
+export function checkStoredPrefix(binding:Binding,input:SessionBatch):'match'|'conflict'|'not_stored'|'excluded' {
+  const b=selectEvents(binding.project_id,input)
+  const id=b.session_key
+  const root=join(home(),'projects',binding.project_id)
+  if (!existsSync(join(root,'index.sqlite'))) return 'not_stored'
+  return transaction(binding,false,p=>{
+    const s=state(p,id)
+    if (!s) return 'not_stored'
+    if (s.excluded) return 'excluded'
+    valid(!s.dirty && s.count===count(p,id))
+    if (b.events.length>s.count) return 'conflict'
+    const cache=new Map<string,ReturnType<typeof load>>()
+    const prior=p.db.prepare('SELECT seq FROM session_events WHERE host=? AND session_key=? AND event_key=?')
+    let matched=0
+    const seen=new Map<string,string>()
+    for (const e of b.events) {
+      const digest=identity(e)
+      const dup=seen.get(e.event_key)
+      if (dup) {
+        if (dup!==digest) return 'conflict'
+        continue
+      }
+      seen.set(e.event_key,digest)
+      const old=prior.get(s.host,id,e.event_key)
+      if (!old || Number(old.seq)!==matched++) return 'conflict'
+      const saved=readRange(p,s,Number(old.seq),1,cache)[0]!
+      if (identity(saved)!==digest) return 'conflict'
+    }
+    return 'match'
+  })
+}
+
+function writeBatch(p:Project,b:Selected,s=initial(b,p.binding.project_id),parser?:ParserContext) {
   const id=b.session_key
   valid(s.host===b.host)
   const batchDigest=inputDigest('session batch',b)
@@ -190,6 +237,7 @@ function writeBatch(p:Project,b:Selected,s=initial(b,p.binding.project_id)) {
   s.cursor=b.cursor
   s.next=b.start+b.events.length
   s.last_batch=batchDigest
+  s.parser=b.cursor.format==='jsonl' && parser ? parserContext.parse(parser) : undefined
   save(p,s)
   return {status:'stored',session_key:id,added:pending.length,duplicates:b.events.length-pending.length,
     held:pending.filter(e=>e.masking==='held').length,masked:pending.filter(e=>e.masking==='masked').length,
@@ -220,7 +268,7 @@ export function deleteSession(binding:Binding,id:string,confirm?:string) {
     if (confirm===undefined) return {status:'confirmation_required',...impact,digest}
     requireThat(confirm===digest,'CONFLICT',3)
     const removed=parts.map(r=>({segment_id:String(r.segment_id),digest:String(r.digest)}))
-    const tombstone={...s,excluded:true,removed,cursor:undefined,next:0,count:0,last_digest:undefined,last_batch:undefined}
+    const tombstone={...s,excluded:true,removed,cursor:undefined,next:0,count:0,last_digest:undefined,last_batch:undefined,parser:undefined,boundaries:undefined}
     save(p,tombstone)
     p.published=id
     purge(p,tombstone)

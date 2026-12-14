@@ -10,6 +10,131 @@ const validate = validator<Context & {
   basis:Note['basis'], evidence_ids:string[], target_id?:string
 }>(tool)
 
+export const normalizeClaim = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ')
+
+const KOREAN_PARTICLES = /(?:으로부터|에서부터|으로서|으로써|으로는|에서는|에게는|까지는|부터는|으로|에서|에게|까지|부터|처럼|보다|하고|은|는|이|가|을|를|의|에|로|과|와|도|만)$/u
+const CLAIM_STOPWORDS = new Set([
+  '앞으로', '항상', '절대', '계속', '모든', '반드시', '기본적으로', '원칙적으로', '정책상', '기존', '현재',
+  '결정', '결정한다', '결정합니다', '결정했다', '확정', '확정한다', '확정했다', '정책', '규칙', '원칙', '기준', '선호',
+  '유지', '유지한다', '유지합니다', '유지했다', '고정', '고정한다', '사용', '사용한다', '사용합니다', '적용', '적용한다', '적용합니다',
+  '허용', '허용한다', '금지', '금지한다', '차단', '차단한다', '제외', '제외한다', '폐기', '폐기한다', '중단', '중단한다',
+  '변경', '변경한다', '변경합니다', '수정', '수정한다', '정정', '정정한다', '교체', '대체', '전환', '대신', '달리',
+  '한다', '합니다', '했다', '했습니다', '해요', '하자', '않는다', '않습니다', '않고', '않음', '말고', '없이', '불가', '더', '이상',
+  '있는', '없는', '하는', '되는', '대한', '위한', '통해', '따라', '경우', '때문', '이후', '이전', '작업', '진행',
+  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'were', 'been', 'will', 'would', 'should', 'could',
+  'must', 'always', 'never', 'not', 'only', 'just', 'now', 'going', 'forward', 'use', 'using', 'keep', 'allow', 'forbid',
+  'disallow', 'disable', 'enable', 'avoid', 'stop', 'instead', 'rather', 'than', 'replace', 'switch', 'switched', 'change',
+  'changed', 'update', 'updated', 'decision', 'policy', 'rule', 'standard', 'preference', 'default', 'apply', 'applied'
+])
+
+const NEGATIVE_POLARITY_RE = /(?:금지|차단|제외|중단|폐기|제거|삭제|불가|않는다|않습니다|않고|않음|안\s*함|안함|말고|없이|더\s*이상|\b(?:never|forbid|forbidden|disallow|disallowed|disable|disabled|prohibit|prohibited|exclude|excluded|remove|removed|no\s+longer|do\s+not|don't|cannot|can't|must\s+not|without)\b)/i
+const POSITIVE_POLARITY_RE = /(?:유지|허용|활성|사용|채택|포함|적용|필수|고정|계속|항상|\b(?:always|keep|allow|allowed|enable|enabled|require|required|adopt|adopted|preserve|preserved|use|must\s+use|enforce)\b)/i
+const REVERSAL_CUE_RE = /(?:대신|달리|바꾼다|바꾸|변경|정정|교체|대체|전환|철회|번복|폐기|중단|\b(?:instead\s+of|rather\s+than|replace|replaced|replacing|switch\s+(?:from|to)|switched\s+(?:from|to)|override|overridden|supersede|superseded|contrary\s+to|reverse|reversed|revoke|revoked|correct|corrected)\b)/i
+
+export function claimTokens(text: string): Set<string> {
+  const normalized = normalizeClaim(text).toLowerCase()
+  const raw = normalized.match(/[\p{L}\p{N}_-]+/gu) ?? []
+  const tokens = new Set<string>()
+  for (const word of raw) {
+    let token = word
+    if (/^[\p{Script=Hangul}]{3,}$/u.test(token)) {
+      const stripped = token.replace(KOREAN_PARTICLES, '')
+      if (stripped.length >= 2) token = stripped
+    }
+    if (token.length < 2 || CLAIM_STOPWORDS.has(token) || CLAIM_STOPWORDS.has(word)) continue
+    tokens.add(token)
+  }
+  return tokens
+}
+
+export type ClaimRelation = 'exact_duplicate' | 'conflicting' | 'similar'
+export type ClaimComparison = {
+  relation: ClaimRelation
+  shared_terms: string[]
+  score: number
+}
+export type ClaimConflict = {
+  id: string
+  kind: 'wiki' | 'note'
+  review: string
+  relation: ClaimRelation
+  shared_terms: string[]
+  diff: { before: string, after: string }
+}
+
+export function compareClaims(candidateClaim: string, existingSummary: string, sameTask = false): ClaimComparison | undefined {
+  const a = normalizeClaim(candidateClaim)
+  const b = normalizeClaim(existingSummary)
+  if (!a || !b) return undefined
+  if (a === b) return { relation: 'exact_duplicate', shared_terms: [...claimTokens(a)].sort(), score: 1 }
+
+  const tokA = claimTokens(a)
+  const tokB = claimTokens(b)
+  if (!tokA.size || !tokB.size) return undefined
+  const shared = [...tokA].filter(t => tokB.has(t)).sort()
+  if (!shared.length) return undefined
+
+  const union = tokA.size + tokB.size - shared.length
+  const jaccard = shared.length / union
+  const containment = shared.length / Math.min(tokA.size, tokB.size)
+  const enoughOverlap = shared.length >= 2 || (sameTask && containment >= 0.5) || containment >= 0.67
+  if (!enoughOverlap) return undefined
+
+  const negA = NEGATIVE_POLARITY_RE.test(a)
+  const negB = NEGATIVE_POLARITY_RE.test(b)
+  const posA = POSITIVE_POLARITY_RE.test(a)
+  const posB = POSITIVE_POLARITY_RE.test(b)
+  const polarityOpposite = (negA !== negB) && ((negA && posB) || (negB && posA) || shared.length >= 2 || sameTask)
+  const reversal = REVERSAL_CUE_RE.test(a) && (shared.length >= 2 || (sameTask && containment >= 0.5))
+
+  if (polarityOpposite || reversal) {
+    return { relation: 'conflicting', shared_terms: shared, score: Number(Math.max(jaccard, containment).toFixed(3)) }
+  }
+  if (jaccard >= 0.3 || containment >= 0.5) {
+    return { relation: 'similar', shared_terms: shared, score: Number(Math.max(jaccard, containment).toFixed(3)) }
+  }
+  return undefined
+}
+
+const RELATION_RANK: Record<ClaimRelation, number> = {
+  conflicting: 0,
+  exact_duplicate: 1,
+  similar: 2
+}
+
+export function findClaimConflicts(
+  entries: Array<{ id: string, kind: 'wiki' | 'note', task_id: string, summary: string, review: string }>,
+  claim: string,
+  taskId: string,
+  excludeIds: Set<string> = new Set()
+): ClaimConflict[] {
+  const out: Array<ClaimConflict & { _score: number }> = []
+  for (const r of entries) {
+    if (excludeIds.has(r.id)) continue
+    if (r.kind === 'wiki' && r.review === 'superseded') continue
+    const cmp = compareClaims(claim, r.summary, r.task_id === taskId)
+    if (!cmp) continue
+    out.push({
+      id: r.id,
+      kind: r.kind,
+      review: r.review,
+      relation: cmp.relation,
+      shared_terms: cmp.shared_terms,
+      diff: { before: r.summary, after: claim },
+      _score: cmp.score
+    })
+  }
+  return out
+    .sort((x, y) =>
+      RELATION_RANK[x.relation] - RELATION_RANK[y.relation] ||
+      (x.kind === y.kind ? 0 : x.kind === 'wiki' ? -1 : 1) ||
+      y._score - x._score ||
+      x.id.localeCompare(y.id)
+    )
+    .slice(0, 12)
+    .map(({ _score, ...item }) => item)
+}
+
 function origins(p:Project,note:Note) {
   if (note.producer!=='moonmem-session') return
   const links=readLinks(p,episodeId(p,note.task_id))?.links.filter(r=>r.notes.includes(note.id))??[]
@@ -38,7 +163,7 @@ function missing(p: Project, note: Note) {
     else observed.add(e.record.observed)
   }
   if (note.category === 'lesson') {
-    if (!observed.has('failed')) gaps.push('실패 근거')
+    if (!observed.has('failed') && !observed.has('timed_out')) gaps.push('실패 근거')
     if (!observed.has('passed')) gaps.push('재검사 성공 근거')
   } else if (!note.refs.length && (note.basis !== 'user_statement' || note.category === 'correction')) {
     gaps.push('정정 또는 결정 근거')
@@ -99,14 +224,28 @@ export function review(p: Project, id: string) {
   const {note,refs,digest,before,body,evidence,missing} = material(p,id)
   const terms = new Set([body,...(note.topics ?? [])].join(' ').normalize().split(/\s+/).filter(Boolean))
   const related = []
+  const relatedIds = new Set<string>()
+  const knowledgeEntries: Array<{ id: string, kind: 'wiki' | 'note', task_id: string, summary: string, review: string }> = []
   for (const {record:r} of p.entries.values()) {
     if (r.id === id || (r.kind !== 'wiki' && r.kind !== 'note' && r.kind !== 'evidence')) continue
+    const rev = p.review(r)
+    if (r.kind === 'wiki' || r.kind === 'note') {
+      knowledgeEntries.push({id:r.id,kind:r.kind,task_id:r.task_id,summary:r.summary,review:rev})
+    }
     if (r.task_id === note.task_id || [r.summary,...('topics' in r ? r.topics ?? [] : [])].join(' ').normalize().split(/\s+/).some(t => terms.has(t))) {
-      related.push({id:r.id,kind:r.kind,review:p.review(r),summary:r.summary})
+      related.push({id:r.id,kind:r.kind,review:rev,summary:r.summary})
+      relatedIds.add(r.id)
+    }
+  }
+  const conflicts = findClaimConflicts(knowledgeEntries, body, note.task_id, new Set([id]))
+  for (const c of conflicts) {
+    if (!relatedIds.has(c.id)) {
+      related.push({id:c.id,kind:c.kind,review:c.review,summary:c.diff.before})
+      relatedIds.add(c.id)
     }
   }
   return {proposal_id:id,task_id:note.task_id,...metadata(note),category:note.category,basis:note.basis,target_id:note.target_id,
-    sources:origins(p,note),diff:{before,after:body},refs,evidence,related,missing,digest}
+    sources:origins(p,note),diff:{before,after:body},refs,evidence,related,conflicts,missing,digest}
 }
 
 export function reviewTask(p: Project, task_id:string) {

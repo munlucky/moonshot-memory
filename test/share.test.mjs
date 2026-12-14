@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { importPackets } from '../dist/adapters/git/share.js'
 import { base } from '../dist/domain/records.js'
 import { handoff } from '../dist/domain/handoffs.js'
@@ -212,6 +213,34 @@ test('explicit personal remote, reviewed restore, offline retry and diverged bra
   assert.equal(git(bare,'rev-parse','main'),start)
   assert.deepEqual(plan.manifest.missing_source_ids,[missing])
   assert.doesNotMatch(JSON.stringify(plan),/private-|remote\.git/)
+  // A distinct checkout can still publish to the source repository.
+  const product=join(root,'product')
+  cpSync(resolve('dist'),join(product,'dist'),{recursive:true})
+  cpSync(resolve('docs/sot'),join(product,'docs/sot'),{recursive:true})
+  git(product,'init','-b','main')
+  git(product,'remote','add','origin',bare)
+  const built=await import(pathToFileURL(join(product,'dist/adapters/git/remote.js')).href)
+  assert.throws(()=>built.send(src,left,'personal',ids,false,plan.digest),/INVALID_REMOTE/)
+  git(a,'init','-b','main')
+  git(a,'remote','add','origin','../remote.git')
+  assert.throws(preview,/INVALID_REMOTE/)
+  assert.throws(()=>push(plan.digest),/INVALID_REMOTE/)
+  assert.throws(()=>receive(src,left,'personal'),/INVALID_REMOTE/)
+  assert.equal(existsSync(join(left,'.git','FETCH_HEAD')),false)
+  assert.equal(git(bare,'rev-parse','main'),start)
+  git(a,'remote','set-url','origin',pathToFileURL(bare).href)
+  assert.throws(preview,/INVALID_REMOTE/)
+  git(a,'remote','set-url','origin','../other/remote.git')
+  git(a,'remote','set-url','--push','origin',bare)
+  assert.throws(preview,/INVALID_REMOTE/)
+  git(a,'config','--unset','remote.origin.pushurl')
+  assert.deepEqual(preview(),plan)
+  git(a,'remote','set-url','origin','git@fixture.invalid:team/source.git')
+  git(left,'remote','set-url','personal','https://fixture.invalid/team/source/')
+  assert.throws(preview,/INVALID_REMOTE/)
+  git(left,'remote','set-url','personal','https://fixture.invalid/personal/source.git')
+  assert.ok(preview().digest)
+  git(left,'remote','set-url','personal',bare)
   const offline=join(root,'offline.git')
   git(left,'remote','set-url','personal',offline)
   assert.throws(()=>push(plan.digest),/CONFLICT/)

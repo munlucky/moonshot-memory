@@ -65,7 +65,33 @@ function main() {
     const [action,id]=positionals
     const {from,limit,digest}=values
     const {boundary,interval,cycles,ids}=values
+    if (action==='batch') {
+      requireThat(positionals.length===1 && values.source &&
+        [boundary,interval,cycles,values.host,task,from,limit,digest].every(v=>v===undefined) &&
+        !!values['dry-run']===(values.apply===undefined))
+      return import('../adapters/sessions/batch.js').then(({batchSources})=>
+        batchSources(binding,values.source!,ids?.split(','),values.apply))
+    }
     if (action==='sync') {
+      if (id && ['enable','status','pause','disable','run'].includes(id)) {
+        requireThat(positionals.length===2 && boundary===undefined && values.host===undefined &&
+          task===undefined && from===undefined && limit===undefined && digest===undefined && ids===undefined)
+        if (id==='enable') {
+          requireThat(values.source && interval===undefined && cycles===undefined &&
+            !!values['dry-run']===(values.apply===undefined))
+          return import('../adapters/sessions/sync.js').then(({enableSync})=>
+            enableSync(binding,values.source!,values.apply))
+        }
+        requireThat(values.apply===undefined)
+        if (id==='run') {
+          return import('../adapters/sessions/sync.js').then(({runSync})=>
+            runSync(binding,{source:values.source,interval,cycles,dryRun:!!values['dry-run']}))
+        }
+        requireThat(values.source===undefined && interval===undefined && cycles===undefined && !values['dry-run'])
+        if (id==='status') return import('../adapters/sessions/sync.js').then(({syncStatus})=>syncStatus(binding))
+        if (id==='pause') return import('../adapters/sessions/sync.js').then(({pauseSync})=>pauseSync(binding))
+        return import('../adapters/sessions/sync.js').then(({disableSync})=>disableSync(binding))
+      }
       requireThat(positionals.length===1 && values.source && limit===undefined && digest===undefined &&
         !!values['dry-run']===(values.apply===undefined))
       const host=context.shape.event.unwrap().shape.host.safeParse(values.host)

@@ -10,7 +10,7 @@ const position = z.number().int().nonnegative()
 const status = z.enum(['started','passed','failed','cancelled','unknown'])
 const mask = z.strictObject({type:z.enum(['credential','personal','protected','unclassified','private','oversize']),
   start:position,end:position})
-const tool = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.:-]{0,79}$/)
+export const tool = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.:-]{0,79}$/)
 export const task = z.string().regex(/^[\p{L}\p{N}_.:-]{1,128}$/u)
 
 // Adapters supply verified attribution and only complete events. Raw fields are
@@ -18,7 +18,7 @@ export const task = z.string().regex(/^[\p{L}\p{N}_.:-]{1,128}$/u)
 const source = z.object({
   project_id:uuid, role, observed_at:time, event_id:opaque.optional(),
   parent_event_id:opaque.optional(), parent_ordinal:position.optional(),
-  parent_session_id:opaque.optional(), task_id:z.string().optional(),
+  parent_session_id:opaque.optional(), parent_session_key:key.optional(), task_id:z.string().optional(),
   visibility:z.enum(['public','private','protected']).optional(),
   body:z.string().optional(), tool_name:z.string().optional(), status:status.optional(),
   evidence_id:uuid.optional()
@@ -26,6 +26,21 @@ const source = z.object({
 export const cursor = z.strictObject({
   format:z.enum(['jsonl','zstd','db']), position, fingerprint:key
 })
+export const parserContext = z.strictObject({
+  version:z.literal(1),
+  host:z.enum(['codex','claude','qwen']),
+  session_key:key,
+  parent_session_key:key.optional(),
+  child:z.boolean(),
+  unknown_parent:z.boolean(),
+  finished:z.boolean(),
+  turn:position.optional(),
+  turn_ranks:z.strictObject({user:position,assistant:position}).optional(),
+  calls:z.record(key,tool),
+  seen:z.record(key,key).optional(),
+  seen_complete:z.boolean()
+})
+export type ParserContext = z.infer<typeof parserContext>
 
 // Only seekable JSONL has byte positions. The caller advances the checkpoint
 // only after all complete lines in this window have been accounted for.
@@ -39,9 +54,10 @@ export function completeJsonl(bytes:Buffer,prior?:z.infer<typeof cursor>) {
     cursor:{format:'jsonl' as const,position:end,fingerprint:fingerprint(end)}}
 }
 export const batch = z.object({
-  project_id:uuid, host, session_id:opaque, start:position, previous:key.optional(),
+  project_id:uuid, host, session_id:opaque.optional(), session_key:key.optional(),
+  start:position, previous:key.optional(),
   cursor, events:z.array(source).min(1)
-})
+}).refine(b=>!!(b.session_id || b.session_key))
 export type SessionBatch = z.input<typeof batch>
 export const stored = z.strictObject({
   kind:z.literal('session_segment'),schema_version:z.literal(1),project_id:uuid,
@@ -57,14 +73,33 @@ export type SessionEvent = z.infer<typeof stored>
 export function localKey(project:string, origin:string, id:string) {
   return inputDigest('session',[project,origin,id])
 }
+export function hostEventKey(session:string, id:string) {
+  return inputDigest('session-event',[session,['host',id]])
+}
 const eventKey = (session:string,id:string|undefined,ordinal:number) =>
-  inputDigest('session-event',[session,id===undefined ? ['local',ordinal] : ['host',id]])
+  id===undefined ? inputDigest('session-event',[session,['local',ordinal]]) : hostEventKey(session,id)
 
-const personal = /[\w.+-]{1,128}@[\w.-]+\.[a-z]{2,}|(?:\+82[- .]?)?0?1[016789][- .]?\d{3,4}[- .]?\d{4}|\d{6}[- ]?[1-8]\d{6}|(?:\d[ -]?){13,19}|(?:[A-Z]:[\\/]|\/)(?:users|home)[\\/][^\s]+/gi
-const credential = /(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza)[\w-]{4,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|\bBearer\s+[^\s"']+|\b[a-z]+:\/\/[^\s/]+:[^\s/]+@/gi
-const hold = /(?:private[ _-]?key|password|passwd|secret|token|api[ _-]?key|authorization|cookie|credential|비밀|인증값|인증키|토큰|주민등록|개인정보|상담\s*원문|비공개\s*원고|시험\s*문항|hidden instructions|chain.of.thought|system prompt|<think>|[\w+/=-]{40,}|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200b-\u200f\u202a-\u202e\u2060-\u206f])/i
-function safeMetadata(value:string) {
-  return !hold.test(value) && !value.match(credential) && !value.match(personal)
+const personal = /[\w.+-]{1,128}@[\w.-]+\.[a-z]{2,}|(?<![0-9a-fA-F])(?:\+82[- .]?)?0?1[016789][- .]?\d{3,4}[- .]?\d{4}(?![0-9a-fA-F])|(?<![0-9a-fA-F])\d{6}[- ]?[1-8]\d{6}(?![0-9a-fA-F])|(?<![0-9a-fA-F])(?:\d[ -]?){13,19}(?![0-9a-fA-F])|(?:[A-Z]:[\\/]|\/)(?:users|home)[\\/][^\s]+/gi
+const credential = /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza)[\w-]{4,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|\bBearer\s+[^\s"']+|\b[a-z]+:\/\/[^\s/]+:[^\s/]+@/gi
+const rfcUuid = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/g
+const hold = /(?:private[ _-]?key|password|passwd|secret|token|api[ _-]?key|authorization|cookie|credential|비밀|인증값|인증키|토큰|주민등록|개인정보|상담\s*원문|비공개\s*원고|미공개\s*원고|영수증\s*원문|분석\s*계정|위키\s*본문\s*원문|시험\s*문항|학습\s*기록|결제\s*(?:내역|원문)|리포트\s*원문|hidden instructions|chain.of.thought|system prompt|<think>|[\w+/=-]{40,}|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200b-\u200f\u202a-\u202e\u2060-\u206f])/i
+function uuidSpans(value:string) {
+  const spans:Array<[number,number]>=[]
+  for (const m of value.matchAll(rfcUuid)) {
+    if (/[a-f]/.test(m[0])) spans.push([m.index,m.index+m[0].length])
+  }
+  return spans
+}
+function insideUuid(start:number,end:number,spans:Array<[number,number]>) {
+  return spans.some(([a,b])=>start>=a && end<=b)
+}
+export function safeMetadata(value:string) {
+  if (hold.test(value) || value.match(credential)) return false
+  const spans=uuidSpans(value)
+  for (const m of value.matchAll(personal)) {
+    if (!insideUuid(m.index,m.index+m[0].length,spans)) return false
+  }
+  return true
 }
 function select(e:z.infer<typeof source>) {
   const masks:z.infer<typeof mask>[]=[]
@@ -80,8 +115,13 @@ function select(e:z.infer<typeof source>) {
   if (e.visibility!=='public'||!e.body) return held('unclassified')
   if (Buffer.byteLength(e.body)>96*1024) return held('oversize')
   if (hold.test(e.body.normalize('NFKC'))) return held('protected')
+  const spans=uuidSpans(e.body)
   for (const [type,pattern] of [['credential',credential],['personal',personal]] as const) {
-    for (const m of e.body.matchAll(pattern)) masks.push({type,start:m.index,end:m.index+m[0].length})
+    for (const m of e.body.matchAll(pattern)) {
+      const start=m.index, end=m.index+m[0].length
+      if (type==='personal' && insideUuid(start,end,spans)) continue
+      masks.push({type,start,end})
+    }
   }
   let body='', end=0
   for (const m of masks.sort((a,b)=>a.start-b.start)) {
@@ -99,10 +139,11 @@ export function selectEvents(project:string, input:SessionBatch) {
   requireThat(parsed.success)
   const b=parsed.data
   requireThat(b.project_id===project && b.events.every(e=>e.project_id===project),'UNBOUND',3)
-  const session_key=localKey(project,b.host,b.session_id)
+  const session_key=b.session_id ? localKey(project,b.host,b.session_id) : b.session_key!
+  if (b.session_id && b.session_key) requireThat(b.session_key===session_key,'SOURCE_CHANGED',3)
   const events=b.events.map((e,i)=>{
     const ordinal=b.start+i
-    const parent_session_key=e.parent_session_id ? localKey(project,b.host,e.parent_session_id) : undefined
+    const parent_session_key=e.parent_session_id ? localKey(project,b.host,e.parent_session_id) : e.parent_session_key
     const parent_event_key=e.parent_event_id!==undefined || e.parent_ordinal!==undefined ?
       eventKey(parent_session_key??session_key,e.parent_event_id,e.parent_ordinal??0) : undefined
     const task_id=task.safeParse(e.task_id).success && safeMetadata(e.task_id!) ? e.task_id : undefined

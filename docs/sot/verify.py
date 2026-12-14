@@ -29,6 +29,38 @@ for name, tool in tools.items():
     }), name)
 
 cases = load("cases.json")
+acceptance = cases["session_acceptance"]
+require(acceptance["cycle"] == ["codex", "claude", "agy", "qwen", "codex"], "host cycle")
+expected = {
+    "existing": ["current_wiki", "check"], "decision": ["current_wiki"],
+    "failure": ["episode", "check"], "open": ["open_handoff"], "closed": [], "foreign": []
+}
+questions = acceptance["questions"]
+require(questions.keys() == expected.keys() and acceptance["repetitions"] == 3, "72 CLI trials")
+for key, (prompt, answer, evidence) in questions.items():
+    require(prompt.strip() and answer.strip() and evidence == expected[key], key)
+    require(not re.search(r"memory_|task_id|[0-9a-f]{8}-", prompt, re.I), "hint in " + key)
+require(questions["open"][0] == questions["closed"][0], "same resume prompt")
+require(set(acceptance["forbidden"]) == {
+    "raw_session", "pending", "foreign", "superseded_as_current"
+}, "visibility")
+checks = acceptance["checks"]
+require(set(checks) == {f"{n:02}" for n in range(1, 16)}
+        and len(set(checks.values())) == 15 and all(checks.values()), "15 acceptance items")
+require(set(acceptance["sources"]) == {
+    "codex_jsonl", "codex_zst", "codex_archive_jsonl", "codex_archive_zst",
+    "claude", "claude_subagents", "qwen", "qwen_subagents", "agy_cli", "agy_app"
+}, "source coverage including unsupported inputs")
+counts = acceptance["counts"]
+require(all(type(n) is int and n >= 0 for n in counts.values())
+        and counts["unique_sessions"] == sum(counts[k] for k in
+            ("existing", "new", "partial", "held", "excluded"))
+        and counts["files"] > counts["unique_sessions"] and counts["unidentified_files"] > 0,
+        "separate session and file counts")
+require(acceptance["performance"] == {
+    "sessions": [0, 1000, 10000], "samples": 20, "groups": 3,
+    "relative_limit": 0.1, "floor_ms": 2
+}, "p95 comparison")
 covered = set()
 outputs = 0
 for case in cases["routing"]:
@@ -122,4 +154,5 @@ require(db.execute("SELECT owner_id FROM session_refs WHERE segment_id='part1'")
         == [("ep",)], "missing source remains traceable")
 db.close()
 print(f"PASS schemas={2*len(tools)} cases={len(cases['routing'])} "
-      f"outputs={outputs} invalid={len(cases['invalid'])} links DDL FTS5 local_session")
+      f"outputs={outputs} invalid={len(cases['invalid'])} links DDL FTS5 local_session "
+      "session_acceptance_design_only")

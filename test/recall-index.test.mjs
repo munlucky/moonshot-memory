@@ -335,3 +335,65 @@ test('task events survive restart, isolate neighbors and project, and propagate 
   assert.deepEqual(withQuery(other,p=>recall(p,{query:'새정책'})).wiki,[])
   assert.throws(()=>withProject(other,p=>propose(p,decision)),/INVALID_REFERENCE/)
 })
+
+test('normal recall, read and resume perform zero L0/L2 reads and zero directory enumerations when episodes exist',async t=>{
+  const {storeSession}=await import('../dist/store/sessions.js')
+  const {derive}=await import('../dist/store/episodes.js')
+  const f=fixture(t)
+  const {evidence_id:e1}=check(f.binding,'T-ep',[],[process.execPath,'-e','process.exit(1)'],undefined,'격리검사 실패')
+  const {evidence_id:e2}=check(f.binding,'T-ep',[],[process.execPath,'-e','process.exit(0)'],undefined,'격리검사 통과')
+  const {handoff_id:h1}=withProject(f.binding,p=>handoff(p,{task_id:'T-ep',request_id:'h-ep',
+    progress:'진행 중',next_action:'다음 검증',evidence_ids:[e1,e2]}))
+  const w1=withProject(f.binding,p=>{
+    const {proposal_id}=propose(p,{task_id:'T-ep',request_id:'p-ep',kind:'lesson',basis:'observed',
+      claim:'격리검사 위키 요약',evidence_ids:[e1,e2]})
+    return approve(p,proposal_id,review(p,proposal_id).digest).wiki_id
+  })
+  const sk=storeSession(f.binding,{
+    project_id:f.binding.project_id,session_id:'ep-session',host:'codex',start:0,
+    cursor:{format:'jsonl',position:100,fingerprint:hash('ep')},
+    events:[{project_id:f.binding.project_id,role:'user',observed_at:'2026-12-13T01:00:00Z',
+      visibility:'public',body:'L0_BODY_NEVER_READ_BY_RECALL'}]
+  }).session_key
+  const input={ranges:[{session_key:sk,first_seq:0,last_seq:0}],evidence_ids:[e1,e2]}
+  assert.equal(derive(f.binding,'T-ep',input,derive(f.binding,'T-ep',input).digest).processed,1)
+
+  // Warm query path must not enumerate any directory or read sessions/, episodes/, session-links/, collection/.
+  const origReaddir=fs.readdirSync
+  const origOpendir=fs.opendirSync
+  const origReadFile=fs.readFileSync
+  const origOpen=fs.openSync
+  let enumerations=0
+  const forbiddenReads=[]
+  const checkPath=p=>{
+    const s=String(p).replaceAll('\\','/')
+    if (/\/projects\/[^/]+\/(sessions|episodes|session-links|collection)\//.test(s)) forbiddenReads.push(s)
+  }
+  fs.readdirSync=(...a)=>{enumerations++;return origReaddir(...a)}
+  fs.opendirSync=(...a)=>{enumerations++;return origOpendir(...a)}
+  fs.readFileSync=(p,...a)=>{checkPath(p);return origReadFile(p,...a)}
+  fs.openSync=(p,...a)=>{checkPath(p);return origOpen(p,...a)}
+  syncBuiltinESMExports()
+  try {
+    const phases=[]
+    const trace={measure(name,run){phases.push(name);return run()}}
+    const recalled=withQuery(f.binding,p=>recall(p,{query:'격리검사'}),trace)
+    assert.deepEqual(recalled.wiki.map(w=>w.id),[w1])
+    assert.deepEqual(recalled.evidence.map(e=>e.id).sort(),[e1,e2].sort())
+    const detailed=withQuery(f.binding,p=>read(p,{ids:[w1,e1,e2]}),trace)
+    assert.equal(detailed.records.length,3)
+    const resumed=withQuery(f.binding,p=>resume(p,{}),trace)
+    assert.equal(resumed.status,'ready')
+    assert.equal(resumed.handoffs[0].id,h1)
+    assert.ok(!phases.includes('commit'))
+    assert.ok(!JSON.stringify({recalled,detailed,resumed}).includes('L0_BODY_NEVER_READ_BY_RECALL'))
+  } finally {
+    fs.readdirSync=origReaddir
+    fs.opendirSync=origOpendir
+    fs.readFileSync=origReadFile
+    fs.openSync=origOpen
+    syncBuiltinESMExports()
+  }
+  assert.equal(enumerations,0)
+  assert.deepEqual(forbiddenReads,[])
+})

@@ -73,6 +73,68 @@ export function indexEpisode(p:Project,item:Links,raw:string) {
     .run(item.episode_id,item.task_id,hash(raw),e.input_digest,e.extractor_version)
 }
 
+export function hasValidEpisode(p:Project,item:Links) {
+  if (!item.episode_digest) return false
+  const raw=localFile(p,'episodes',item.episode_id)
+  if (!raw || hash(raw)!==item.episode_digest) return false
+  const row=p.db.prepare('SELECT digest FROM episodes WHERE episode_id=?').get(item.episode_id)
+  return !!row && row.digest===item.episode_digest
+}
+
+export function listLinks(p:Project):Links[] {
+  const dir=join(p.root,'session-links')
+  const stat=lstatSync(dir,{throwIfNoEntry:false})
+  if (!stat) return []
+  requireThat(stat.isDirectory(),'INVALID_STORE',4)
+  const items:Links[]=[]
+  for (const file of readdirSync(dir).sort()) {
+    if (file.endsWith('.tmp')) continue
+    const id=file.replace(/\.json$/,'')
+    const item=readLinks(p,id)
+    requireThat(item,'INVALID_STORE',4)
+    items.push(item)
+  }
+  return items
+}
+
+export type SessionLinkRecord={
+  task_id:string
+  episode_id:string
+  segment_id:string
+  expected_digest:string
+  first_seq:number
+  last_seq:number
+  evidence_ids:string[]
+  episode_valid:boolean
+  indexed:boolean
+}
+
+export function sessionLinksSummary(p:Project,session_key:string):SessionLinkRecord[] {
+  const out:SessionLinkRecord[]=[]
+  const refStmt=p.db.prepare(`SELECT 1 FROM session_refs
+    WHERE owner_kind='episode' AND owner_id=? AND segment_id=? AND first_seq=? AND last_seq=? AND expected_digest=?`)
+  for (const item of listLinks(p)) {
+    const matching=item.links.filter(r=>r.session_key===session_key)
+    if (!matching.length) continue
+    const episode_valid=hasValidEpisode(p,item)
+    for (const r of matching) {
+      const indexed=!!refStmt.get(item.episode_id,r.segment_id,r.first_seq,r.last_seq,r.expected_digest)
+      out.push({
+        task_id:item.task_id,
+        episode_id:item.episode_id,
+        segment_id:r.segment_id,
+        expected_digest:r.expected_digest,
+        first_seq:r.first_seq,
+        last_seq:r.last_seq,
+        evidence_ids:r.evidence.map(e=>e.id),
+        episode_valid,
+        indexed
+      })
+    }
+  }
+  return out.sort((a,b)=>a.first_seq-b.first_seq || a.last_seq-b.last_seq || a.episode_id.localeCompare(b.episode_id))
+}
+
 export function rebuildLinks(p:Project) {
   const dir=join(p.root,'session-links')
   const stat=lstatSync(dir,{throwIfNoEntry:false})

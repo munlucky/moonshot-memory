@@ -1,7 +1,7 @@
 import { isAbsolute, relative } from 'node:path'
 import { realpathSync } from 'node:fs'
 import { Fault, hash, inputDigest, requireThat } from '../../domain/records.js'
-import type { SessionBatch } from '../../domain/session.js'
+import { localKey, safeMetadata, tool, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
 
 export type Row=Record<string,unknown>
@@ -33,20 +33,44 @@ export class Transcript {
   readonly calls=new Map<string,string>()
   private readonly seen=new Map<string,string>()
   private session?:string
+  sessionKey?:string
+  private seenComplete=true
   duplicates=0
   ignored=0
   finished=false
-  constructor(readonly binding:Binding) {}
-
-  identify(id:string) {
-    requireThat(!this.session || this.session===id,'MIXED_SESSION')
-    this.session=id
+  constructor(readonly binding:Binding,readonly host:'codex'|'claude'|'qwen',seed?:ParserContext) {
+    if (seed) {
+      this.sessionKey=seed.session_key
+      this.finished=seed.finished
+      this.seenComplete=seed.seen_complete
+      for (const [k,v] of Object.entries(seed.calls)) this.calls.set(k,v)
+      for (const [k,v] of Object.entries(seed.seen??{})) this.seen.set(k,v)
+    }
   }
 
-  result() {
-    requireThat(this.session && this.events.length,'NO_PUBLIC_EVENTS')
-    return {session_id:this.session,events:this.events,duplicates:this.duplicates,
+  identify(id:string) {
+    const derived=localKey(this.binding.project_id,this.host,id)
+    requireThat(!this.sessionKey || this.sessionKey===derived,'MIXED_SESSION')
+    this.session=id
+    this.sessionKey=derived
+  }
+
+  result(allowEmpty=false) {
+    requireThat(this.sessionKey && (allowEmpty || this.session && this.events.length),'NO_PUBLIC_EVENTS')
+    return {session_id:this.session,session_key:this.sessionKey,events:this.events,duplicates:this.duplicates,
       ignored:this.ignored,terminal_turn:this.finished}
+  }
+
+  snapshot():Pick<ParserContext,'calls'|'seen'|'seen_complete'>|undefined {
+    const calls:Record<string,string>={}
+    let count=0
+    for (const [k,v] of this.calls) {
+      if (!tool.safeParse(v).success || !safeMetadata(v)) continue
+      if (++count>2048) return undefined
+      calls[k]=v
+    }
+    const seen_complete=this.seenComplete && this.seen.size<=512
+    return {calls,seen:seen_complete?Object.fromEntries(this.seen):undefined,seen_complete}
   }
 
   add(at:unknown,role:Event['role'],data:Partial<Event>) {
@@ -54,11 +78,14 @@ export class Transcript {
     requireThat(observed_at && Number.isFinite(Date.parse(observed_at)),'MISSING_TIME')
     const event:Event={...data,role,observed_at,project_id:this.binding.project_id}
     if (event.event_id) {
-      const digest=inputDigest('source event',event)
-      const old=this.seen.get(event.event_id)
+      const {parent_session_id,...rest}=event
+      const parent_session_key=parent_session_id ? localKey(this.binding.project_id,this.host,parent_session_id) : event.parent_session_key
+      const digest=inputDigest('source event',{...rest,parent_session_key})
+      const key=inputDigest('source-event-id',[this.sessionKey!,event.event_id])
+      const old=this.seen.get(key)
       requireThat(!old || old===digest,'EVENT_CONFLICT')
       if (old) {this.duplicates++;return}
-      this.seen.set(event.event_id,digest)
+      this.seen.set(key,digest)
     }
     this.events.push(event)
   }
@@ -75,8 +102,9 @@ export class Transcript {
 
   tool(at:unknown,links:Partial<Event>,name:unknown,call:unknown,status:Event['status']) {
     const id=text(call)
-    const tool_name=text(name)??(id?this.calls.get(id):undefined)
-    if (id && tool_name && status==='started') this.calls.set(id,tool_name)
+    const callKey=id && this.sessionKey ? inputDigest('tool-call',[this.sessionKey,id]) : undefined
+    const tool_name=text(name)??(callKey?this.calls.get(callKey):undefined)
+    if (callKey && tool_name && status==='started') this.calls.set(callKey,tool_name)
     this.add(at,'tool',{...links,tool_name,status})
   }
 }

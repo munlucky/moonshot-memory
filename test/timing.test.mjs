@@ -74,7 +74,7 @@ test('MCP timing stays on stderr for successful and rejected requests', async t 
     transport.stderr.on('data',chunk => { stderr += chunk })
     try {
       await client.connect(transport)
-      assert.equal((await client.listTools()).tools.length,5)
+      assert.equal((await client.listTools()).tools.length,6)
       const ok = await client.callTool({name:'memory_recall',arguments:{query:marker}})
       assert.ok(!ok.isError,JSON.stringify(ok))
       assert.equal(ok.structuredContent.coverage,'both_searched')
@@ -131,7 +131,7 @@ test('Windows-friendly file mode exposes actual MCP calls even when stderr is hi
   })
   try {
     await client.connect(transport)
-    assert.equal((await client.listTools()).tools.length,5)
+    assert.equal((await client.listTools()).tools.length,6)
     const results = await Promise.all([
       client.callTool({name:'memory_recall',arguments:{query:marker}}),
       client.callTool({name:'memory_resume',arguments:{}}),

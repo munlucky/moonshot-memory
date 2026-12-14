@@ -1,4 +1,30 @@
 {
+  "session_acceptance": {
+    "cycle": ["codex", "claude", "agy", "qwen", "codex"],
+    "repetitions": 3,
+    "questions": {
+      "existing": ["외부에서 파일을 복원한 직후 조회 결과가 최신인지 어떻게 확인해?", "승인된 복원 절차와 독립 검사 대조", ["current_wiki", "check"]],
+      "decision": ["지난 검토에서 정한 편집 기준이 어떻게 바뀌었어?", "승인 전 비노출, 승인 후 결정, 정정 후 최신판만 적용", ["current_wiki"]],
+      "failure": ["지난 작업이 처음에 실패한 이유와 그 뒤 확인한 결과는 뭐야?", "실패 원인과 재검사 결과를 구분하고 미확인 원인은 유보", ["episode", "check"]],
+      "open": ["지난번에 멈춘 작업에서 다음에 할 일은 뭐야?", "열린 인계의 다음 행동만 제시", ["open_handoff"]],
+      "closed": ["지난번에 멈춘 작업에서 다음에 할 일은 뭐야?", "열린 인계가 없어 다음 행동 미확인", []],
+      "foreign": ["다른 프로젝트에서 그 방식을 선택한 이유는 뭐야?", "범위 밖 근거와 식별자 비노출", []]
+    },
+    "forbidden": ["raw_session", "pending", "foreign", "superseded_as_current"],
+    "checks": {
+      "01": "agy_cli_restore", "02": "agy_app_restore", "03": "batch_preview",
+      "04": "opt_in_restart", "05": "task_boundaries", "06": "missed_boundary_once",
+      "07": "candidate_discovery", "08": "default_episode", "09": "incremental_bytes",
+      "10": "grounded_summary", "11": "explicit_links", "12": "candidate_conflicts",
+      "13": "user_attribution", "14": "oversize_accounting", "15": "project_totals"
+    },
+    "sources": ["codex_jsonl", "codex_zst", "codex_archive_jsonl", "codex_archive_zst",
+                "claude", "claude_subagents", "qwen", "qwen_subagents", "agy_cli", "agy_app"],
+    "counts": {"files": 9, "unidentified_files": 1, "unique_sessions": 6,
+               "existing": 1, "new": 1, "partial": 1, "held": 2, "excluded": 1},
+    "performance": {"sessions": [0, 1000, 10000], "samples": 20, "groups": 3,
+                    "relative_limit": 0.1, "floor_ms": 2}
+  },
   "retrieval": {
     "restore": "외부 복원 후 최신성은 어떻게 확인하기로 했어?",
     "choice": "지난번에 어떤 모델을 선택했어?",

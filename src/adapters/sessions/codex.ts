@@ -1,4 +1,5 @@
-import { requireThat } from '../../domain/records.js'
+import { Fault, requireThat } from '../../domain/records.js'
+import { localKey, type ParserContext } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
 import { checkRoot, fields, identifier, object, text, Transcript, type Row } from './transcript.js'
 
@@ -21,14 +22,27 @@ function replyBody(body:string) {
 export class Codex {
   private readonly transcript:Transcript
   private readonly messages: {order:number,turn:number,rank:number,role:'user'|'assistant',at:unknown,
-    body:string,id?:string,parent?:string}[]=[]
+    body:string,id?:string,parent?:string,task_id?:string}[]=[]
   private parent?:string
+  private parentKey?:string
   private child=false
   private meta=false
   private order=0
   private turn=0
+  private baseTurn?:number
+  private baseTurnRanks={user:0,assistant:0}
   private readonly positions:number[]=[]
-  constructor(binding:Binding) {this.transcript=new Transcript(binding)}
+  constructor(binding:Binding,seed?:ParserContext) {
+    this.transcript=new Transcript(binding,'codex',seed)
+    if (seed) {
+      this.meta=true
+      this.parentKey=seed.parent_session_key
+      this.child=seed.child
+      this.turn=seed.turn??0
+      this.baseTurn=this.turn
+      this.baseTurnRanks=seed.turn_ranks?{...seed.turn_ranks}:{user:0,assistant:0}
+    }
+  }
 
   accept(row:Row) {
     const t=this.transcript, p=object(row.payload), at=row.timestamp
@@ -44,6 +58,7 @@ export class Codex {
       t.identify(identifier(p.id??p.session_id))
       const sub=object(p.source).subagent
       this.parent=text(object(object(sub).thread_spawn).parent_thread_id)??text(p.parent_session_id)
+      this.parentKey=this.parent?localKey(t.binding.project_id,'codex',this.parent):undefined
       this.child=!!sub || !!this.parent
       this.meta=true
       return
@@ -56,13 +71,15 @@ export class Codex {
     }
     if (row.type==='event_msg' && (p.type==='user_message'||p.type==='agent_message')) {
       t.finished=false
+      const task_id=text(p.task_id)??text(row.task_id)
       this.messages.push({order:this.order,turn:this.turn,rank:2,at,role:p.type==='user_message'?'user':'assistant',
-        body:text(p.message)??'',id:text(p.id)})
+        body:text(p.message)??'',id:text(p.id),...(task_id?{task_id}:{})})
       return
     }
     const completed=row.type==='event_msg' && p.type==='item_completed'
     if (!completed && row.type!=='response_item') {t.ignored++;return}
     const item=completed?object(p.item):p
+    const task_id=text(item.task_id)??text(p.task_id)??text(row.task_id)
     const role=completed ? (item.type==='UserMessage'?'user':item.type==='AgentMessage'?'assistant':undefined)
       : item.type==='message'?item.role:undefined
     if (role==='user'||role==='assistant') {
@@ -70,7 +87,7 @@ export class Codex {
       const body=fields(item.content).filter(c=>['text','Text',role==='user'?'input_text':'output_text'].includes(String(c.type)))
         .map(c=>text(c.text)).filter(Boolean).join('\n')
       this.messages.push({order:this.order,turn:this.turn,at,rank:completed?3:1,role,body,id:text(item.id),
-        parent:text(item.parent_id)})
+        parent:text(item.parent_id),...(task_id?{task_id}:{})})
       return
     }
     if (['function_call','custom_tool_call','function_call_output','custom_tool_call_output'].includes(String(item.type))) {
@@ -79,32 +96,49 @@ export class Codex {
       const call=text(item.call_id)
       const event_id=text(item.id)??(call?(result?'result:':'call:')+call:undefined)
       const before=t.events.length
-      t.tool(at,{event_id,parent_session_id:this.parent},item.name,call,result?
+      const parentLinks=this.parent?{parent_session_id:this.parent}:this.parentKey?{parent_session_key:this.parentKey}:{}
+      t.tool(at,{event_id,...parentLinks,...(task_id?{task_id}:{})},item.name,call,result?
         (item.status==='failed'?'failed':item.status==='completed'?'passed':'unknown'):'started')
       if (t.events.length>before) this.positions.push(this.order)
     } else t.ignored++
   }
 
-  result() {
+  result(allowEmpty=false) {
     const t=this.transcript
-    const ranks=Array.from({length:this.turn+1},()=>({user:0,assistant:0}))
+    const ranks=new Map<number,{user:number,assistant:number}>()
+    if (this.baseTurn!==undefined) ranks.set(this.baseTurn,{...this.baseTurnRanks})
     for (const m of this.messages) {
-      const rank=ranks[m.turn]!
+      let rank=ranks.get(m.turn)
+      if (!rank) {rank={user:0,assistant:0};ranks.set(m.turn,rank)}
+      if (this.baseTurn!==undefined && m.turn===this.baseTurn &&
+          this.baseTurnRanks[m.role]>0 && m.rank>this.baseTurnRanks[m.role]) {
+        throw new Fault('RECONCILE_REQUIRED',3)
+      }
       rank[m.role]=Math.max(rank[m.role],m.rank)
     }
+    const parentLinks=this.parent?{parent_session_id:this.parent}:this.parentKey?{parent_session_key:this.parentKey}:{}
     for (const m of this.messages) {
-      if (m.rank!==ranks[m.turn]![m.role]) {t.ignored++;continue}
+      if (m.rank!==ranks.get(m.turn)![m.role]) {t.ignored++;continue}
       const before=t.events.length
       const role=this.child && m.role==='user'?'subagent':m.role
-      const links={event_id:m.id,parent_event_id:m.parent,parent_session_id:this.parent}
+      const links={event_id:m.id,parent_event_id:m.parent,...parentLinks,...(m.task_id?{task_id:m.task_id}:{})}
       const body=m.role==='user'?replyBody(m.body):m.body
       if (body===undefined) t.add(m.at,role,{...links,visibility:'protected'})
       else t.message(m.at,role,body,links)
       if (t.events.length>before) this.positions.push(m.order)
     }
-    const result=t.result()
+    const result=t.result(allowEmpty)
     const events=result.events.map((event,i)=>({event,order:this.positions[i]!}))
       .sort((a,b)=>a.order-b.order).map(x=>x.event)
-    return {...result,events}
+    const unknownParent=this.child && !this.parent && !this.parentKey
+    const snap=t.snapshot()
+    const currentRanks=ranks.get(this.turn)??{user:0,assistant:0}
+    const parser:ParserContext|undefined=snap?{
+      version:1,host:'codex',session_key:result.session_key,
+      ...(this.parentKey?{parent_session_key:this.parentKey}:{}),
+      child:this.child,unknown_parent:unknownParent,finished:t.finished,
+      turn:this.turn,turn_ranks:currentRanks,...snap
+    }:undefined
+    return {...result,events,unknownParent,parser}
   }
 }

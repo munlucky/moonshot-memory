@@ -1,11 +1,22 @@
 import { requireThat } from '../../domain/records.js'
+import { localKey, type ParserContext } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
 import { checkRoot, childKey, fields, identifier, object, text, Transcript, type Event, type Row } from './transcript.js'
 
 export class Messages {
   private readonly transcript:Transcript
-  constructor(binding:Binding,private host:'claude'|'qwen',private childFile:boolean) {
-    this.transcript=new Transcript(binding)
+  private parentKey?:string
+  private hasRow=false
+  private child=false
+  private unknownParent=false
+  constructor(binding:Binding,private host:'claude'|'qwen',private childFile:boolean,seed?:ParserContext) {
+    this.transcript=new Transcript(binding,host,seed)
+    if (seed) {
+      this.parentKey=seed.parent_session_key
+      this.hasRow=true
+      this.child=seed.child
+      this.unknownParent=seed.unknown_parent
+    }
   }
 
   accept(row:Row) {
@@ -21,8 +32,15 @@ export class Messages {
     const parent_session_id=child?parent??session:undefined
     requireThat(!child || agent || parent && parent!==session,'PARENT_UNKNOWN')
     t.identify(child && parent_session_id===session?childKey(session,agent!):session)
+    const pKey=parent_session_id?localKey(t.binding.project_id,this.host,parent_session_id):undefined
+    if (pKey && pKey===t.sessionKey) this.unknownParent=true
+    if (this.hasRow && this.parentKey!==pKey) this.unknownParent=true
+    else if (!this.hasRow) this.parentKey=pKey
+    this.hasRow=true
+    if (child) this.child=true
     const id=text(row.uuid)
-    const links={event_id:id,parent_event_id:text(row.parentUuid),parent_session_id}
+    const task_id=text(row.task_id)
+    const links={event_id:id,parent_event_id:text(row.parentUuid),parent_session_id,...(task_id?{task_id}:{})}
     const at=row.timestamp
     const user=row.type==='user'
     const resumed=row.isResume===true || row.provenance==='resume' || row.provenance==='history'
@@ -45,7 +63,13 @@ export class Messages {
       else if (row.type!=='tool_result' && (part.type==='text' || this.host==='qwen' && !part.type) && text(part.text))
         pieces.push({body:text(part.text)})
     }
-    if (!pieces.length) {t.ignored++;return}
+    if (!pieces.length) {
+      if (user && !summary && !resumed && !quoted || row.type==='assistant' && message.stop_reason!=='end_turn') {
+        t.finished=false
+      }
+      t.ignored++
+      return
+    }
     const hasResult=pieces.some(piece=>piece.result) || row.provenance==='tool_result'
     for (const [i,piece] of pieces.entries()) {
       const origin=i && id?{...links,event_id:id+':'+i}:links
@@ -60,5 +84,15 @@ export class Messages {
       this.host==='qwen' && pieces.some(piece=>piece.body) && !pieces.some(piece=>piece.call))
   }
 
-  result() {return this.transcript.result()}
+  result(allowEmpty=false) {
+    const t=this.transcript
+    const result=t.result(allowEmpty)
+    const snap=t.snapshot()
+    const parser:ParserContext|undefined=snap?{
+      version:1,host:this.host,session_key:result.session_key,
+      ...(this.parentKey?{parent_session_key:this.parentKey}:{}),
+      child:this.child,unknown_parent:this.unknownParent,finished:t.finished,...snap
+    }:undefined
+    return {...result,unknownParent:this.unknownParent,parser}
+  }
 }

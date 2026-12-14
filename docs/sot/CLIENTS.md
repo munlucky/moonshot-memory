@@ -25,7 +25,7 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 `moonmem setup HOST`는 기본 미리보기다. `--dry-run`도 같다. 파일별 변경과 digest를 확인한 뒤 `--apply DIGEST`로 적용한다. 기존 동명 서버 정의가 다르면 conflict다. `--diagnose`는 설정과 지침 일치 여부만 확인한다. 실제 호출은 아래 절차로 별도 확인한다.
 
-지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md)이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 현행 블록 한 건은 matched다. 편집·중복·불완전한 블록은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전만 기록하며 사용자 설정 본문은 복사하지 않는다.
+지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md) 또는 0dfc409 관리 블록이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 0dfc409에서 선택 등록했던 동일 진입점의 `--episodes-v1` 서버 설정도 기본 `serve`(Qwen은 `serve --qwen`)로 upgrade·복원한다. 현행 블록과 서버 설정 한 건은 matched다. 편집·중복·불완전한 블록이나 다른 진입점·누락된 `--qwen`은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록·설정을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전 표지(`0616f38`, `0dfc409`, `0dfc409-episodes-v1`)만 기록하며 사용자 설정 본문은 복사하지 않는다.
 
 | HOST | MCP | 작업 지침 |
 |---|---|---|
@@ -40,7 +40,7 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 1. 연결할 checkout에서 moonmem bind --root .을 처음 한 번 실행하고 moonmem doctor로 Node, FTS5, 색인 접근을 확인한다.
 2. 위 표의 등록 방법으로 절대 경로 ENTRY를 등록한다. 각 호스트에서 codex mcp list, claude mcp list, agy mcp list, qwen.cmd mcp list로 moonmem을 확인한다. 목록 조회는 도구 호출 성공을 뜻하지 않는다.
-3. 같은 checkout에서 moonmem launch <codex|claude|agy|qwen>으로 새 세션을 연다. moonmem의 도구 5개가 보이는지, memory_resume 빈 입력에서 다음 작업 또는 none을 반환하는지 확인한다. UNBOUND면 해당 호스트의 기존 프로젝트 루트와 환경 전달을 먼저 확인한다. Codex env_vars는 [README](../../README.md)의 기존 항목에 병합한다.
+3. 같은 checkout에서 moonmem launch <codex|claude|agy|qwen>으로 새 세션을 연다. moonmem의 v1 도구 5개와 버전이 명시된 `memory_episode_v1`(구버전 5도구 고정은 `--v1-only`)이 보이는지, memory_resume 빈 입력에서 다음 작업 또는 none을 반환하는지 확인한다. UNBOUND면 해당 호스트의 기존 프로젝트 루트와 환경 전달을 먼저 확인한다. Codex env_vars는 [README](../../README.md)의 기존 항목에 병합한다.
 4. 느린 요청을 재현할 때만 시작하는 PowerShell이나 프로젝트 전용 MCP 환경에 MOONSHOT_MEMORY_TRACE=1을 준다. Codex의 경우 전달 목록에 이 변수 이름도 추가한다. 프로젝트 전용 MCP 실행 환경을 지원하는 다른 호스트에서는 서버 환경에 추가한다. 항상 새 세션을 열어 확인한다.
 5. 호스트가 서버 stderr를 노출하면 그곳에서 moonmem.trace를 확인한다. 노출하지 않는 호스트를 확인할 때는 동일 checkout에서 npm run test:stdio로 SDK 왕복을 재현하고, 일반 CLI 동작은 README의 PowerShell 예시로 따로 비교한다. 환경 변수를 제거하고 호스트를 다시 시작하면 진단이 꺼진다.
 
@@ -77,9 +77,9 @@ memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwe
 
 사용자 선택과 에이전트 계획은 실행 증거가 아니다. 독립 검사와 현재 코드·지침을 대조한다. 근거 변경·충돌·누락, 부분 실패와 정상 0건을 구별하고 확인되지 않은 사실을 밝힌다. 답이 확인됐거나 새 근거가 없으면 종료한다. 별도 확인할 사실과 새 단서가 모두 있을 때만 검색을 좁힌다. 거부를 우회하거나 셸·호스트 로그·L0·다른 메모리 서버로 자동 확장하지 않는다. 권한을 일괄 허용하지 않는다.
 
-[공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 일반 serve는 initialize 후 tools/list에 계약의 이름과 스키마를 그대로 노출한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다.
+[공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 기본 `serve`는 initialize 후 tools/list에 [v1 계약](mcp-tools.v1.json)의 핵심 도구 5개와 버전이 명시된 `memory_episode_v1`을 함께 노출한다. `--episodes-v1`은 하위 호환 플래그로 계속 허용하며, 구버전 5도구 전용 클라이언트가 필요할 때만 `serve [--qwen] --v1-only [binding-id]`를 사용한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다.
 
-Qwen Code 전용으로 서버 인수를 `serve --qwen [binding-id]`로 지정한다. 모델이 임의의 작업이나 실행 ID로 검색 범위를 좁히지 않도록 memory_resume은 `{}`, memory_recall은 `{"query":"캐시"}`, memory_read는 검색 결과에서 얻은 `{"ids":["D1"]}` 형태만 받는다. 바인딩 확인 후 목록에 노출한 스키마로 검증하며 추가 필드는 INVALID_INPUT으로 거부한다. 조회 기본값, 쓰기 두 도구와 모든 출력은 v1과 같다. 아래 표의 선택 입력이 필요하면 일반 serve를 사용한다.
+Qwen Code 전용으로 서버 인수를 `serve --qwen [binding-id]`로 지정한다. 모델이 임의의 작업이나 실행 ID로 검색 범위를 좁히지 않도록 memory_resume은 `{}`, memory_recall은 `{"query":"캐시"}`, memory_read는 검색 결과에서 얻은 `{"ids":["D1"]}`, memory_episode_v1은 `memory_recall`·`memory_resume`의 허용 기록 ID를 넘기는 `{"record_ids":["E1"]}` 형태만 받는다. 바인딩 확인 후 목록에 노출한 스키마로 검증하며 추가 필드(Qwen의 `task_id` 포함)는 INVALID_INPUT으로 거부한다. 조회 기본값, 쓰기 두 도구와 모든 출력은 v1과 같다. 아래 표의 선택 입력이 필요하면 일반 serve를 사용한다.
 
 | 호출 | 실행 규칙 |
 |---|---|
@@ -136,7 +136,7 @@ a958bb6 CLI로 생성한 검사, 인계, 제안, 위키 4건을 현재 빌드로
 
 ## 로컬 세션 이관 계약 (2026-12-13)
 
-기본 등록은 도구 5개를 유지한다. 로컬 검사 요약이 필요한 별도 연결에서만 `serve [--qwen] --episodes-v1 [binding-id]`로 시작한다. 추가 도구 `memory_episode_v1`은 task_id 하나를 받는다. schema_version 1 응답은 작업 및 경험 ID, 마지막 검사 결과, 최근 검사 최대 3개의 ID와 결과, 해당 출처 묶음 ID 최대 3개, 생략 여부 truncated를 담는다. 선택한 검사와 출처를 검증하며 대화 본문과 작업 상태는 반환하지 않는다. 일반 recall·read·resume은 그대로 유지한다.
+기본 네 호스트 등록(`codex`, `claude`, `agy`는 `serve`, `qwen`은 `serve --qwen`)은 [v1 계약](mcp-tools.v1.json)의 도구 5개와 Qwen 필수 입력을 유지하면서 버전이 명시된 `memory_episode_v1`을 함께 노출한다. 기존 `--episodes-v1` 플래그는 하위 호환으로 유지하고, 구버전 5도구 고정 모드가 필요하면 `--v1-only`를 사용한다. `memory_episode_v1`은 일반 모드에서 `task_id` 또는 `record_ids`(1~5개 고유 ID) 중 정확히 하나를 받고, Qwen 모드에서는 `record_ids`만 필수 입력으로 받는다. `record_ids`는 현재 프로젝트의 검증된 `evidence`, 승인된 현재 `wiki`, 열린 `handoff`만 허용하며 모두 같은 작업에 속할 때만 단일 작업의 경량 요약(`schema_version: 1`, `episode_id`, `task_id`, `result`, 최근 검사 최대 3건 `checks`, 출처 묶음 ID 최대 3건 `source_ids`, `truncated`)을 반환한다. 서로 다른 작업의 ID가 섞이면 `CONFLICT`로 거부하고, 미승인 `note`·`closure`·`relay_snapshot`·대체된 `wiki`·닫힌 `handoff`·타 프로젝트 ID·L0 키는 `INVALID_REFERENCE`로 거부한다. 읽기 전용이며 작업 상태를 열거나 바꾸지 않고 L0 대화 본문을 반환하지 않는다. 일반 recall·read·resume은 수집·호스트 읽기·L0 본문 읽기·디렉터리 열거 없이 기존 v1 그대로 유지한다.
 
 [저장 및 복구](../SOT.md)와 분리된 클라이언트 책임이다. 기존 MCP v1의 다섯 도구와 Qwen 필수 입력은 그대로 둔다. 새 세션에서는 바인딩을 확인하고 일반 판단은 recall의 승인 위키와 실제 검사, 상세는 read의 선택 ID만 사용한다. 재개는 resume으로 열린 인계를 확인한다. 실패 분석과 재개에 필요한 L2 한 건과 관련 L1은 우선 로컬에서 확인한다. 이후 버전을 명시한 응답에만 제한된 L2 요약과 출처 ID를 허용한다. L0 발췌는 명시적 로컬 열람에 한정한다. 빈 결과에도 호스트 로그로 확장하거나 외부 모델로 자동 전달하지 않는다.
 
@@ -145,10 +145,45 @@ a958bb6 CLI로 생성한 검사, 인계, 제안, 위키 4건을 현재 빌드로
 | Codex | 일반·보관 JSONL과 JSONL.ZST의 세션 키와 순서를 대조한다. Node 24 Zstd 스트림으로 메모리에서만 해제한다. 구조화된 질문 회신은 answer만 순서대로 선별한다. 호스트 질문과 라우팅 ID를 제외하고 불완전한 회신은 본문을 보류한다. |
 | Claude Code | 부모와 subagents를 연결한다. 전달 지시를 사용자 발화로 분류하지 않는다. |
 | Qwen Code | 본 대화·하위 실행·도구 결과·요약·재개 중복을 구분한다. |
-| agy | CLI와 앱 DB를 별도로 평가한다. 공식 내보내기 또는 지원되는 읽기 전용 경로가 없으면 보류한다. 잠금과 암호화를 바꾸지 않는다. |
+| agy | CLI와 앱을 별도로 평가한다. [공식 Hooks](https://antigravity.google/docs/hooks/)의 transcriptPath는 출처 후보 경로다. 경로만으로 사건 형식과 귀속을 확정하지 않는다. 내부 DB, 잠금과 암호화를 변경하지 않는다. |
 
 P2에서는 명시적으로 선택한 파일을 읽는다. [표본 결과와 보류 사유](../../research/local-session-p2.md)를 확인한다. Codex는 session_meta와 turn_context의 실제 루트, Claude와 Qwen은 대상 메시지의 cwd를 현재 바인딩의 실제 루트와 대조한다. 복수 루트·소속 불명·다른 프로젝트가 섞인 파일은 통째로 보류한다. 현재 프로세스 경로나 디렉터리 별칭만으로 귀속하지 않는다. terminal_turn은 마지막 턴의 종료 신호다. 이후 재개 가능성과 생성 PC는 판별하지 않는다.
+
+agy의 `--source cli`와 `--source app`은 각각 `AGY_CLI_NO_READ_ONLY_EXPORT`, `AGY_APP_NO_READ_ONLY_EXPORT`로 보류한다. [출처별 조사와 재개 조건](../../research/session-agy-sources.md)에 따라 과거 이관과 지속 수집을 따로 판정한다. Stop은 실행 루프의 종료 신호다. 취소·오류·백그라운드 작업·후속 실행을 확인하고 세션 폐쇄나 검사 성공을 추정하지 않는다. 사용자 선택 없이 훅을 등록하거나 대화를 재개하지 않는다.
 
 종료 표본에서 형식·경로·권한·프로젝트·사건 역할과 알림을 확인한다. 로컬 존재와 생성 PC를 구분한다. 확인할 수 없는 출처는 미확인으로 남긴다. 수동 검증 후 지원 알림이나 사용자가 켠 주기 수집으로 확정 턴만 비동기 처리한다. 수집 문장의 명령이나 권한 요청은 실행하지 않는다.
 
 이관 전 정답과 허용 근거·금지 ID를 평가기에 고정한다. 각 호스트의 새 일반 세션에서 기존 판단·신규 결정·열린 작업과 닫힌 작업·타 프로젝트 격리를 각각 3회 시험한다. 도구명과 정답을 질문에서 뺀다. 도구 발견, 자동 호출, 위키 적중, 근거 대조, 답변 반영, 불필요한 쓰기를 따로 센다. 직접 호출, 앱, launch 결과는 별도다. 승인 전후 Claude, agy와 Qwen의 근거 확인, 정정 후 Codex의 최신판 적중을 구분한다.
+
+### 일괄 미리보기와 적용
+
+해당 등록 루트에서 `moonmem session batch --source <범위 파일> --dry-run`을 실행한다. 범위 파일은 제품 저장소 밖에 두는 UTF-8 JSON 배열이다. 각 root에는 검토할 디렉터리 또는 파일의 절대 경로를 쓴다. 아래 경로는 예시다.
+
+```json
+[
+  {"source":"codex","root":"D:/selected/sessions"},
+  {"source":"codex_archive","root":"D:/selected/archived_sessions"},
+  {"source":"claude","root":"D:/selected/claude"},
+  {"source":"qwen","root":"D:/selected/qwen"}
+]
+```
+
+- 범위 파일은 최대 1 MiB다. 지정한 디렉터리만 재귀 탐색한다. 중첩 범위는 거부하고 링크와 데이터 홈은 건너뛴다. Codex는 일반·보관 경로의 JSONL과 JSONL.ZST를 구분한다. Claude·Qwen은 JSONL의 subagents 경로와 부모 근거를 확인한다. 경로는 프로젝트 귀속의 증거가 아니다. agy_cli와 agy_app은 지정해도 파일 메타데이터만 조사한다. 두 출처의 BLOCKED 사유는 항상 blocked에 남긴다.
+- files에서 파일 키·종류·크기·보류 사유를 확인한다. sessions는 논리 세션 한 건당 대표 파일 키와 선택용 session_key를 제공한다. 원문·경로·호스트의 원래 ID는 출력하지 않는다. sources와 totals에서 파일 수, 식별 불가 파일, 접근 불가 항목, 크기 초과 파일과 바이트를 구분한다. copies는 대표 외의 같은 키 파일 수다. 충돌 여부는 세션 판정을 확인한다.
+- unique_sessions는 existing·new·partial·held·excluded의 합이다. 기존 세션의 추가분도 new에 포함한다. 본문 보류와 마스킹은 대표 입력 전체 기준이다. selected, existing_events, new_events, estimated_bytes는 선택 범위 기준이다. 예상 바이트는 추가 L0 JSONL 크기이며 DB나 백업 비용은 별도다.
+- 기본 선택은 적용 가능한 전체 세션이다. 일부만 적용하려면 `--ids`에 session_key를 쉼표로 연결해 다시 미리 본다. 선택해도 사본·충돌 대조를 위해 허용한 입력 범위 전체를 읽는다. 검토 후 같은 범위와 선택으로 `--dry-run`을 `--apply <digest>`로 바꾼다. stored는 실제로 추가한 세션 수다. 오류가 나면 확정된 세션과 원본을 대조하고 필요할 때만 색인을 복구한다. 새 미리보기에서 남은 추가분을 확인하고 새 digest로 재개한다.
+
+### 승인 범위의 지속 증분 동기화
+
+- `moonmem session sync enable --source <범위 파일> --dry-run`으로 일괄 범위 JSON을 검토한 뒤 `--apply <digest>`로 프로젝트별 지속 수집을 켠다. `session sync run [--interval <초> --cycles <횟수>]`은 승인된 범위 안의 새 파일과 완결 턴만 처리하며 상주 데몬을 띄우지 않는다.
+- `session sync status`는 출처별 활성 여부, 마지막 성공 시각, 보류·부분 건수를 경로·원문·원래 ID 없이 보여 준다. `pause`와 `disable` 후 `run`은 쓰기 0건으로 거부한다. 승인 후 범위 파일을 수정·확장하면 `SCOPE_CHANGED`로 차단하고 새 `enable --dry-run`/`--apply`를 요구한다.
+- 일반 JSONL 추가는 확정 바이트 오프셋, 직전 4 KiB 해시, 파서 문맥을 대조해 추가 바이트만 읽고 읽은 바이트와 소요 시간을 계측한다. `.jsonl.zst`와 agy에는 JSONL 바이트 오프셋을 적용하지 않으며 agy 두 출처는 항상 `blocked`로 남는다. Claude와 Qwen에서 assistant 종료 뒤에 도착한 이미지 단독 사용자 턴은 `terminal_turn`을 미완료로 되돌려 후속 완료 신호 전까지 보류한다.
+
+### 기본 설치 인수 목표
+
+네 기본 호스트 등록(`codex`, `claude`, `agy`, `qwen`)은 v1 다섯 도구와 Qwen 필수 입력을 보존하고 버전이 명시된 `memory_episode_v1`을 기본 제공한다. `0616f38`·`0dfc409` 등록 전환과 복원, `--episodes-v1` 하위 호환 및 `--v1-only` 구버전 5도구 클라이언트도 시험한다. 실패 분석·재개에서 허용된 `memory_recall`·`memory_resume` 결과(`record_ids` 또는 비-Qwen의 `task_id`)로 단일 작업을 특정한 경우에만 제한된 L2와 관련 L1을 제공한다. 복수 작업이 섞여 모호하면 선택하지 않고 거부한다. 열린 인계가 없으면 다음 행동은 미확인이다. 경험 조회는 작업을 열지 않는다. 기본 응답에서 L0 원문·미승인 후보·타 프로젝트 ID를 제외한다.
+
+- Codex 일반·보관 JSONL과 ZST, Claude·Qwen 본 대화와 하위 실행, agy CLI·앱을 각각 집계한다. agy 두 출처는 현재 BLOCKED다. 버전별 지원 경로, 읽기 전용 여부, 부모·사건 키, 순서·역할·도구 상태·종료·재개·분기와 생성 기기 확인 범위를 기록한다. 수동 내보내기와 지속 수집을 구분한다. CLI와 앱 사본의 동일성이 불명확하면 보류한다.
+- 출처별 활성 범위·마지막 성공·보류·중지·해제·재시작을 확인한다. 중지 후 쓰기는 0건이다. 부분 UTF-8, 미완료 턴, 동시 추가와 이동을 시험한다. 이미지 단독 턴은 실제 형식에서 종료 의미를 확인한다. Qwen real_user와 Codex 구조화 응답을 인용·하위 지시·에이전트 제안과 구별한다.
+- Codex → Claude → agy → Qwen → Codex 순으로 다른 호스트의 근거를 재사용한다. [평가표](cases.json)의 여섯 질문을 호스트별 새 일반 세션에서 각각 3회 실행한다. 시험 전에 기대 답변·허용 근거·금지 ID를 로컬에서 확정한다. 질문에 도구명·식별자·정답을 넣지 않는다.
+- 발견·자동 호출·정확한 적중·상세 확인·최종 답변 반영·불필요한 쓰기·지연을 따로 기록한다. 빈 결과와 거부도 기대한 설명과 비노출을 확인한다. 조합마다 3/3을 요구한다. 인증·모델 장애와 제품 오답, 최초 결과와 재시험을 나눈다. 앱·launch·진단·직접 RPC·선택형 서버는 72회에서 제외한다.

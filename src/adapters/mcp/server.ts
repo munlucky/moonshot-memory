@@ -24,9 +24,18 @@ const queries = new Map<string, (p:RecallView,data:unknown) => Record<string,unk
 // Only the isolated research entry supplies an observer. Never serialize its inputs.
 type Observer = (name:string, input:unknown, result?:Record<string,unknown>)=>Observation
 export async function serve(args: string[], observe?: Observer) {
-  const qwen = args[0] === '--qwen'
-  const extra = args[qwen?1:0]==='--episodes-v1' ? await import('./episode.js') : undefined
-  const bindings = args.slice(Number(qwen)+Number(!!extra))
+  let index = 0
+  const qwen = args[index] === '--qwen'
+  if (qwen) index++
+  let episodes = true
+  if (args[index] === '--episodes-v1') {
+    index++
+  } else if (args[index] === '--v1-only') {
+    episodes = false
+    index++
+  }
+  const extra = episodes ? await import('./episode.js') : undefined
+  const bindings = args.slice(index)
   const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}}})
   const ajv = new Ajv2020({strict:false,ownProperties:true})
   const inputs = new Map<string, ReturnType<typeof ajv.compile>>()
@@ -48,8 +57,10 @@ export async function serve(args: string[], observe?: Observer) {
     tools.push({...t,description,inputSchema})
   }
   if (extra) {
-    tools.push(extra.episodeTool)
-    outputs.set(extra.episodeTool.name,ajv.compile(extra.episodeTool.outputSchema!))
+    const tool = qwen ? extra.qwenEpisodeTool : extra.episodeTool
+    tools.push(tool)
+    inputs.set(tool.name,ajv.compile(tool.inputSchema))
+    outputs.set(tool.name,ajv.compile(tool.outputSchema!))
   }
   server.setRequestHandler(ListToolsRequestSchema, () => {
     const trace = timing('mcp','tools/list')
@@ -68,7 +79,7 @@ export async function serve(args: string[], observe?: Observer) {
       trace.finish(result?'ok':'error',result?undefined:failure,observation)
     }
     try {
-      requireThat(bindings.length < 2,'UNBOUND',3)
+      requireThat(bindings.length < 2 && !bindings[0]?.startsWith('-'),'UNBOUND',3)
       let root: string | undefined
       if (server.getClientCapabilities()?.roots) {
         try {

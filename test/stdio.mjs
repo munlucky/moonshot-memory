@@ -9,10 +9,15 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 
+import { episodeTool, qwenEpisodeTool } from '../dist/adapters/mcp/episode.js'
+
 const catalog = JSON.parse(readFileSync('docs/sot/mcp-tools.v1.json','utf8'))
 const cases = JSON.parse(readFileSync('docs/sot/cases.json','utf8'))
 const ajv = new Ajv2020({strict:false})
-const outputs = new Map(catalog.tools.map(t => [t.name,ajv.compile(t.outputSchema)]))
+const outputs = new Map([
+  ...catalog.tools.map(t => [t.name,ajv.compile(t.outputSchema)]),
+  [episodeTool.name, ajv.compile(episodeTool.outputSchema)]
+])
 const entry = resolve('dist/cli/main.js')
 
 test('real stdio: contracts, independent checks, review, correction and isolated restart', async t => {
@@ -34,14 +39,14 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   }
   const {binding_id,project_id} = cli(['bind','--root','.'])
   const data = join(home,'projects',project_id)
-  async function connect(binding, explicit, hostRoot, qwen=false) {
+  async function connect(binding, explicit, hostRoot, qwen=false, extraFlags=[]) {
     const client = new Client({name:'test',version:'1'},hostRoot ? {capabilities:{roots:{}}} : {})
     if (hostRoot) client.setRequestHandler(ListRootsRequestSchema,()=>{
       if (hostRoot instanceof Error) throw hostRoot
       return {roots:[].concat(hostRoot).map(path=>({uri:pathToFileURL(path).href}))}
     })
     const transport = new StdioClientTransport({
-      command:process.execPath,args:[entry,'serve',...(qwen?['--qwen']:[]),...[].concat(explicit??[])],cwd:temp,
+      command:process.execPath,args:[entry,'serve',...(qwen?['--qwen']:[]),...extraFlags,...[].concat(explicit??[])],cwd:temp,
       env:{MOONSHOT_MEMORY_HOME:home, MOONSHOT_MEMORY_BINDING:binding ?? '',MOONSHOT_MEMORY_TRACE:'file'},
       stderr:'ignore'
     })
@@ -52,8 +57,9 @@ test('real stdio: contracts, independent checks, review, correction and isolated
     assert.ok(negotiated)
     t.diagnostic('negotiated ' + negotiated)
     const listed = await client.listTools()
+    const v1Only = extraFlags.includes('--v1-only')
+    const expected = structuredClone(catalog)
     if (qwen) {
-      const expected = structuredClone(catalog)
       for (const [name,required] of Object.entries({memory_resume:[],memory_recall:['query'],memory_read:['ids']})) {
         const tool = expected.tools.find(t=>t.name===name)
         const description = listed.tools.find(t=>t.name===name).description
@@ -62,8 +68,15 @@ test('real stdio: contracts, independent checks, review, correction and isolated
         const properties = Object.fromEntries(required.map(key=>[key,tool.inputSchema.properties[key]]))
         tool.inputSchema = {type:'object',properties,required,additionalProperties:false}
       }
+      if (!v1Only) {
+        assert.doesNotMatch(qwenEpisodeTool.description,/task_id/)
+        expected.tools.push(qwenEpisodeTool)
+      }
       assert.deepEqual(listed,expected)
-    } else assert.deepEqual(listed,catalog)
+    } else {
+      if (!v1Only) expected.tools.push(episodeTool)
+      assert.deepEqual(listed,expected)
+    }
     async function call(name,args,error) {
       const result = await client.callTool({name,arguments:args})
       const body = JSON.parse(result.content[0].text)
@@ -242,4 +255,205 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   writeFileSync(wiki,readFileSync(wiki,'utf8').replaceAll(correction.claim,'캐시 변조'))
   assert.ok(!(await fresh.call('memory_recall',query)).wiki.some(w=>w.id===d2))
   assert.equal(cli(['doctor']).diagnostics.length,1)
+})
+
+test('real stdio: default 4-host memory_episode_v1 resolves tasks from recall/resume without user task_id, refuses ambiguity, and preserves v1-only mode', async t => {
+  const temp = mkdtempSync(resolve('p1-ep-'))
+  const root = join(temp,'repo-a')
+  const otherRoot = join(temp,'repo-b')
+  mkdirSync(root)
+  mkdirSync(otherRoot)
+  const home = join(temp,'home')
+  const env = {...process.env,MOONSHOT_MEMORY_HOME:home}
+  delete env.MOONSHOT_MEMORY_BINDING
+  const clients = new Set()
+  t.after(async () => {
+    for (const client of clients) await client.close()
+    rmSync(temp,{recursive:true,force:true,maxRetries:3})
+  })
+  function cli(cwd, args, status=0, input) {
+    const r = spawnSync(process.execPath,[entry,...args],{cwd,env,input,encoding:'utf8',timeout:10000})
+    assert.equal(r.status,status,r.stdout + r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const primary = cli(root,['bind','--root','.'])
+  const foreign = cli(otherRoot,['bind','--root','.'])
+
+  const makeCheck = (cwd, taskId, topic, label, code) =>
+    cli(cwd,['check','--topic',topic,'--label',label,'--task',taskId,'--',process.execPath,'-e','process.exit('+code+')'],code).evidence_id
+
+  const e1Fail = makeCheck(root,'task-alpha','실패분석','초기 실패 검사',1)
+  const e1Pass = makeCheck(root,'task-alpha','실패분석','재검사 통과',0)
+  const e2Fail = makeCheck(root,'task-beta','실패분석','두번째 작업 실패',1)
+  const e2Pass = makeCheck(root,'task-beta','실패분석','두번째 작업 통과',0)
+  const eForeign = makeCheck(otherRoot,'task-foreign','실패분석','타 프로젝트 검사',0)
+
+  // Import local sessions for task-alpha and task-beta with private L0 phrases and derive episodes.
+  const logA = join(temp,'codex-a.jsonl')
+  const logB = join(temp,'codex-b.jsonl')
+  const ts = '2026-12-13T10:00:00.000Z'
+  const mkLog = (sid, phrase) => [
+    {timestamp:ts,type:'session_meta',payload:{id:sid,cwd:root,runtime_workspace_roots:[root]}},
+    {timestamp:ts,type:'event_msg',payload:{type:'task_started'}},
+    {timestamp:ts,type:'event_msg',payload:{type:'item_completed',item:{type:'UserMessage',id:'u-'+sid,content:[{type:'text',text:phrase}]}}},
+    {timestamp:ts,type:'event_msg',payload:{type:'task_complete'}}
+  ].map(r=>JSON.stringify(r)).join('\n') + '\n'
+  writeFileSync(logA,mkLog('sid-a','L0_SECRET_PHRASE_ALPHA'))
+  writeFileSync(logB,mkLog('sid-b','L0_SECRET_PHRASE_BETA'))
+
+  const syncApply = (log, taskId, evIds) => {
+    const base = ['session','sync','--host','codex','--source',log,'--boundary','switch','--task',taskId,'--from','0','--ids',evIds.join(',')]
+    const preview = cli(root,[...base,'--dry-run'])
+    return cli(root,[...base,'--apply',preview.digest])
+  }
+  const synA = syncApply(logA,'task-alpha',[e1Fail,e1Pass])
+  const synB = syncApply(logB,'task-beta',[e2Fail,e2Pass])
+
+  // Create wiki (D1 superseded by D2), unapproved note, open handoff on task-alpha, closed handoff on task-beta.
+  const p1 = cli(root,['propose'],0,JSON.stringify({
+    request_id:'p1',task_id:'task-alpha',kind:'lesson',basis:'observed',
+    claim:'초기 실패 원인 기록 v1',evidence_ids:[e1Fail,e1Pass],topics:['실패분석']
+  })).proposal_id
+  const d1 = cli(root,['approve',p1,'--digest',cli(root,['review',p1]).digest]).wiki_id
+  const p2 = cli(root,['propose'],0,JSON.stringify({
+    request_id:'p2',task_id:'task-alpha',kind:'correction',target_id:d1,basis:'observed',
+    claim:'실패 원인 수정 및 재검사 통과 v2',evidence_ids:[e1Fail,e1Pass],topics:['실패분석']
+  })).proposal_id
+  const d2 = cli(root,['approve',p2,'--digest',cli(root,['review',p2]).digest]).wiki_id
+  const pPending = cli(root,['propose'],0,JSON.stringify({
+    request_id:'p-pending',task_id:'task-alpha',kind:'decision',basis:'user_statement',
+    claim:'미승인 후보 결정',evidence_ids:[e1Pass]
+  })).proposal_id
+  const hAlpha = cli(root,['handoff'],0,JSON.stringify({
+    request_id:'h-alpha',task_id:'task-alpha',progress:'알파 진행 중',
+    next_action:'알파 다음 단계 확인',evidence_ids:[e1Fail,e1Pass]
+  })).handoff_id
+  const hBeta = cli(root,['handoff'],0,JSON.stringify({
+    request_id:'h-beta',task_id:'task-beta',progress:'베타 완료',
+    next_action:'베타 종료됨',evidence_ids:[e2Fail,e2Pass]
+  })).handoff_id
+  const closureBeta = cli(root,['close','--task','task-beta','--head',hBeta]).closure_id
+
+  async function openClient(serverArgs) {
+    const client = new Client({name:'test-ep',version:'1'})
+    const transport = new StdioClientTransport({
+      command:process.execPath,args:[entry,'serve',...serverArgs],cwd:root,
+      env:{MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:primary.binding_id,MOONSHOT_MEMORY_TRACE:'file'},
+      stderr:'ignore'
+    })
+    clients.add(client)
+    await client.connect(transport)
+    const call = async (name, args, expectedError) => {
+      const result = await client.callTool({name,arguments:args})
+      const body = JSON.parse(result.content[0].text)
+      if (expectedError) {
+        assert.equal(result.isError,true,JSON.stringify(body))
+        assert.equal(body.code,expectedError)
+        return body
+      }
+      assert.ok(!result.isError,JSON.stringify(body))
+      assert.deepEqual(body,result.structuredContent)
+      const valid = outputs.get(name)
+      assert.ok(valid(body),JSON.stringify(valid.errors))
+      return body
+    }
+    return {client,call,close:async()=>{await client.close();clients.delete(client)}}
+  }
+
+  // Test default serve (Codex/Claude/agy), backward-compatible --episodes-v1, and default serve --qwen.
+  for (const [label, serverArgs, isQwen] of [
+    ['default',[],false],
+    ['compat-episodes-v1',['--episodes-v1'],false],
+    ['qwen-default',['--qwen'],true],
+    ['qwen-compat-episodes-v1',['--qwen','--episodes-v1'],true]
+  ]) {
+    const c = await openClient(serverArgs)
+    const listed = await c.client.listTools()
+    assert.equal(listed.tools.length,6,label)
+    const epTool = listed.tools.find(x=>x.name==='memory_episode_v1')
+    assert.ok(epTool,label)
+    if (isQwen) {
+      assert.deepEqual(Object.keys(epTool.inputSchema.properties),['record_ids'],label)
+      assert.deepEqual(epTool.inputSchema.required,['record_ids'],label)
+      assert.doesNotMatch(epTool.description,/task_id/,label)
+    } else {
+      assert.deepEqual(Object.keys(epTool.inputSchema.properties).sort(),['record_ids','task_id'],label)
+    }
+
+    // 1. Failure workflow without user-supplied task_id: recall -> read -> memory_episode_v1({record_ids}).
+    const recalled = await c.call('memory_recall',{query:'실패분석'})
+    assert.deepEqual(recalled.wiki.map(w=>w.id),[d2],label)
+    const epByChecks = await c.call('memory_episode_v1',{record_ids:[e1Fail,e1Pass]})
+    assert.equal(epByChecks.schema_version,1,label)
+    assert.equal(epByChecks.task_id,'task-alpha',label)
+    assert.equal(epByChecks.result,'passed',label)
+    assert.deepEqual(epByChecks.checks,[{id:e1Fail,observed:'failed'},{id:e1Pass,observed:'passed'}],label)
+    assert.equal(epByChecks.source_ids.length,1,label)
+    assert.ok(!JSON.stringify(epByChecks).includes('L0_SECRET_PHRASE_ALPHA'),label)
+    assert.ok(!JSON.stringify(epByChecks).includes(synA.session_key),label)
+
+    // Same task resolved via approved current wiki or open handoff from memory_resume.
+    const epByWiki = await c.call('memory_episode_v1',{record_ids:[d2]})
+    assert.deepEqual(epByWiki,epByChecks,label)
+    const resumed = await c.call('memory_resume',{})
+    assert.equal(resumed.status,'ready',label)
+    assert.deepEqual(resumed.handoffs.map(h=>h.id),[hAlpha],label)
+    const epByOpenHandoff = await c.call('memory_episode_v1',{record_ids:[hAlpha]})
+    assert.deepEqual(epByOpenHandoff,epByChecks,label)
+
+    // 2. Closed task episode lookup via its recallable evidence works WITHOUT reopening task-beta!
+    const epBeta = await c.call('memory_episode_v1',{record_ids:[e2Fail,e2Pass]})
+    assert.equal(epBeta.task_id,'task-beta',label)
+    assert.ok(!JSON.stringify(epBeta).includes('L0_SECRET_PHRASE_BETA'),label)
+    assert.deepEqual((await c.call('memory_resume',{})).task_ids,['task-alpha'],label)
+
+    // 3. Ambiguous multi-task record_ids strictly refused with CONFLICT.
+    await c.call('memory_episode_v1',{record_ids:[e1Fail,e2Fail]},'CONFLICT')
+    await c.call('memory_episode_v1',{record_ids:[d2,e2Pass]},'CONFLICT')
+
+    // 4. Forbidden IDs strictly excluded (unapproved note, superseded wiki, closed handoff, closure, foreign ID, L0 keys).
+    for (const badId of [pPending,d1,hBeta,closureBeta,eForeign,synA.session_key,epByChecks.source_ids[0],'absent-id']) {
+      await c.call('memory_episode_v1',{record_ids:[badId]},'INVALID_REFERENCE')
+    }
+
+    // 5. Input schema strictness.
+    await c.call('memory_episode_v1',{},'INVALID_INPUT')
+    await c.call('memory_episode_v1',{record_ids:[]},'INVALID_INPUT')
+    await c.call('memory_episode_v1',{record_ids:[e1Fail,e1Fail]},'INVALID_INPUT')
+    await c.call('memory_episode_v1',{task_id:'task-alpha',record_ids:[e1Fail]},'INVALID_INPUT')
+    if (isQwen) {
+      await c.call('memory_episode_v1',{task_id:'task-alpha'},'INVALID_INPUT')
+    } else {
+      assert.deepEqual(await c.call('memory_episode_v1',{task_id:'task-alpha'}),epByChecks,label)
+      assert.deepEqual(await c.call('memory_episode_v1',{task_id:'task-beta'}),epBeta,label)
+    }
+    await c.close()
+  }
+
+  // Close task-alpha too and confirm memory_resume reports none even after episode lookup.
+  cli(root,['close','--task','task-alpha','--head',hAlpha])
+  const afterClose = await openClient([])
+  assert.equal((await afterClose.call('memory_resume',{})).status,'none')
+  assert.equal((await afterClose.call('memory_episode_v1',{record_ids:[e1Pass]})).task_id,'task-alpha')
+  await afterClose.call('memory_episode_v1',{record_ids:[hAlpha]},'INVALID_REFERENCE')
+  assert.equal((await afterClose.call('memory_resume',{})).status,'none')
+  await afterClose.close()
+
+  // Legacy 5-tool client mode (--v1-only and --qwen --v1-only) and invalid flag rejection.
+  for (const [args,isQwen] of [[['--v1-only'],false],[['--qwen','--v1-only'],true]]) {
+    const legacy = await openClient(args)
+    const listed = await legacy.client.listTools()
+    assert.equal(listed.tools.length,5)
+    assert.ok(!listed.tools.some(x=>x.name==='memory_episode_v1'))
+    if (isQwen) {
+      assert.deepEqual(Object.keys(listed.tools.find(x=>x.name==='memory_recall').inputSchema.properties),['query'])
+    }
+    await legacy.call('memory_episode_v1',{record_ids:[e1Pass]},'INVALID_INPUT')
+    await legacy.close()
+  }
+  for (const badArgs of [['--episodes-v1','--v1-only'],['--v1-only','--qwen'],['--unknown-flag']]) {
+    const bad = await openClient(badArgs)
+    await bad.call('memory_resume',{},'UNBOUND')
+    await bad.close()
+  }
 })

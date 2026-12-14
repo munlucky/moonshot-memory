@@ -94,7 +94,9 @@ test('versioned installation, reversible activation, installed stdio and six iso
   try {
     await client.connect(new StdioClientTransport({command:process.execPath,args:[entry,'serve',first.binding.binding_id],
       cwd:first.cwd,env:{MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:''}}))
-    assert.equal((await client.listTools()).tools.length,5)
+    const defaultTools=(await client.listTools()).tools
+    assert.equal(defaultTools.length,6)
+    assert.ok(defaultTools.some(t=>t.name==='memory_episode_v1'))
     assert.equal((await client.callTool({name:'memory_resume',arguments:{}})).structuredContent.status,'none')
   } finally {await client.close()}
   async function pilot({cwd,candidates,sha}) {
@@ -167,7 +169,9 @@ test('versioned installation, reversible activation, installed stdio and six iso
     await qwen.connect(new StdioClientTransport({...moonmem,cwd:first.cwd,
       env:{...moonmem.env,MOONSHOT_MEMORY_BINDING:first.binding.binding_id}}))
     const {tools}=await qwen.listTools()
+    assert.equal(tools.length,6)
     assert.deepEqual(Object.keys(tools.find(t=>t.name==='memory_recall').inputSchema.properties),['query'])
+    assert.deepEqual(Object.keys(tools.find(t=>t.name==='memory_episode_v1').inputSchema.properties),['record_ids'])
     const hits=await qwen.callTool({name:'memory_recall',arguments:{query:first.candidates[0].topic}})
     const id=hits.structuredContent.wiki[0].id
     assert.equal(id,ids[0][0])

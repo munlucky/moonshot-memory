@@ -1,5 +1,6 @@
-import { join, resolve } from 'node:path'
-import { unlinkSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
+import { existsSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
@@ -12,7 +13,40 @@ function clean(root:string) {
     'DIRTY_CHECKOUT',3)
 }
 
-function target(root:string, remote:string) {
+const implementation = fileURLToPath(new URL('../../../',import.meta.url))
+
+function endpoint(root:string, address:string) {
+  if (!isAbsolute(address)) {
+    if (/^file:\/\//i.test(address)) address = fileURLToPath(address)
+    else {
+      const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.+)$/.exec(address)
+      const url = scp ? new URL('ssh://'+scp[1]+'/'+scp[2]) : URL.parse(address)
+      if (url) {
+        const port = url.protocol==='ssh:' && url.port==='22' ? '' : url.port
+        return ['git',url.hostname.toLowerCase(),port,url.pathname.replace(/\/$/,'').replace(/\.git$/,'')].join('|')
+      }
+    }
+  }
+  const path = resolve(root,address)
+  const canonical = existsSync(path) ? realpathSync.native(path) : path
+  return process.platform==='win32' ? canonical.toLowerCase() : canonical
+}
+
+function separate(root:string, url:string, project:string) {
+  const selected = endpoint(root,url)
+  for (const source of new Set([implementation,project])) {
+    if (!existsSync(join(source,'.git'))) continue
+    requireThat(selected!==endpoint(source,'.') && selected!==endpoint(source,'.git'),'INVALID_REMOTE',3)
+    if (!git(source,'remote').split(/\r?\n/).includes('origin')) continue
+    for (const flags of [[],['--push']]) {
+      const urls = git(source,'remote','get-url',...flags,'--all','origin')
+      for (const address of urls.split(/\r?\n/))
+        requireThat(selected!==endpoint(source,address),'INVALID_REMOTE',3)
+    }
+  }
+}
+
+function target(root:string, remote:string, project:string) {
   requireThat(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(remote))
   const branch = git(root,'branch','--show-current')
   requireThat(branch,'INVALID_CHECKOUT',3)
@@ -21,13 +55,14 @@ function target(root:string, remote:string) {
   const url = git(root,'remote','get-url','--all',remote)
   requireThat(url && !/[\r\n]/.test(url) && url === git(root,'remote','get-url','--push','--all',remote),
     'INVALID_REMOTE',3)
+  separate(root,url,project)
   const destination = inputDigest('remote',[root,remote,url,ref])
-  return {root,remote,branch,ref,head,destination}
+  return {root,remote,branch,ref,head,destination,project}
 }
 
 type Target = ReturnType<typeof target>
 function unchanged(t:Target) {
-  const now = target(t.root,t.remote)
+  const now = target(t.root,t.remote,t.project)
   requireThat(t.head===now.head && t.destination===now.destination,'CONFLICT',3)
   clean(t.root)
 }
@@ -106,7 +141,7 @@ export function send(binding:Binding, path:string, remote:string, ids:string[], 
   requireThat(dry !== (digest!==undefined))
   const root = checkout(binding,path)
   clean(root)
-  const t = target(root,remote)
+  const t = target(root,remote,binding.root)
   const preview = withProject(binding,p=>previewPacket(p,ids,root))
   const expected = inputDigest('send',[preview.digest,t.destination,t.head])
   const scope = {remote,branch:t.branch,head:t.head,packet_id:preview.manifest.packet_id}
@@ -126,7 +161,7 @@ export function receive(binding:Binding, path:string, remote:string, trust?:stri
   requireThat(trust!=='')
   const root = checkout(binding,path)
   clean(root)
-  const t = target(root,remote)
+  const t = target(root,remote,binding.root)
   const head = fetchTip(t)
   advance(t,head)
   const result = withProject(binding,p=>importPackets(p,root,trust,{head,destination:t.destination}))

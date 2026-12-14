@@ -5,7 +5,7 @@ import { relative, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createZstdDecompress } from 'node:zlib'
 import { Fault, hash, requireThat } from '../../domain/records.js'
-import { selectEvents, type SessionBatch } from '../../domain/session.js'
+import { selectEvents, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
 import { fingerprint, stamp } from '../../store/recall-catalog.js'
 import { Codex } from './codex.js'
@@ -13,13 +13,38 @@ import { Messages } from './messages.js'
 import { object } from './transcript.js'
 
 const maxLine=8*1024*1024
-const maxDecoded=64*1024*1024
+export const maxDecoded=64*1024*1024
+
+export const agyReasons={cli:'AGY_CLI_NO_READ_ONLY_EXPORT',app:'AGY_APP_NO_READ_ONLY_EXPORT'}
+
+export type ReadMetrics={
+  mode:'full'|'incremental'
+  read_bytes:number
+  elapsed_ms:number
+  fallback_reason?:string
+}
+export type IncrementalCheckpoint={
+  cursor:{format:'jsonl'|'zstd'|'db',position:number,fingerprint:string}
+  parser:ParserContext
+  start:number
+  fileIdHash?:string
+}
+
+async function readExact(file:FileHandle,buf:Buffer,position:number) {
+  let offset=0
+  while (offset<buf.length) {
+    const {bytesRead}=await file.read(buf,offset,buf.length-offset,position+offset)
+    requireThat(bytesRead>0,'SOURCE_CHANGED')
+    offset+=bytesRead
+  }
+}
 
 // Explicit local file only. No discovery by cwd, directory slug or git remote.
 export async function readSource(binding:Binding,host:SessionBatch['host'],source:string,prior?:{bytes:number,digest:string}) {
+  const startedAt=performance.now()
   if (host==='agy') {
     requireThat(source==='cli'||source==='app','UNSUPPORTED_SOURCE')
-    throw new Fault(source==='cli'?'AGY_CLI_NO_READ_ONLY_EXPORT':'AGY_APP_NO_READ_ONLY_EXPORT')
+    throw new Fault(agyReasons[source])
   }
   const path=resolve(source)
   const compressed=/\.jsonl\.zst$/i.test(path)
@@ -68,7 +93,8 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
     if (prior) requireThat(prefix!.digest('hex')===prior.digest,'SOURCE_CHANGED')
     const parsed=parser.result()
     const sourceDigest=digest.digest('hex')
-    const batch:SessionBatch={project_id:binding.project_id,host,session_id:parsed.session_id,start:0,
+    const batch:SessionBatch={project_id:binding.project_id,host,session_id:parsed.session_id,
+      session_key:parsed.session_key,start:0,
       cursor:compressed?{format:'zstd',position:lines,fingerprint:sourceDigest}:
         {format:'jsonl',position:bytes-pending.length,fingerprint:hash(tail)},events:parsed.events}
     const selected=selectEvents(binding.project_id,batch)
@@ -79,17 +105,159 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
       if (event.masking==='held') held++
       if (event.masking==='masked') masked++
     }
+    const fileId=[stat.dev,stat.ino].join(':')
     const report={status:'preview',host,format:batch.cursor.format,origin_device:'unknown',
       terminal_turn:parsed.terminal_turn && !pending.length,source_bytes:Number(stat.size),
       decoded_bytes:bytes,pending_bytes:pending.length,lines,events:selected.events.length,
       ignored:parsed.ignored,duplicates:parsed.duplicates,held,masked,roles}
-    return {batch,sourceDigest,report,mark,fileId:[stat.dev,stat.ino].join(':')}
+    const metrics:ReadMetrics={mode:'full',read_bytes:compressed?Number(stat.size):bytes,
+      elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
+    return {batch,sourceDigest,report,mark,fileId,fileIdHash:hash(fileId),
+      session_key:parsed.session_key,unknownParent:parsed.unknownParent,
+      parser:compressed?undefined:parsed.parser,metrics}
   } catch (e) {
     if (e instanceof Fault) throw e
     if (e instanceof SyntaxError || (e as NodeJS.ErrnoException).code==='ERR_ENCODING_INVALID_ENCODED_DATA')
       throw new Fault('INVALID_JSONL')
     throw new Fault(compressed?'ZSTD_READ_FAILED':'SOURCE_READ_FAILED')
   } finally {await file?.close()}
+}
+
+// Verify confirmed byte offset + trailing 4 KiB window hash + parser context before
+// reading only newly appended JSONL bytes. Never applies byte offsets to zstd/db/agy.
+export async function readIncremental(
+  binding:Binding,host:SessionBatch['host'],source:string,checkpoint?:IncrementalCheckpoint
+) {
+  const startedAt=performance.now()
+  if (host==='agy') {
+    requireThat(source==='cli'||source==='app','UNSUPPORTED_SOURCE')
+    throw new Fault(agyReasons[source])
+  }
+  const path=resolve(source)
+  const compressed=/\.jsonl\.zst$/i.test(path)
+  requireThat(/\.jsonl$/i.test(path) || compressed && host==='codex','UNSUPPORTED_FORMAT')
+  const fallback=async (reason?:string)=>{
+    const full=await readSource(binding,host,source)
+    return {
+      ...full,
+      cursor:full.batch.cursor,
+      metrics:{...full.metrics,elapsed_ms:Number((performance.now()-startedAt).toFixed(3)),
+        ...(reason?{fallback_reason:reason}:{})} as ReadMetrics
+    }
+  }
+  if (compressed || !checkpoint || checkpoint.cursor.format!=='jsonl' || checkpoint.parser.host!==host) {
+    return fallback(compressed?'NON_JSONL':!checkpoint?'NO_CHECKPOINT':'INCOMPATIBLE_CHECKPOINT')
+  }
+  let file:FileHandle|undefined
+  let fallbackReason:string|undefined
+  try {
+    requireThat(!relative(path,realpathSync.native(path)),'UNSAFE_SOURCE')
+    const mark=stamp(path)
+    file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW))
+    const stat=await file.stat({bigint:true})
+    requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
+    const fileId=[stat.dev,stat.ino].join(':')
+    const fileIdHash=hash(fileId)
+    const pos=checkpoint.cursor.position
+    if (checkpoint.fileIdHash && checkpoint.fileIdHash!==fileIdHash) {
+      fallbackReason='FILE_REPLACED'
+    } else if (stat.size<BigInt(pos)) {
+      fallbackReason='TRUNCATED'
+    } else {
+      let readBytes=0
+      const windowStart=Math.max(0,pos-4096)
+      const windowLen=pos-windowStart
+      let tail:Buffer=Buffer.alloc(0)
+      if (windowLen>0) {
+        const windowBuf=Buffer.alloc(windowLen)
+        await readExact(file,windowBuf,windowStart)
+        readBytes+=windowLen
+        if (windowBuf[windowLen-1]!==10 || hash(windowBuf)!==checkpoint.cursor.fingerprint) {
+          fallbackReason='TAIL_HASH_MISMATCH'
+        } else {
+          tail=windowBuf
+        }
+      } else if (checkpoint.cursor.fingerprint!==hash(Buffer.alloc(0))) {
+        fallbackReason='TAIL_HASH_MISMATCH'
+      }
+      if (!fallbackReason) {
+        const parser=host==='codex'
+          ? new Codex(binding,checkpoint.parser)
+          : new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path),checkpoint.parser)
+        let pending=Buffer.alloc(0),newBytes=0,lines=0
+        const decoder=new TextDecoder('utf8',{fatal:true})
+        if (stat.size>BigInt(pos)) {
+          const input=file.createReadStream({start:pos,autoClose:false})
+          for await (const rawChunk of input) {
+            const chunk=Buffer.isBuffer(rawChunk)?rawChunk:Buffer.from(rawChunk)
+            readBytes+=chunk.length
+            newBytes+=chunk.length
+            requireThat(pos+newBytes<=maxDecoded,'SOURCE_TOO_LARGE')
+            const data=Buffer.concat([pending,chunk])
+            let start=0,end
+            while ((end=data.indexOf(10,start))>=0) {
+              requireThat(end-start<=maxLine,'LINE_TOO_LARGE')
+              const line=decoder.decode(data.subarray(start,end))
+              start=end+1
+              if (!line.trim()) continue
+              const row=object(JSON.parse(line))
+              requireThat(typeof row.type==='string','INVALID_ROW')
+              if (row.project_id!==undefined) requireThat(row.project_id===binding.project_id,'PROJECT_MISMATCH')
+              parser.accept(row)
+              lines++
+            }
+            if (start) tail=Buffer.concat([tail,data.subarray(Math.max(0,start-4096),start)]).subarray(-4096)
+            pending=data.subarray(start)
+            requireThat(pending.length<=maxLine,'LINE_TOO_LARGE')
+          }
+        }
+        requireThat(fingerprint(await file.stat({bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
+        let parsed:ReturnType<typeof parser.result>
+        try {
+          parsed=parser.result(true)
+        } catch (error) {
+          if (error instanceof Fault && error.code==='RECONCILE_REQUIRED') {
+            fallbackReason='PARSER_RECONCILE'
+            parsed=undefined as never
+          } else throw error
+        }
+        if (!fallbackReason) {
+          const nextCursor={format:'jsonl' as const,position:pos+newBytes-pending.length,fingerprint:hash(tail)}
+          const batch:SessionBatch|undefined=parsed.events.length?{
+            project_id:binding.project_id,host,
+            ...(parsed.session_id?{session_id:parsed.session_id}:{}),
+            session_key:parsed.session_key,start:checkpoint.start,
+            previous:checkpoint.cursor.fingerprint,cursor:nextCursor,events:parsed.events
+          }:undefined
+          const roles:Record<string,number>={}
+          let held=0,masked=0
+          if (batch) {
+            const selected=selectEvents(binding.project_id,batch)
+            for (const event of selected.events) {
+              roles[event.role]=(roles[event.role]??0)+1
+              if (event.masking==='held') held++
+              if (event.masking==='masked') masked++
+            }
+          }
+          const report={status:'preview',host,format:'jsonl' as const,origin_device:'unknown',
+            terminal_turn:parsed.terminal_turn && !pending.length,source_bytes:Number(stat.size),
+            decoded_bytes:pos+newBytes,pending_bytes:pending.length,lines,events:parsed.events.length,
+            ignored:parsed.ignored,duplicates:parsed.duplicates,held,masked,roles}
+          const metrics:ReadMetrics={mode:'incremental',read_bytes:readBytes,
+            elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
+          return {batch,sourceDigest:undefined,report,mark,fileId,fileIdHash,
+            session_key:parsed.session_key,unknownParent:parsed.unknownParent,
+            parser:parsed.parser,cursor:nextCursor,metrics}
+        }
+      }
+    }
+  } catch (e) {
+    if (e instanceof Fault) throw e
+    if (e instanceof SyntaxError || (e as NodeJS.ErrnoException).code==='ERR_ENCODING_INVALID_ENCODED_DATA')
+      throw new Fault('INVALID_JSONL')
+    throw new Fault('SOURCE_READ_FAILED')
+  } finally {await file?.close()}
+  return fallback(fallbackReason)
 }
 
 export async function scanSource(binding:Binding,host:SessionBatch['host'],source:string) {
@@ -101,11 +269,11 @@ export async function scanSource(binding:Binding,host:SessionBatch['host'],sourc
 
 export async function migrateSource(binding:Binding,host:SessionBatch['host'],source:string,apply?:string) {
   try {
-    const {batch,report,sourceDigest,mark}=await readSource(binding,host,source)
+    const {batch,report,sourceDigest,mark,parser}=await readSource(binding,host,source)
     requireThat(report.terminal_turn,'INCOMPLETE_TURN',3)
     const {importSession}=await import('../../store/sessions.js')
     const scope=hash(JSON.stringify([resolve(source),mark,sourceDigest,report]))
-    const result=importSession(binding,batch,scope,apply)
+    const result=importSession(binding,batch,scope,apply,parser)
     return {...report,...result,source_duplicates:report.duplicates,source_held:report.held,
       source_masked:report.masked,duplicates:report.events-result.added}
   } catch (error) {
