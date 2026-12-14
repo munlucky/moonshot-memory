@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { bind } from '../dist/store/bindings.js'
-import { withProject } from '../dist/store/project.js'
+import { Project, withProject } from '../dist/store/project.js'
 import { withQuery } from '../dist/store/recall-index.js'
-import { propose, review, approve } from '../dist/domain/knowledge.js'
+import { propose, review, approve, pendingReviews } from '../dist/domain/knowledge.js'
 import { recall, read } from '../dist/retrieval/query.js'
 import { handoff, resume } from '../dist/domain/handoffs.js'
 import { enableSync, reconcileBoundaries, runSync } from '../dist/adapters/sessions/sync.js'
@@ -480,7 +480,13 @@ test('imported Relay checks link to L1 episodes and lesson candidates while keep
   const rec1=reconcileBoundaries(b,{now:Date.parse('2026-12-13T06:00:00.000Z')})
   assert.equal(rec1.recovered,1)
   assert.equal(rec1.events[0].boundary,'idle')
-  assert.deepEqual(snapshotV1(),before)
+  assert.equal(rec1.proposal_ids.length,1)
+  const [lesson]=rec1.proposal_ids
+  const after=snapshotV1()
+  assert.deepEqual(Object.keys(after).filter(k=>!(k in before)),['notes/'+lesson+'.json'])
+  delete after['notes/'+lesson+'.json']
+  assert.deepEqual(after,before)
+  assert.equal(withProject(b,p=>review(p,lesson)).category,'lesson')
 
   const ep=transaction(b,false,p=>episode(p,'relay-task'))
   assert.deepEqual(ep.evidence_ids,[timeoutCheck.record.id,passCheck.record.id])
@@ -634,14 +640,16 @@ test('deterministic local candidate discovery handles decision-only spans, NFKC 
   // Never auto-approved.
   assert.equal(withQuery(b,p=>recall(p,{query:'JSON'})).wiki.length,0)
 
-  // Exact NFKC+whitespace duplicate on re-run produces 0 new proposals.
+  // Same normalized claim from another session is independent. Replay of that event is exact.
   const skDup=storeSession(b,batch([
     event('앞으로\u3000JSON  출력만   유지하기로 결정한다',{observed_at:'2026-12-13T08:01:00.000Z'})
   ],{session_id:'dec-dup'})).session_key
   const dupRun=apply('policy-task',{ranges:[{session_key:skDup,first_seq:0,last_seq:0}],discover:true})
-  assert.equal(dupRun.proposal_ids.length,0)
-  assert.equal(dupRun.skipped_duplicates.length,1)
-  assert.equal(dupRun.skipped_duplicates[0].duplicate,savedDec.proposal_id)
+  assert.equal(dupRun.proposal_ids.length,1)
+  assert.notEqual(dupRun.proposal_id,savedDec.proposal_id)
+  const repeated=apply('policy-task',{ranges:[{session_key:skDup,first_seq:0,last_seq:0}],discover:true})
+  assert.equal(repeated.proposal_ids.length,0)
+  assert.equal(repeated.skipped_duplicates[0].duplicate,dupRun.proposal_id)
 
   // Approve decision wiki -> becomes visible in recall.
   const decWikiId=withProject(b,p=>{
@@ -736,6 +744,8 @@ test('deterministic local candidate discovery handles decision-only spans, NFKC 
   const withHistory=withQuery(b,p=>recall(p,{query:'JSON',include_superseded:true})).wiki
   assert.equal(withHistory.find(w=>w.id===decWikiId)?.review,'superseded')
   assert.equal(withHistory.find(w=>w.id===corrWikiId)?.review,'approved')
+  const repeatedCorrection=apply('policy-task',{ranges:[{session_key:skCorr,first_seq:0,last_seq:0}],evidence_ids:[verifyFix],discover:true})
+  assert.deepEqual(repeatedCorrection.proposal_ids,[])
 })
 
 test('labeled positive/negative candidate evaluation suite reports hits, misses, false positives, zero auto-approval and zero misattributed sources',t=>{
@@ -880,4 +890,151 @@ test('resolveEpisodeTask and episodeSummaryByRecords enforce single-task resolut
   // Verify episode lookup did not reopen task-2 or mutate handoffs.
   const resumed=withQuery(b,p=>resume(p,{}))
   assert.deepEqual(resumed.task_ids,['task-1'])
+})
+
+test('automatic discovery recovers after L2 commit without repeating the lesson',t=>{
+  const {b,event,batch,root}=fixture(t)
+  const task='recover-lesson'
+  const ids=[1,0].map(exit=>check(b,task,[],[process.execPath,'-e','process.exit('+exit+')']).evidence_id)
+  const {session_key}=storeSession(b,batch([
+    event('캐시 복구',{task_id:task}),
+    event('변경: 캐시 재생성',{role:'assistant'})
+  ]))
+  const input={ranges:[{session_key,first_seq:0,last_seq:1}],evidence_ids:ids}
+  const saved=derive(b,task,input,derive(b,task,input).digest)
+  const path=join(root,'episodes',saved.episode_id+'.json')
+  const before=fs.readFileSync(path)
+  reconcileBoundaries(b,{dryRun:true})
+  const notes=()=>fs.existsSync(join(root,'notes'))?fs.readdirSync(join(root,'notes')):[]
+  assert.deepEqual(notes(),[])
+  const save=Project.prototype.save
+  const crash=t.mock.method(Project.prototype,'save',function(record){
+    if(record.kind==='note') throw Error('interrupted before note publication')
+    return save.call(this,record)
+  })
+  const interrupted=reconcileBoundaries(b)
+  crash.mock.restore()
+  assert.deepEqual(interrupted.failed.map(f=>f.code),['INDEX_PENDING'])
+  assert.deepEqual(notes(),[])
+  const retry=reconcileBoundaries(b)
+  assert.deepEqual(retry.failed,[])
+  assert.equal(retry.recovered,0)
+  assert.equal(notes().length,1)
+  const [id]=retry.proposal_ids
+  assert.deepEqual(new Set(withProject(b,p=>review(p,id)).evidence.map(e=>e.id)),new Set(ids))
+  assert.deepEqual(reconcileBoundaries(b).proposal_ids,[])
+  assert.equal(notes().length,1)
+  assert.deepEqual(fs.readFileSync(path),before)
+})
+
+test('automatic discovery holds ambiguous and unassigned decisions and anchors only the clear user event',t=>{
+  const {b,event,batch,root}=fixture(t)
+  const claim='앞으로 JSON 출력만 유지하기로 결정한다'
+  const {session_key}=storeSession(b,batch([event(claim,{task_id:'policy'}),event('앞으로 YAML 출력으로 통일하기로 결정한다',{role:'assistant'})]))
+  storeSession(b,batch([event('앞으로 XML 출력만 유지하기로 결정한다',{task_id:'other'}),
+    event('task_id=other task_id=policy',{role:'assistant'})],{session_id:'mixed'}))
+  storeSession(b,batch([event('앞으로 CSV 출력만 유지하기로 결정한다')],{session_id:'unknown'}))
+  storeSession(b,batch([event('앞으로 HTML 출력만 유지하기로 결정한다'),
+    event('task_id=guessed',{role:'assistant'})],{session_id:'guess'}))
+  const result=reconcileBoundaries(b)
+  assert.deepEqual(result.failed,[])
+  assert.equal(result.proposal_ids.length,1)
+  assert.deepEqual(result.held.map(x=>x.reason).sort(),['AMBIGUOUS_TASK','MISSING_TASK','MISSING_TASK'])
+  const rev=withProject(b,p=>review(p,result.proposal_ids[0]))
+  assert.equal(rev.basis,'user_statement')
+  assert.equal(rev.sources[0].session_key,session_key)
+  assert.equal(rev.sources[0].last_seq,0)
+  assert.equal(fs.existsSync(join(root,'episodes')),false)
+  assert.deepEqual(withQuery(b,p=>recall(p,{query:'JSON'})).wiki,[])
+  assert.deepEqual(reconcileBoundaries(b).proposal_ids,[])
+})
+
+test('automatic lesson retains a later passing check beyond the proposal evidence limit',t=>{
+  const {b,event,batch}=fixture(t)
+  const task_id='long-recovery'
+  const ids=Array.from({length:13},(_,i)=>check(b,task_id,[],[process.execPath,'-e','process.exit('+(i<12?1:0)+')']).evidence_id)
+  storeSession(b,batch([event('캐시 복구 점검',{task_id}),...ids.map((evidence_id,i)=>event('tool',{role:'tool',tool_name:'check',task_id,evidence_id,status:i<12?'failed':'passed'}))]))
+  const result=reconcileBoundaries(b)
+  assert.deepEqual(result.failed,[])
+  assert.equal(result.proposal_ids.length,1)
+  const lesson=withProject(b,p=>review(p,result.proposal_ids[0]))
+  assert.deepEqual(lesson.missing,[])
+  assert.ok(lesson.evidence.some(e=>e.id===ids[12]))
+  assert.equal(transaction(b,false,p=>episode(p,task_id)).attempts.length,13)
+  assert.deepEqual(reconcileBoundaries(b).proposal_ids,[])
+})
+
+test('direct and discovered requests share review only for the verified same event in either order',t=>{
+  const {b,event,batch,cli}=fixture(t)
+  for(const first of [true,false]){
+    const task_id=first?'direct-first':'automatic-first'
+    const claim='앞으로 JSON 출력만 유지하기로 결정한다'
+    const origin={host:'codex',session_id:task_id,event_id:'same'}
+    storeSession(b,batch([event(claim,{task_id,event_id:'same'})],{session_id:task_id}))
+    const direct=()=>withProject(b,p=>propose(p,{request_id:task_id,task_id,claim,kind:'decision',
+      basis:'user_statement',event:origin,evidence_ids:[]})).proposal_id
+    if(first) direct()
+    const automatic=reconcileBoundaries(b).proposal_ids
+    assert.equal(automatic.length,1)
+    const id=direct()
+    const queue=cli(['review','--task',task_id])
+    assert.equal(queue.events.filter(e=>e.kind==='note').length,2)
+    assert.equal(queue.pending.length,1)
+    const draft=withProject(b,p=>review(p,id))
+    assert.deepEqual(new Set(draft.proposal_ids),new Set([id,...automatic]))
+    withProject(b,p=>approve(p,id,draft.digest))
+    assert.deepEqual(cli(['review','--task',task_id]).pending,[])
+  }
+})
+
+test('review identity spans all candidates and preserves every differing dimension',t=>{
+  const {b}=fixture(t)
+  const ids=[1,0].map(exit=>check(b,'policy',[],[process.execPath,'-e','process.exit('+exit+')']).evidence_id)
+  withProject(b,p=>{
+    const event={host:'codex',session_id:'s',event_id:'u'}
+    const data={task_id:'policy',kind:'decision',basis:'user_statement',claim:'JSON 유지',event,evidence_ids:ids}
+    const add=(request_id,extra={})=>propose(p,{...data,request_id,...extra}).proposal_id
+    const id=add('first')
+    for(let i=0;i<14;i++) add('similar'+i,{claim:'JSON 유지 '+i})
+    const other=add('exact',{claim:'  ＪＳＯＮ  유지',evidence_ids:[...ids].reverse()})
+    const variants=[{task_id:'other'},{kind:'preference'},{basis:'observed'},{claim:'JSON 금지'},
+      {evidence_ids:[ids[0]]},{event:{...event,event_id:'v'}},{event:{...event,session_id:'other'}},
+      {event:{...event,host:'claude'}},{event:undefined}]
+    variants.forEach((change,i)=>add('variant'+i,change))
+    assert.deepEqual(new Set(review(p,id).proposal_ids),new Set([id,other]))
+    assert.equal(pendingReviews(p).pending.length,15+variants.length)
+  })
+})
+
+test('correction can readopt a prior claim and rejects stale targets and source damage',t=>{
+  const {b,batch,event,root}=fixture(t)
+  const task_id='readopt', claim='앞으로 JSON 출력만 유지하기로 결정한다'
+  const evidence_ids=[check(b,task_id,[],[process.execPath,'-e','process.exit(0)']).evidence_id]
+  const {session_key}=storeSession(b,batch([event(claim,{task_id})]))
+  const ranges=[{session_key,first_seq:0,last_seq:0}]
+  const apply=candidate=>{
+    const input={candidate,ranges,evidence_ids}
+    return derive(b,task_id,input,derive(b,task_id,input).digest).proposal_id
+  }
+  const accept=id=>withProject(b,p=>approve(p,id,review(p,id).digest).wiki_id)
+  const initial=accept(apply({kind:'decision',claim}))
+  const correction=apply({kind:'correction',target_id:initial,claim:'앞으로 XML 출력만 유지하기로 결정한다'})
+  const stale=apply({kind:'correction',target_id:initial,claim:'앞으로 CSV 출력만 유지하기로 결정한다'})
+  const staleDigest=withProject(b,p=>review(p,stale).digest)
+  const latest=accept(correction)
+  const retry={ranges,evidence_ids,candidate:{kind:'correction',target_id:initial,claim:'앞으로 XML 출력만 유지하기로 결정한다'}}
+  assert.equal(derive(b,task_id,retry).duplicate,latest)
+  assert.throws(()=>derive(b,task_id,{...retry,candidate:{...retry.candidate,claim:'새 정정'}}),/INVALID_REFERENCE/)
+  assert.throws(()=>withProject(b,p=>approve(p,stale,staleDigest)),/CONFLICT/)
+  assert.equal(withProject(b,p=>pendingReviews(p).items.find(r=>r.proposal_id===stale).blocked),'STALE_TARGET')
+  const next=apply({kind:'correction',target_id:latest,claim})
+  const draft=withProject(b,p=>review(p,next))
+  const source=join(root,'sessions',session_key,draft.sources[0].segment_id+'.jsonl')
+  const original=fs.readFileSync(source)
+  fs.appendFileSync(source,' ')
+  assert.throws(()=>withProject(b,p=>approve(p,next,draft.digest)),/CONFLICT/)
+  fs.writeFileSync(source,original)
+  const current=accept(next)
+  assert.deepEqual(withQuery(b,p=>recall(p,{query:'JSON'})).wiki.map(r=>r.id),[current])
+  assert.equal(withQuery(b,p=>read(p,{ids:[initial]})).records[0].review,'superseded')
 })

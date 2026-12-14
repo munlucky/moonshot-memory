@@ -9,6 +9,7 @@
 | 결정의 소유자 | 적용 범위 |
 |---|---|
 | 이 문서 | 제품 범위, 책임, 저장 및 검색, 구현 순서, 출시 판단 |
+| [설치 이후 라이프사이클](sot/LIFECYCLE.md) | 후속 변경의 열 목표, 10절 인수 항목과 사용자 개입 측정. [조사와 기준판 감사](../research/lifecycle-baseline.ko.md)는 근거 자료다 |
 | [MCP 계약](sot/mcp-tools.v1.json) | v1 핵심 도구 5개의 JSON Schema 2020-12 입출력 계약. 기본 `serve`는 여기에 버전이 명시된 `memory_episode_v1`을 함께 노출하고 `--v1-only`는 구버전 5도구 전용 모드를 제공한다. [Qwen 전용 조회](sot/CLIENTS.md)는 같은 계약의 필수 입력만 노출하고 검증한다 |
 | [클라이언트·도구 동작](sot/CLIENTS.md) | 연결, 세션 바인딩, 부작용, 오류, 네 CLI의 수용 테스트 |
 | [Relay 연동 및 시나리오](sot/RELAY.md) | 실행 상태 출처, 추출 허용 목록, 분기별 기대 결과 |
@@ -34,8 +35,9 @@ research/는 조사 이력이다. v0 스키마, 전역 MEMORY.md, 직접 경로 
 
 ```text
 moonmem init
-moonmem bind --project <id> --root <checkout>
+moonmem bind [--root <checkout>] [--project <id>]
 moonmem doctor
+moonmem setup [--diagnose]
 moonmem setup <codex|claude|agy|qwen> [--dry-run | --apply <digest> | --restore <digest> | --diagnose]
 moonmem launch <codex|claude|agy|qwen>
 moonmem serve [--qwen] [--episodes-v1 | --v1-only] [binding-id]
@@ -45,7 +47,9 @@ moonmem resume --task T1
 moonmem recall
 moonmem read
 moonmem propose
-moonmem close --task T1 --head <handoff-id>
+moonmem close --task T1 [--head <handoff-id>]
+moonmem status [--environment <sha256>]
+moonmem review [--environment <sha256>]
 moonmem relay import --run <run-id> --task T1
 moonmem review --task T1
 moonmem review <proposal-id>
@@ -65,10 +69,13 @@ moonmem session import --host <codex|claude|qwen> --source <종료 파일> --dry
 moonmem session import --host <같은 호스트> --source <같은 파일> --apply <검토한 digest>
 moonmem session batch --source <범위 JSON 파일> [--ids <쉼표로 구분한 session_key>] --dry-run
 moonmem session batch --source <같은 파일> [--ids <같은 선택>] --apply <검토한 digest>
+moonmem session sync start --source <범위 JSON 파일> (--dry-run | --apply <digest>)
 moonmem session sync enable --source <범위 JSON 파일> --dry-run
 moonmem session sync enable --source <같은 파일> --apply <검토한 digest>
 moonmem session sync run [--source <같은 파일>] [--interval <초> --cycles <횟수>] [--dry-run]
-moonmem session sync status
+moonmem session sync schedule (--dry-run | --apply <digest>)
+moonmem session sync unschedule (--dry-run | --apply <digest>)
+moonmem session sync status [--diagnose]
 moonmem session sync pause
 moonmem session sync disable
 moonmem session sync --host <codex|claude|qwen> --source <JSONL> [--interval <초> --cycles <횟수>] --dry-run
@@ -91,7 +98,21 @@ moonmem receive --from <checkout> --remote <name> [--trust <digest>]
 `setup qwen`만 `serve --qwen`을 등록한다. 기존 일반 등록이나 다른 설치 경로는 충돌로 보호한다. [설치 전환 절차](sot/ROLLOUT.md)에 따라 이전 설정을 복원한 뒤 새 digest를 확인한다.
 
 init은 로컬 데이터 디렉터리만 만든다.
-bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 같은 프로젝트의 다른 worktree도 각각 등록한다. init, bind, setup, serve를 제외한 명령은 현재 경로에서 가장 가까운 등록 루트를 찾아 사용한다. 일치하지 않으면 중단한다. doctor는 실제 바인딩, Node 버전, FTS5, 파일 접근, 색인 상태를 검사한다. 모든 데이터 명령은 --json을 지원한다. 종료 코드는 성공 0, 잘못된 입력 2, 바인딩·버전 충돌 3, 저장 실패 4다. check는 종료 정보를 정상 저장한 경우 피검사 명령의 성공·실패를 별도 결과 필드와 종료 코드로 전달한다.
+bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 루트 생략 시 Git 최상위 경로를 찾는다. Git worktree 목록에 등록된 실제 루트와 공통 Git 디렉터리가 일치하고 기존 project_id가 하나이면 이를 재사용한다. 등록이 없으면 새 프로젝트를 만든다. 상충하는 귀속이나 독립 Git 저장소에 기존 ID를 강제하는 요청은 거부한다. 명시적인 비 Git 폴더 등록은 유지한다. 일반 명령은 가장 가까운 등록 루트를 찾되 미등록 Git 루트를 넘어가지 않는다. MCP의 명시 ID와 단일 roots 검증은 [클라이언트 계약](sot/CLIENTS.md)을 유지한다.
+
+같은 프로젝트의 다른 worktree도 각각 등록한다. 지속 수집 권한과 위치는 바인딩에 귀속한다. 기존 `collection/sync-state.json`은 기록된 소유자만 사용하고 추가 checkout은 프로젝트 디렉터리의 `sync-<binding_id>.json`을 사용한다. 설치·등록·조회는 수집을 켜지 않는다.
+
+Git 등록 시 bindings.json의 선택 필드 git에 공통 Git 디렉터리와 checkout별 .git 항목의 파일시스템 식별값(장치·파일 번호·생성 시각)을 각각 해시로 저장한다. Git 목록에서 제거한 worktree의 등록과 수집 상태는 보존하되 남은 checkout의 조회와 재등록을 막지 않는다. 같은 경로의 새 폴더·독립 저장소·재생성한 worktree에 이전 바인딩을 적용하지 않는다. 식별값이 달라지면 조회는 UNBOUND, 해당 경로의 명시적 재등록은 CONFLICT다. 새 경로에 만든 같은 Git 계열의 worktree는 새 바인딩으로 등록하고 수집을 별도 승인한다.
+
+기존 식별값 없는 Git 등록은 `bind` 때 현재 목록과 공통 디렉터리를 대조해 확인한 등록만 함께 갱신한다. 빠진 등록은 나중에 같은 경로가 생겨도 자동으로 되살리지 않는다. 이전 형식만 남은 상태에서 이미 같은 경로와 계열로 교체된 checkout은 과거 파일과 대조할 수 없다. 업그레이드 후 경로를 재사용하기 전에 기존 checkout에서 등록을 갱신한다.
+
+`session sync start`는 범위 승인과 첫 실행을 함께 검토한다. 미리보기의 first_run, 출처별 파일 수·바이트·접근 불가 수, 지원 변경과 예약 유지 여부를 확인한다. 검토값에 입력 목록과 파일 지문을 포함한다. 적용하면 기존 enable 경로로 승인하고 runSync를 한 번 호출한다. enable은 기존처럼 범위만 승인한다. 서로의 검토값은 거부한다. 첫 실행이 중단돼도 동의와 확정 L0는 유지되므로 status로 확인하고 run으로 복구한다.
+
+Windows의 [예약 절차](sot/ROLLOUT.md)는 별도 동의를 요구한다. 수동·최초·예약 실행이 runSync와 체크포인트를 공유한다. 예약은 본래 설치본·홈·바인딩을 대조하고 범위 변경 시 재승인하지 않는다. 예약 해제는 수동 권한을 유지한다. 출처 읽기 도중 중지되면 저장 트랜잭션 안에서 승인을 재확인해 추가 쓰기를 막는다.
+
+status의 approval은 활성·중지·해제·재승인 필요를 구분한다. last_run_at과 last_success_at은 수집 단계 시각이다. collection에 실행 경로와 신규·보류·부분 건수를 기록한다. 수집 위치를 확정할 때 derivation을 pending으로 두고 경계 처리 후 성공·실패·충돌과 마지막 파생 성공 시각을 별도로 기록한다. 파생 실패는 확정된 수집을 되돌리지 않는다. 이전 상태에 단계별 결과가 없으면 unknown 또는 not_run이다. next는 다음 운영 조치이며 작업 인계와 무관하다.
+
+doctor는 실제 바인딩, Node 버전, FTS5, 파일 접근, 색인 상태를 검사한다. 모든 데이터 명령은 --json을 지원한다. 종료 코드는 성공 0, 잘못된 입력 2, 바인딩·버전 충돌 3, 저장 실패 4다. check는 종료 정보를 정상 저장한 경우 피검사 명령의 성공·실패를 별도 결과 필드와 종료 코드로 전달한다.
 
 ### 작업 사건과 검토
 
@@ -156,11 +177,13 @@ Codex·Claude·Qwen·AGY 공통 기본값은 등록 프로젝트 루트에서 �
 
 종료 신호와 프로젝트 귀속을 확인한 단일 JSONL에서는 기존 `session sync --host <호스트> --source <JSONL>`으로 동기화한다. 검토한 옵션을 유지하고 `--dry-run`을 `--apply`와 digest로 교체한다. 기본은 한 번이다. `interval`(1~3600초)과 `cycles`(첫 회 포함 2~86400회)를 함께 지정하면 해당 프로세스에서만 주기 수집한다.
 
-승인한 범위의 반복 수집은 [일괄 탐색](../src/adapters/sessions/discover.ts)의 범위 JSON 파일을 재사용한다. `session sync enable --source <범위 파일> --dry-run`으로 대상 출처와 확장 차이를 확인한 뒤 `--apply <digest>`로 활성화한다. 범위와 파일별 상태는 프로젝트 `collection/sync-state.json`에 보관하며 상주 데몬이나 암묵적 호스트 홈 탐색을 두지 않는다. `session sync status`는 출처별 활성 상태·마지막 성공·보류·부분 건수만 반환한다. `pause`와 `disable` 이후 `session sync run`은 쓰기 0건으로 차단한다. 범위 파일이 바뀌거나 확장되면 `SCOPE_CHANGED`로 중단하며 새 digest로 다시 활성화해야 한다. `session sync run --dry-run`은 원본과 저장소(`L0`·`sync-state.json`·경계 상태)를 변경하지 않고 실행 전체에서 수집 가능한 고유 신규 사건 수(사본 충돌·다중 사이클 중복 제외)를 집계하며, 경계 미리보기는 마지막 사이클에서 확인한 기존 `L0`·`L1` 기록을 기준으로 반환하고 신규 사건에 대한 파생 결과는 포함하지 않는다.
+승인한 범위의 반복 수집은 [일괄 탐색](../src/adapters/sessions/discover.ts)의 범위 JSON 파일을 재사용한다. `session sync enable --source <범위 파일> --dry-run`으로 대상 출처와 확장 차이를 확인한 뒤 `--apply <digest>`로 활성화한다. 범위와 파일별 상태는 3절의 바인딩별 상태 파일에 보관하며 상주 데몬이나 암묵적 호스트 홈 탐색을 두지 않는다. `session sync status`는 출처별 활성 상태·마지막 성공·보류·부분 건수와 3절의 단계별 상태를 반환한다. `pause`와 `disable` 이후 `session sync run`은 쓰기 0건으로 차단한다. 범위 파일이 바뀌거나 확장되면 `SCOPE_CHANGED`로 중단하며 새 digest로 다시 활성화해야 한다. `session sync run --dry-run`은 원본과 저장소(`L0`·`sync-state.json`·경계 상태)를 변경하지 않고 실행 전체에서 수집 가능한 고유 신규 사건 수(사본 충돌·다중 사이클 중복 제외)를 집계하며, 경계 미리보기는 마지막 사이클에서 확인한 기존 `L0`·`L1` 기록을 기준으로 반환하고 신규 사건에 대한 파생 결과는 포함하지 않는다.
 
 Codex·Claude·Qwen 일반 JSONL의 정상 추가는 [증분 리더](../src/adapters/sessions/read.ts)가 저장된 확정 바이트 위치, 직전 최대 4 KiB 구간 해시, 파일 식별 해시와 파서 문맥(세션·부모·도구 호출·턴 상태)을 검증한 뒤 추가된 끝부분만 읽는다. `.jsonl.zst`와 DB·agy 출처에는 JSONL 바이트 오프셋을 쓰지 않는다. [agy CLI·앱](sot/CLIENTS.md)의 추가 전용 기록은 미검증이다. 매번 대상 파일 전체를 읽고 배치와 전체 동기화에서는 관찰한 모든 사본을 쓰기 전에 대조한다. 파일 교체·잘림·재작성·보관 이동·끝 구간 해시 불일치 시 해당 입력을 처음부터 재대조하며 `SOURCE_CHANGED`와 `CONFLICT` 차단을 유지한다. 미완성 줄, UTF-8 분할, 미완료 턴, Claude·Qwen의 이미지 단독 사용자 발화는 `terminal_turn`을 미완료로 두고 확정 위치를 전진하지 않는다. 일반 `recall`·`read`·`resume`은 동기화와 호스트 읽기를 실행하지 않는다.
 
-수동 단일 파일 `--boundary <switch|end|idle>` 옵션은 기존 호환성을 유지하며 L0 저장 후 지정한 순번부터 마지막 사건까지 같은 작업의 검사와 연결한다. 범위 동기화(`session sync run`)는 [경계 복구](../src/adapters/sessions/boundary.ts)로 호스트별 전환(`switch`)·종료(`end`)·장기 유휴(`idle`) 경계와 명시적 작업 연결(`task_id`, 검증된 인계 참조, 실제 `check`·가져온 Relay 검사 참조)을 판별하고 세션별 경계 상태와 [session-links](../src/store/session-links.ts)를 대조한다. 누락된 종료 신호, L0 확정 직후 중단, L2 파생 실패는 다음 동기화에서 미처리 완료 구간만 한 번 복구하며 중복 경험·검사·후보를 만들지 않는다. 경과 시간이나 제목 일치만으로 작업을 닫거나 병합하지 않으며 불명확한 구간과 검사 없는 구간은 L0 전용으로 남긴다. 파생 실패 시 저장한 L0는 보존하며 `handoff`·`closure`·Relay 기록은 변경하지 않는다.
+수동 단일 파일 `--boundary <switch|end|idle>` 옵션은 기존 호환성을 유지하며 L0 저장 후 지정한 순번부터 마지막 사건까지 같은 작업의 검사와 연결한다. 범위 동기화(`session sync run`)는 [경계 복구](../src/adapters/sessions/boundary.ts)로 호스트별 전환(`switch`)·종료(`end`)·장기 유휴(`idle`) 경계와 명시적 작업 연결(`task_id`, 검증된 인계 참조, 실제 `check`·가져온 Relay 검사 참조)을 판별하고 세션별 경계 상태와 [session-links](../src/store/session-links.ts)를 대조한다. 누락된 종료 신호, L0 확정 직후 중단, L2 파생 실패는 다음 동기화에서 미처리 완료 구간만 한 번 복구하며 중복 경험·검사·후보를 만들지 않는다. 경과 시간이나 제목 일치만으로 작업을 닫거나 병합하지 않으며 귀속이 모호한 구간과 귀속 정보가 없는 결정은 L0에 보류한다. boundaries.held에 세션 키·순번과 사유(AMBIGUOUS_TASK, MISSING_TASK, TASK_MISMATCH)를 표시한다. 파생 실패 시 저장한 L0는 보존하며 `handoff`·`closure`·Relay 기록은 변경하지 않는다.
+
+경계 복구 후 작업별로 기존 확정 링크와 새로 복구한 링크에 discover를 적용한다. L2 저장과 후보 저장 사이에 중단돼도 다음 실행에서 기존 링크를 다시 대조한다. 교훈은 실제 실패와 그보다 늦은 성공을 한 쌍으로 참조한다. 전체 검사 이력은 L2에 남긴다. 검사 없는 완료 구간도 작업이 명확하면 실제 사용자 결정만 발화 단위로 제안한다. skipped_no_evidence는 L2를 생략한 구간 수다. boundaries.proposal_ids는 이번 실행의 신규 검토 대상이다. 상태의 derivation.proposed와 held는 마지막 주기의 신규 제안 수와 보류 구간 수다. 검토 전에는 일반 검색에 노출하지 않는다.
 
 ### L1 연결과 L2 재생성
 
@@ -176,7 +199,7 @@ Codex·Claude·Qwen 일반 JSONL의 정상 추가는 [증분 리더](../src/adap
 
 - ranges는 세션별 0 기준 양끝 포함 구간을 최대 128개 받는다. 한 요청에서 선택한 근거는 해당 범위 모두에 연결된다. 구간마다 근거가 다르면 나누어 적용한다. 다른 작업에 배정한 사건이나 타 작업 근거가 섞이면 중단한다. 여러 세션을 같은 작업 ID로 연결할 수 있다. 호스트의 성공 주장은 실제 검사가 아니다.
 - evidence_ids는 같은 프로젝트와 작업의 로컬 check 또는 가져온 Relay 검사 ID를 최대 12개 받는다. 도구 사건에 검증된 근거 ID가 있으면 해당 구간에도 연결한다. 검사 정본은 변경하지 않는다. 같은 ID는 시도 한 건으로 센다.
-- candidate는 선택 사항이며, `discover: true`로 외부 모델 호출이나 원문 외부 전송 없이 로컬 결정적 후보 추출을 미리보기·적용할 수 있다. 문안은 민감정보 검사에 통과해야 한다. decision은 주 세션에서 선별한 공개 실제 사용자 발화(`role=user`, `masking=clear`, 주 세션 한정; Qwen `real_user` 및 Codex `<send_user_message_question_reply>` 응답 포함)에서 지속적 결정만 추출하며 일회성 진행 지시·질문·임시 요청·인용·하위 실행·재개·요약·에이전트 제안·보류/마스킹 본문을 제외한다. 이 경우 L1 근거나 L2 경험 없이도 user_statement 제안을 만들 수 있다. 발화가 실제 결정을 뜻하는지와 요약의 정확성은 review에서 sources로 원문을 대조한다. lesson은 실제 L1 실패(`failed` 또는 `timed_out`)와 더 늦은 성공(`passed`) 쌍을 요구한다. correction은 같은 작업의 미대체 현재 위키 target_id와 검증된 검사 근거가 필요하다. 기존 위키와 제안은 유니코드 NFKC와 공백 정규화 후 문안이 같으면 생략한다. 유사·상반 기존 위키·제안은 자동 병합·자동 승인하지 않고 `derive`와 `review`의 `conflicts` 및 전후 diff로 검토자에게 제시한다.
+- candidate는 선택 사항이며, `discover: true`로 외부 모델 호출이나 원문 외부 전송 없이 로컬 결정적 후보 추출을 미리보기·적용할 수 있다. 문안은 민감정보 검사에 통과해야 한다. decision은 주 세션에서 선별한 공개 실제 사용자 발화(`role=user`, `masking=clear`, 주 세션 한정; Qwen `real_user` 및 Codex `<send_user_message_question_reply>` 응답 포함)에서 지속적 결정만 추출하며 일회성 진행 지시·질문·임시 요청·인용·하위 실행·재개·요약·에이전트 제안·보류/마스킹 본문을 제외한다. 이 경우 L1 근거나 L2 경험 없이도 user_statement 제안을 만들 수 있다. 발화가 실제 결정을 뜻하는지와 요약의 정확성은 review에서 sources로 원문을 대조한다. lesson은 실제 L1 실패(`failed` 또는 `timed_out`)와 더 늦은 성공(`passed`) 쌍을 요구한다. correction은 같은 작업의 미대체 현재 위키 target_id와 검증된 검사 근거가 필요하다. 같은 세션 요청의 재실행은 기존 ID를 반환한다. 검토 중복은 아래 검토 단위에 따라 판단한다. 유사·상반 기존 위키·제안은 자동 병합·자동 승인하지 않고 `derive`와 `review`의 `conflicts` 및 전후 diff로 검토자에게 제시한다.
 - derive는 기존 propose로 대기 제안만 만든다. review와 approve에서 출처 유실과 변경을 확인한다. 승인은 기존 CLI에서 검토한 버전에만 수행한다. 세션에서 파생한 제안과 위키는 moonmem-session으로 표시한다. 발췌가 포함될 수 있어 해당 위키도 공유에서 제외한다.
 - session-links는 L0와 함께 백업할 로컬 연결 정본이다. L2는 실제 근거가 있는 작업에서 생성한다. 추출 버전(`extractor_version`)과 구간별 `input_digest`로 변경 구간만 증분 재계산하며, sources와 최상위 요약에 묶음별 순번·SHA-256과 함께 일반 한국어·영어 대화에서 근거가 확인된 목표(`goal`), 변경(`changes`), 남은 일(`remaining`)을 segment/seq 출처와 함께 320자까지 기록한다. 미확인 항목은 비워 두고 마스킹·보류·하위 실행 본문은 사용하지 않는다. attempts와 failures(`failed`·`timed_out`)는 실제 L1 검사 결과이며 result는 마지막 검사 상태다. 대화의 성공 주장으로 L1 검사를 생성하거나 인계·종료를 만들지 않는다.
 - session episode는 해당 작업의 구간과 근거를 대조한 뒤 로컬에서만 반환한다. 입력 해시와 추출 버전이 같은 구간은 재사용한다. processed는 재계산한 구간 수다. 색인이 유실되면 reindex로 기존 기록과 로컬 연결을 복구한다. L2가 없거나 손상되면 derive에 빈 객체 `{}`를 넣고 미리보기 후 적용한다. 호스트나 모델을 호출하지 않으며 기존 승인·정정 이력을 유지한다.
@@ -196,6 +219,13 @@ Codex·Claude·Qwen 일반 JSONL의 정상 추가는 [증분 리더](../src/adap
 | relay_snapshot | run_id, as_of, phase, status, landed와 [Relay 허용 필드](sot/RELAY.md). 인용한 실행 기록은 evidence로 연결 |
 
 공통 refs는 [DDL](sot/index.sql)의 relation을 따른다. 해시는 SHA-256 소문자 hex다. 파일 무결성은 직렬화한 원본 바이트, 요청 중복 검사는 도구명과 스키마 검증 후 키를 재귀 정렬한 공백 없는 UTF-8 JSON으로 계산한다. 누락된 배열은 빈 배열로 정규화한다. 승인 digest는 제안 파일 해시, 순서가 고정된 근거 ID와 실제 해시, 대상 위키 해시, 승인할 본문을 포함한다. 출처가 바뀌면 재검토한다. 직접 수정된 위키는 검토 대상이며 자동 승인하지 않는다.
+
+### 프로젝트 상태와 검토 단위
+
+- `status`는 프로젝트의 세션·사건·검사·경험·검토 대기·현재 및 대체 위키 수와 열린 독립 인계 ID를 표시한다. sync는 현재 checkout의 동의·수집·파생·예약 상태다. 검사 이력 observed와 현재 대조 comparison을 구분한다. status, review, recall, read, resume에서 환경을 대조하려면 --environment에 SHA-256을 준다. MCP 입력은 유지한다.
+- 인자 없는 `review`는 프로젝트 전 작업의 대기 대표 ID(pending)와 검토 자료(items)를 반환한다. proposal_ids에서 각 원본을 확인한다. `review --task T1`은 모든 사건과 같은 기준의 대기 ID를 반환한다. `review ID`에서 출처와 문안 차이, 관련 기록과 상반 주장까지 대조한다. 사용자가 선택한 원본의 ID와 digest로 승인한다.
+- 요청 멱등성은 원문 입력과 request_id로 판단한다. 검토는 프로젝트·작업·종류·basis·NFKC 및 공백을 정규화한 주장·대상·근거 ID와 기대 해시 집합·사건 출처가 같은 경우만 묶는다. 검색 순위로 자르지 않는다. 직접 제안의 host·session_id·event_id는 세션 사건 키로 대조한다. 세션 제안은 요청과 링크·구간 해시를 검증한다. 사건 없는 직접 제안끼리는 같은 실제 근거가 있어야 묶는다. 출처가 손상된 후보는 별도로 표시하고 승인을 거부한다. 같은 묶음에서 한 번 승인하면 원본과 링크는 유지하고 위키를 추가 생성하지 않는다.
+- 정정은 같은 작업의 현재 위키를 대상으로 한다. 대체된 대상은 STALE_TARGET으로 표시한다. 과거 문안을 다시 채택하려면 현재 위키를 대상으로 새 근거와 함께 정정을 제안한다. 새 승인 전까지 현재판을 유지한다. `close --task T1`은 열린 독립 인계가 하나일 때만 종료한다. 분기는 --head로 선택하고 Relay 사본을 종료하지 않는다.
 
 ### 쓰기, 동시 접근, 복구
 
@@ -230,7 +260,7 @@ CLI와 MCP의 세 조회 도구는 [withQuery](../src/store/recall-index.ts)를 
 - 미리보기는 호스트·프로젝트·건수·예상 용량·제외 사유·변경 범위를 보여 주고 원본과 위치를 바꾸지 않는다. 입력과 대상에 묶인 검토 digest가 바뀌면 다시 검토한다. 미등록·불명확·타 프로젝트 구간은 본문 없이 보류한다. Git 주소나 최근 경로만으로 귀속하지 않는다.
 - 사용자와 에이전트의 공개 발화는 코드까지 필드 선별과 민감정보 검사를 거쳐 순서대로 보존한다. 도구는 이름·시각·상태·허용 근거 참조만 허용한다. 전체 인수·출력·환경·파일·첨부·숨은 지침·내부 추론은 제외한다. 인증값·개인정보·비공개 원고·문항·상담 원문은 제거하고 유형과 위치만 표시한다. 분리가 불확실하면 본문 없이 사유만 남긴다. 진단·후보에도 노출하지 않는다.
 - 하위 실행·인용·요약·재개는 역할과 출처를 유지한다. 실제 사용자의 지속적 결정만 decision 및 basis=user_statement로 제안한다. 대화 속 성공 주장을 검사로 만들지 않는다. 실제 check와 선택한 Relay 검사는 실행별 한 번만 센다. lesson에는 실패와 성공 근거가 모두 필요하다.
-- 작업 전환(`switch`)·종료(`end`)·장기 중단(`idle`) 시 확정 구간을 저장한다. 누락된 종료 신호와 파생 중단은 다음 동기화에서 [session-links](../src/store/session-links.ts)와 대조해 미처리 완료 구간만 한 번 보완한다. 작업별 구간을 분리하고 명시적 작업 ID·검증된 인계·확인한 실행(`check` 및 가져온 Relay 검사)으로만 연결하며 여러 호스트 세션을 같은 작업으로 이을 수 있다. 불명확한 구간과 제목·시간만 겹치는 구간은 L0로 분리한다. 입력 해시와 추출 버전이 바뀐 작업만 재계산한다. 기존 위키·대기 제안과 중복은 생략하고 새 해석은 검토 후보로 남긴다. 정정은 target_id로 연결한다. 자동 승인하지 않는다.
+- 작업 전환(`switch`)·종료(`end`)·장기 중단(`idle`) 시 확정 구간을 저장한다. 누락된 종료 신호와 파생 중단은 다음 동기화에서 [session-links](../src/store/session-links.ts)와 대조해 미처리 완료 구간만 한 번 보완한다. 작업별 구간을 분리하고 명시적 작업 ID·검증된 인계·확인한 실행(`check` 및 가져온 Relay 검사)으로만 연결하며 여러 호스트 세션을 같은 작업으로 이을 수 있다. 불명확한 구간과 제목·시간만 겹치는 구간은 L0로 분리한다. 입력 해시와 추출 버전이 바뀐 작업만 재계산한다. 동일 요청은 재사용하고 서로 다른 제안과 출처 링크는 보존한다. 정정은 target_id로 연결한다. 자동 승인하지 않는다.
 - L2와 세션 종료는 작업 상태를 바꾸지 않는다. 독립 작업 상태는 handoff와 closure가 소유한다. check는 사용자가 지정한 인수 배열만 실행한다. 감시 파일이 실행 중 달라지거나 범위가 없으면 비교 불가다. 종료 코드와 짧은 검사 이름만 기본 보관한다. 메모리에 적힌 명령은 실행하지 않는다.
 - 작업 중 남은 일과 실패한 시도는 handoff에 둔다. 독립 실행에서만 이전 인계를 연결하고 close로 닫는다. 같은 부모의 두 후속 기록은 모두 살린다. 시간으로 승자를 고르지 않는다. Relay는 [별도 규칙](sot/RELAY.md)을 따른다.
 - 제안은 주장 하나와 근거를 연결한다. 가설은 미검증으로 남긴다. 선호와 결정은 사용자의 명시적 확인 또는 결정문으로 검토한다. 해결법은 실패 조건, 변경점, 재검사 결과를 검토한다. 같은 기록의 반복 요약은 독립된 근거가 아니다.
@@ -318,6 +348,8 @@ setup은 이전 배포본 0616f38과 0dfc409의 관리 블록이 정확히 한 �
 history는 현재 바인딩의 정확한 Git 루트에서만 동작한다. main의 첫 부모 이력을 SHA로 조사하고 증분 기준은 명시적 확인 후 저장한다. 본문·로그·사용자 자료를 자동 수집하지 않는다. 후보별로 출처와 현재 검사, 기존 결정을 대조한 뒤에만 기존 propose 경로를 사용한다. 승인, 실행 원장 가져오기, 배포, 외부 호출은 이력 등록 도구의 권한 밖이다.
 
 ## 10. 세션 수집과 재사용 인수 계약
+
+[S6 격리 실행 기록](../research/lifecycle-acceptance.ko.md)에 목표별 증거, 비교 방법과 남은 실환경 검증을 기록한다.
 
 [agy 합성 인수 보고서](../research/session-agy-acceptance.md)는 출처별 복구와 호환성 시험, 실제 호스트에서 확인할 항목을 구분한다.
 

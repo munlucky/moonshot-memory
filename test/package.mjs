@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 
 import { pack,install,npm } from '../scripts/package-lib.mjs'
+import { lifecycle } from './fixtures/lifecycle.mjs'
 import { execFileSync,execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { pathToFileURL } from 'node:url'
@@ -29,6 +30,7 @@ test('versioned installation, reversible activation, installed stdio and six iso
   const version=install(root,commit,release.sha256,prefix,env)
   assert.deepEqual(install(root,commit,release.sha256,prefix,env),version)
   const {entry,target}=version
+  t.diagnostic(JSON.stringify(lifecycle(entry,join(root,'lifecycle'))))
   const cwd=target
   const pkg = join(cwd,'node_modules','moonshot-memory')
   const bin = join(cwd,'node_modules','.bin',process.platform==='win32'?'moonmem.cmd':'moonmem')

@@ -1,14 +1,17 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault, requireThat } from '../../domain/records.js'
-import { clearText, hostEventKey, localKey, safeMetadata, task, type SessionEvent } from '../../domain/session.js'
+import { clearText, safeMetadata, task, type SessionEvent } from '../../domain/session.js'
 import { home, type Binding } from '../../store/bindings.js'
-import { derive } from '../../store/episodes.js'
-import { verifySource, type Project } from '../../store/project.js'
+import { derive, extractDecisionClaims } from '../../store/episodes.js'
+import { loadLinkCatalog, type ProjectLinkCatalog } from './boundary-catalog.js'
+import type { Project } from '../../store/project.js'
 import {
-  count, load, save, sessionIds, state, transaction, valid,
+  count, load, sessionIds, state, transaction, valid,
   type BoundaryEntry, type State
 } from '../../store/session-index.js'
+import { confirmBoundary, recordPendingBoundary, sameBoundaryKey } from './boundary-state.js'
+export { confirmBoundary, recordPendingBoundary } from './boundary-state.js'
 import { episodeId, sessionLinksSummary, type SessionLinkRecord } from '../../store/session-links.js'
 
 export const DEFAULT_IDLE_MS = 30 * 60 * 1000
@@ -57,42 +60,9 @@ export type BoundaryRecoveryReport = {
   skipped_no_evidence: number
   conflicts: number
   failed: BoundaryFailure[]
+  proposal_ids: string[]
+  held: HeldRange[]
   events: RecoveredBoundaryEvent[]
-}
-
-type EvidenceInfo = {
-  id: string
-  digest: string
-  task_id: string
-  source: 'check' | 'relay'
-  observed: string
-  observed_at: string
-  event?: { host: string, session_key: string, event_key: string }
-}
-
-type HandoffInfo = {
-  id: string
-  task_id: string
-  recorded_at: string
-  evidence_ids: string[]
-  event?: { host: string, session_key: string, event_key: string }
-}
-
-type RelayInfo = {
-  id: string
-  run_id: string
-  task_id: string
-  as_of: string
-  evidence_ids: string[]
-}
-
-type ProjectLinkCatalog = {
-  evidenceById: Map<string, EvidenceInfo>
-  evidenceBySession: Map<string, EvidenceInfo[]>
-  handoffsById: Map<string, HandoffInfo>
-  handoffsBySession: Map<string, HandoffInfo[]>
-  relayById: Map<string, RelayInfo>
-  relayByRunId: Map<string, RelayInfo[]>
 }
 
 type SeqEvidence = { seq: number, evidence_ids: string[] }
@@ -107,122 +77,20 @@ type DetectedBoundary = {
   fromPending?: boolean
 }
 
+export type HeldRange = {
+  session_key: string
+  first_seq: number
+  last_seq: number
+  reason: 'AMBIGUOUS_TASK' | 'MISSING_TASK' | 'TASK_MISMATCH'
+}
+
 type SessionScan = {
   session_key: string
   pending: BoundaryEntry[]
-  confirmed: BoundaryEntry[]
+  held: HeldRange[]
   detected: DetectedBoundary[]
   skipped_no_evidence: number
   existingLinks: SessionLinkRecord[]
-}
-
-function loadLinkCatalog(p: Project): ProjectLinkCatalog {
-  const evidenceById = new Map<string, EvidenceInfo>()
-  const evidenceBySession = new Map<string, EvidenceInfo[]>()
-  const handoffsById = new Map<string, HandoffInfo>()
-  const handoffsBySession = new Map<string, HandoffInfo[]>()
-  const relayById = new Map<string, RelayInfo>()
-  const relayByRunId = new Map<string, RelayInfo[]>()
-
-  const rows = p.db.prepare(
-    `SELECT id, kind, relative_path, digest FROM docs
-     WHERE kind IN ('evidence', 'handoff', 'relay_snapshot')
-     ORDER BY kind, recorded_at, id`
-  ).all()
-
-  const rawHandoffs: Array<{ record: Extract<ReturnType<typeof verifySource>['record'], { kind: 'handoff' }> }> = []
-  const rawRelays: Array<{ record: Extract<ReturnType<typeof verifySource>['record'], { kind: 'relay_snapshot' }> }> = []
-
-  for (const row of rows) {
-    let verified: ReturnType<typeof verifySource>
-    try {
-      verified = verifySource(p.root, p.binding.project_id, String(row.relative_path), String(row.digest))
-    } catch {
-      continue
-    }
-    const r = verified.record
-    if (r.id !== String(row.id)) continue
-    if (r.kind === 'evidence') {
-      if (r.producer !== 'moonmem' || (r.source !== 'check' && r.source !== 'relay')) continue
-      let event: EvidenceInfo['event']
-      if (r.source === 'check' && r.event) {
-        const sk = localKey(p.binding.project_id, r.event.host, r.event.session_id)
-        event = { host: r.event.host, session_key: sk, event_key: hostEventKey(sk, r.event.event_id) }
-      }
-      const info: EvidenceInfo = {
-        id: r.id,
-        digest: verified.digest,
-        task_id: r.task_id,
-        source: r.source,
-        observed: r.observed,
-        observed_at: r.observed_at,
-        ...(event ? { event } : {})
-      }
-      evidenceById.set(r.id, info)
-      if (event) {
-        const list = evidenceBySession.get(event.session_key) ?? []
-        list.push(info)
-        evidenceBySession.set(event.session_key, list)
-      }
-    } else if (r.kind === 'handoff') {
-      rawHandoffs.push({ record: r })
-    } else if (r.kind === 'relay_snapshot') {
-      rawRelays.push({ record: r })
-    }
-  }
-
-  for (const { record: r } of rawHandoffs) {
-    const evidence_ids: string[] = []
-    for (const ref of r.refs) {
-      if (ref.relation !== 'evidence') continue
-      const ev = evidenceById.get(ref.dst)
-      if (!ev || ev.task_id !== r.task_id) continue
-      if (ref.expected_digest && ref.expected_digest !== ev.digest) continue
-      if (!evidence_ids.includes(ev.id)) evidence_ids.push(ev.id)
-    }
-    let event: HandoffInfo['event']
-    if (r.event) {
-      const sk = localKey(p.binding.project_id, r.event.host, r.event.session_id)
-      event = { host: r.event.host, session_key: sk, event_key: hostEventKey(sk, r.event.event_id) }
-    }
-    const info: HandoffInfo = {
-      id: r.id,
-      task_id: r.task_id,
-      recorded_at: r.recorded_at,
-      evidence_ids,
-      ...(event ? { event } : {})
-    }
-    handoffsById.set(r.id, info)
-    if (event) {
-      const list = handoffsBySession.get(event.session_key) ?? []
-      list.push(info)
-      handoffsBySession.set(event.session_key, list)
-    }
-  }
-
-  for (const { record: r } of rawRelays) {
-    const evidence_ids: string[] = []
-    for (const ref of r.refs) {
-      if (ref.relation !== 'evidence') continue
-      const ev = evidenceById.get(ref.dst)
-      if (!ev || ev.source !== 'relay' || ev.task_id !== r.task_id) continue
-      if (ref.expected_digest && ref.expected_digest !== ev.digest) continue
-      if (!evidence_ids.includes(ev.id)) evidence_ids.push(ev.id)
-    }
-    const info: RelayInfo = {
-      id: r.id,
-      run_id: r.run_id,
-      task_id: r.task_id,
-      as_of: r.as_of,
-      evidence_ids
-    }
-    relayById.set(r.id, info)
-    const list = relayByRunId.get(r.run_id) ?? []
-    list.push(info)
-    relayByRunId.set(r.run_id, list)
-  }
-
-  return { evidenceById, evidenceBySession, handoffsById, handoffsBySession, relayById, relayByRunId }
 }
 
 function readAllSessionEvents(p: Project, s: State): SessionEvent[] {
@@ -300,9 +168,14 @@ function detectSessionBoundaries(
   hint: SessionTerminalHint,
   idleMs: number,
   now: number
-): { detected: DetectedBoundary[], skipped_no_evidence: number } {
-  if (!events.length) return { detected: [], skipped_no_evidence: 0 }
+) {
+  const held: HeldRange[] = []
+  const isDecision = (e: SessionEvent) => e.role === 'user' && e.masking === 'clear' &&
+    !e.parent_session_key && e.body && extractDecisionClaims(e.body).length > 0
+  if (!events.length) return { held, detected: [], skipped_no_evidence: 0 }
 
+  // Plain assistant task tags can expose conflicts but cannot establish user attribution alone.
+  const attributable = new Set<number>()
   const anchors: EventAnchor[] = events.map(() => ({ tasks: new Set(), evidenceByTask: new Map() }))
   const indexByEventKey = new Map<string, number>()
   for (let i = 0; i < events.length; i++) {
@@ -328,10 +201,6 @@ function detectSessionBoundaries(
         const rs = catalog.relayById.get(id)
         if (rs) addAnchor(anchor, rs.task_id, rs.evidence_ids)
       }
-      for (const match of e.body.matchAll(TASK_TAG_RE)) {
-        const candidate = match[1]!
-        if (task.safeParse(candidate).success && safeMetadata(candidate)) addAnchor(anchor, candidate)
-      }
       for (const match of e.body.matchAll(RUN_TAG_RE)) {
         const runId = match[1]!
         const runs = catalog.relayByRunId.get(runId)
@@ -342,7 +211,13 @@ function detectSessionBoundaries(
         const allEv = [...new Set(runs.flatMap(r => r.evidence_ids))]
         addAnchor(anchor, latest.task_id, allEv)
       }
+      if (anchor.tasks.size) attributable.add(i)
+      for (const match of e.body.matchAll(TASK_TAG_RE)) {
+        const candidate = match[1]!
+        if (task.safeParse(candidate).success && safeMetadata(candidate)) addAnchor(anchor, candidate)
+      }
     }
+    if (e.task_id || (e.role === 'user' && anchor.tasks.size)) attributable.add(i)
   }
 
   // 2. Host-event-linked verified checks matching (host, session_key).
@@ -356,7 +231,10 @@ function detectSessionBoundaries(
   for (const h of catalog.handoffsBySession.get(sessionKey) ?? []) {
     const exact = h.event ? indexByEventKey.get(h.event.event_key) : undefined
     const targetIdx = exact ?? nearestEventIndex(events, Date.parse(h.recorded_at), idleMs)
-    if (targetIdx !== undefined) addAnchor(anchors[targetIdx]!, h.task_id, h.evidence_ids)
+    if (targetIdx !== undefined) {
+      if (exact !== undefined) attributable.add(targetIdx)
+      addAnchor(anchors[targetIdx]!, h.task_id, h.evidence_ids)
+    }
   }
 
   const eventTask = (i: number): string | 'ambiguous' | undefined => {
@@ -459,7 +337,13 @@ function detectSessionBoundaries(
   const spans: Span[] = []
   for (let i = 0; i < turns.length; i++) {
     const t = turns[i]!
-    if (t.task === undefined || t.task === 'ambiguous') continue
+    if (t.task === undefined || t.task === 'ambiguous') {
+      if (t.task === 'ambiguous' || events.slice(t.first_seq, t.last_seq + 1).some(isDecision)) {
+        held.push({ session_key: sessionKey, first_seq: t.first_seq, last_seq: t.last_seq,
+          reason: t.task === 'ambiguous' ? 'AMBIGUOUS_TASK' : 'MISSING_TASK' })
+      }
+      continue
+    }
     const evSet = new Set<string>(t.evidenceByTask.get(t.task) ?? [])
     const perSeq: SeqEvidence[] = [...(t.perSeqByTask.get(t.task) ?? [])]
     let endIdx = i
@@ -508,7 +392,12 @@ function detectSessionBoundaries(
     if (!boundary) continue
     if (!span.evidence_ids.length) {
       skipped_no_evidence++
-      continue
+      const rows = events.slice(span.first_seq, span.last_seq + 1)
+      if (!rows.some(isDecision)) continue
+      if (!rows.some(e => attributable.has(e.seq) && anchors[e.seq]!.tasks.has(span.task_id))) {
+        held.push({ session_key: sessionKey, first_seq: span.first_seq, last_seq: span.last_seq, reason: 'MISSING_TASK' })
+        continue
+      }
     }
     detected.push({
       boundary,
@@ -520,7 +409,7 @@ function detectSessionBoundaries(
     })
   }
 
-  return { detected, skipped_no_evidence }
+  return { held, detected, skipped_no_evidence }
 }
 
 function subtractIntervals(
@@ -553,69 +442,6 @@ function evidenceInRange(b: DetectedBoundary, firstSeq: number, lastSeq: number,
   }
   if (!set.size && fallbackAll) return b.evidence_ids
   return [...set].sort()
-}
-
-function sameBoundaryKey(a: Pick<BoundaryEntry, 'task_id' | 'first_seq' | 'last_seq'>,
-  b: Pick<BoundaryEntry, 'task_id' | 'first_seq' | 'last_seq'>) {
-  return a.task_id === b.task_id && a.first_seq === b.first_seq && a.last_seq === b.last_seq
-}
-
-function sameStringArray(a: string[], b: string[]) {
-  return a.length === b.length && a.every((v, i) => v === b[i])
-}
-
-export function recordPendingBoundary(binding: Binding, sessionKey: string, entry: Omit<BoundaryEntry, 'status'>) {
-  const sortedIds = [...new Set(entry.evidence_ids)].sort().slice(0, 12)
-  transaction(binding, true, p => {
-    const s = state(p, sessionKey)
-    if (!s || s.excluded || s.dirty) return
-    const list = [...(s.boundaries ?? [])]
-    const idx = list.findIndex(b => sameBoundaryKey(b, entry))
-    if (idx >= 0) {
-      const existing = list[idx]!
-      if (existing.status === 'confirmed' && sameStringArray(existing.evidence_ids, sortedIds)) return
-      list[idx] = { ...entry, evidence_ids: sortedIds, status: 'pending' }
-    } else {
-      list.push({ ...entry, evidence_ids: sortedIds, status: 'pending' })
-    }
-    s.boundaries = list
-    save(p, s)
-  })
-}
-
-export function confirmBoundary(
-  binding: Binding,
-  sessionKey: string,
-  entry: Omit<BoundaryEntry, 'status'> & { episode_id?: string }
-) {
-  const sortedIds = [...new Set(entry.evidence_ids)].sort().slice(0, 12)
-  transaction(binding, true, p => {
-    const s = state(p, sessionKey)
-    if (!s || s.excluded || s.dirty) return
-    const list = [...(s.boundaries ?? [])]
-    const idx = list.findIndex(b => sameBoundaryKey(b, entry))
-    const next: BoundaryEntry = {
-      boundary: entry.boundary,
-      task_id: entry.task_id,
-      first_seq: entry.first_seq,
-      last_seq: entry.last_seq,
-      evidence_ids: sortedIds,
-      ...(entry.episode_id ? { episode_id: entry.episode_id } : {}),
-      status: 'confirmed'
-    }
-    if (idx >= 0) {
-      const prev = list[idx]!
-      if (prev.status === 'confirmed' && prev.episode_id === next.episode_id &&
-          prev.boundary === next.boundary && sameStringArray(prev.evidence_ids, next.evidence_ids)) {
-        return
-      }
-      list[idx] = next
-    } else {
-      list.push(next)
-    }
-    s.boundaries = list
-    save(p, s)
-  })
 }
 
 function applyDeriveChunked(
@@ -656,6 +482,8 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     already_confirmed: 0,
     skipped_no_evidence: 0,
     conflicts: 0,
+    proposal_ids: [],
+    held: [],
     failed: [],
     events: []
   }
@@ -681,15 +509,18 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
         terminal: s.host !== 'agy' && (s.parser?.finished ?? true),
         archived: s.cursor?.format === 'zstd'
       }
-      const { detected, skipped_no_evidence } = detectSessionBoundaries(events, sk, catalog, hint, idleMs, now)
+      const { held, detected, skipped_no_evidence } = detectSessionBoundaries(events, sk, catalog, hint, idleMs, now)
       const pending = (s.boundaries ?? []).filter(b => b.status === 'pending')
-      const confirmed = (s.boundaries ?? []).filter(b => b.status === 'confirmed')
-      out.push({ session_key: sk, pending, confirmed, detected, skipped_no_evidence, existingLinks })
+      out.push({ session_key: sk, pending, held, detected, skipped_no_evidence, existingLinks })
     }
     return out
   })
 
+  // Revisit committed links even if a previous process stopped after L2 publication.
+  const linked = new Map<string, RecoveredBoundaryEvent>()
+  const decisions: RecoveredBoundaryEvent[] = []
   for (const scan of scans) {
+    report.held.push(...scan.held)
     report.skipped_no_evidence += scan.skipped_no_evidence
     const desired: DetectedBoundary[] = []
 
@@ -720,7 +551,11 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     const repairedTasks = new Set<string>()
     for (const link of scan.existingLinks) {
       if (!link.evidence_ids.length) continue
-      if (link.episode_valid && link.indexed) continue
+      if (link.episode_valid && link.indexed) {
+        linked.set(link.task_id, { session_key: scan.session_key, task_id: link.task_id, boundary: 'end',
+          first_seq: link.first_seq, last_seq: link.last_seq, processed: 0 })
+        continue
+      }
       if (repairedTasks.has(link.task_id)) continue
       const alreadyTargeted = desired.some(d => d.task_id === link.task_id)
       if (alreadyTargeted) continue
@@ -775,6 +610,13 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
       )
       if (foreignOverlap) {
         report.conflicts++
+        report.held.push({ session_key: scan.session_key, first_seq: b.first_seq, last_seq: b.last_seq, reason: 'TASK_MISMATCH' })
+        continue
+      }
+
+      if (!b.evidence_ids.length) {
+        decisions.push({ session_key: scan.session_key, task_id: b.task_id, boundary: b.boundary,
+          first_seq: b.first_seq, last_seq: b.last_seq, processed: 0 })
         continue
       }
 
@@ -889,5 +731,24 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     }
   }
 
+  if (dryRun) return report
+  for (const event of report.events) linked.set(event.task_id, event)
+  for (const failure of report.failed) linked.delete(failure.task_id)
+  function discover(event: RecoveredBoundaryEvent, linkedTask: boolean) {
+    const { session_key, task_id, first_seq, last_seq, boundary } = event
+    const ranges = linkedTask ? [] : [{ session_key, first_seq, last_seq }]
+    const input = { discover: true, ranges }
+    try {
+      const preview = derive(binding, task_id, input)
+      if (!preview.proposal_ids?.length) return
+      const result = derive(binding, task_id, input, preview.digest)
+      report.proposal_ids.push(...(result.proposal_ids ?? []))
+    } catch (error) {
+      report.failed.push({ session_key, task_id, first_seq, last_seq, boundary,
+        code: error instanceof Fault ? error.code : 'DISCOVERY_FAILED' })
+    }
+  }
+  for (const event of linked.values()) discover(event, true)
+  for (const event of decisions) discover(event, false)
   return report
 }

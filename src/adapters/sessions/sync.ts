@@ -9,13 +9,14 @@ import { RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { transaction } from '../../store/session-index.js'
 import { advanceCursor, checkpoint, checkStoredPrefix, importSession, previewSession, storeSession, type PreviewOverlay } from '../../store/sessions.js'
 import { discoverEntries } from './discover.js'
-import { activeSync, blockedSources, emptySources, saveSyncState, type SyncSourceStatus, type SyncState, type TrackedFile } from './sync-state.js'
+import { activeSync, blockedSources, checkActiveSnapshot, emptySources, enableSync, saveSyncState, type SyncSourceStatus, type SyncState, type TrackedFile } from './sync-state.js'
 import { reconcileAgy } from './agy-sync.js'
+import { scheduledTarget } from './schedule.js'
 export { enableSync, syncStatus, pauseSync, disableSync } from './sync-state.js'
 import { readIncremental, readSource, type IncrementalCheckpoint } from './read.js'
 import {
   confirmBoundary, reconcileBoundaries, recordPendingBoundary,
-  type BoundaryFailure, type RecoveredBoundaryEvent, type SessionTerminalHint
+  type HeldRange, type BoundaryFailure, type RecoveredBoundaryEvent, type SessionTerminalHint
 } from './boundary.js'
 export { reconcileBoundaries } from './boundary.js'
 
@@ -44,7 +45,13 @@ function candidatePriority(source:string) {
   return 5
 }
 
-export async function runSync(binding:Binding,raw:object={}) {
+export async function startSync(binding:Binding,source:string,apply?:string) {
+  const plan=enableSync(binding,source,apply,true)
+  if (plan.status==='preview') return plan
+  return {...plan,run:await runSync(binding,{source},'start')}
+}
+
+export async function runSync(binding:Binding,raw:object={},trigger:'start'|'manual'|'scheduled'='manual') {
   const startedAt=performance.now()
   const parsed=runOptions.safeParse(Object.fromEntries(Object.entries(raw).filter(([,v])=>v!==undefined)))
   requireThat(parsed.success)
@@ -56,6 +63,8 @@ export async function runSync(binding:Binding,raw:object={}) {
   let totalAdded=0,totalDeferred=0,totalHeld=0,totalExcluded=0,totalUnchanged=0
   let readBytes=0,incrementalReads=0,fullReads=0,fallbacks=0
   let boundariesRecovered=0,boundariesAlreadyConfirmed=0,boundariesSkippedNoEvidence=0,boundariesConflicts=0
+  const proposals:string[]=[]
+  let heldRanges:HeldRange[]=[]
   let boundaryFailed:BoundaryFailure[]=[]
   let boundaryEvents:RecoveredBoundaryEvent[]=[]
   const storedSessions=new Set<string>()
@@ -68,6 +77,8 @@ export async function runSync(binding:Binding,raw:object={}) {
   for (let cycle=0;cycle<cycles;cycle++) {
     if (cycle>0) await wait(interval*1000)
     const saved=activeSync(binding,config.source)
+    if (trigger==='scheduled') requireThat(saved.schedule?.target===scheduledTarget(binding),'SCHEDULE_DISABLED',3)
+    const guard=()=>checkActiveSnapshot(binding,saved)
     lastScopeDigest=saved.scope_digest!
     blocked=blockedSources(binding,saved)
     const candidates=discoverEntries(saved.entries).sort((a,b)=>
@@ -252,7 +263,7 @@ export async function runSync(binding:Binding,raw:object={}) {
         if (result.batch) {
           const savedResult=dryRun
             ? previewSession(binding,result.batch,dryRunOverlay)
-            : storeSession(binding,result.batch,result.parser)
+            : storeSession(binding,result.batch,result.parser,guard)
           if (savedResult.status==='excluded') {
             cycleExcluded++
             nextFiles[item.file_key]={
@@ -280,7 +291,7 @@ export async function runSync(binding:Binding,raw:object={}) {
           if (!dryRun) catStats.last_success_at=now
         } else if (prior?.cursor && result.cursor.format==='jsonl') {
           if (!dryRun && result.cursor.position>prior.cursor.position) {
-            advanceCursor(binding,result.session_key,prior.cursor.fingerprint,result.cursor,result.parser)
+            advanceCursor(binding,result.session_key,prior.cursor.fingerprint,result.cursor,result.parser,guard)
           }
           nextFiles[item.file_key]=dryRun
             ? {file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
@@ -295,6 +306,7 @@ export async function runSync(binding:Binding,raw:object={}) {
         }
       } catch (error) {
         if (!(error instanceof Fault) || error.exit!==3) throw error
+        if (['SYNC_PAUSED','SYNC_DISABLED','SYNC_STATE_CHANGED','SCOPE_CHANGED','UNBOUND'].includes(error.code)) throw error
         // Distinguish a verified shorter archived copy (new file_key) from genuine truncation/conflict.
         const shrunkSameFile=!!(prior && prior.session_key===result.session_key &&
           prior.cursor && result.report.source_bytes<prior.cursor.position)
@@ -322,16 +334,23 @@ export async function runSync(binding:Binding,raw:object={}) {
     for (const [src,set] of syncedSessionsBySource) sources[src]!.synced_sessions=set.size
     for (const [src,set] of partialSessionsBySource) sources[src]!.partial_sessions=set.size
 
+    let collected:SyncState|undefined
     if (!dryRun) {
+      const status=cycleHeld?'held':cycleDeferred?'partial':
+        Object.values(sources).some(s=>s.enabled && s.blocked_reason)?'blocked':'complete'
       const nextState:SyncState={
         ...saved,
         updated_at:now,
         last_run_at:now,
-        ...(cycleHeld===0 && cycleDeferred===0?{last_success_at:now}:{}),
+        ...(status==='complete'?{last_success_at:now}:{}),
+        ...(saved.schedule && trigger==='scheduled'?{schedule:{...saved.schedule,last_invocation_at:now}}:{}),
+        collection:{status,added_events:cycleAdded,held:cycleHeld,partial:cycleDeferred,trigger},
+        derivation:{status:'pending',failed:0,recovered:0,conflicts:0,reasons:[],
+          last_success_at:saved.derivation?.last_success_at},
         sources,
         files:nextFiles
       }
-      saveSyncState(binding,nextState,saved,true)
+      collected=saveSyncState(binding,nextState,saved,true)
     }
 
     const terminalBySession=new Map<string,SessionTerminalHint>()
@@ -351,6 +370,17 @@ export async function runSync(binding:Binding,raw:object={}) {
       dryRun,
       terminalBySession
     })
+    proposals.push(...boundaryReport.proposal_ids)
+    heldRanges=boundaryReport.held
+    if (collected) {
+      const {failed,recovered,conflicts}=boundaryReport
+      const status=failed.length?'failed':conflicts?'conflict':'complete'
+      saveSyncState(binding,{...collected,derivation:{
+        status,failed:failed.length,recovered,conflicts,reasons:[...new Set([...failed.map(f=>f.code),...heldRanges.map(h=>h.reason)])],
+        proposed:boundaryReport.proposal_ids.length,held:heldRanges.length,
+        last_success_at:status==='complete'?new Date().toISOString():saved.derivation?.last_success_at
+      }},collected,true)
+    }
     if (dryRun) {
       boundariesRecovered=boundaryReport.recovered
       boundariesAlreadyConfirmed=boundaryReport.already_confirmed
@@ -390,6 +420,7 @@ export async function runSync(binding:Binding,raw:object={}) {
     sources:lastSources,
     blocked,
     boundaries:{
+      proposal_ids:proposals,held:heldRanges,
       recovered:boundariesRecovered,
       already_confirmed:boundariesAlreadyConfirmed,
       skipped_no_evidence:boundariesSkippedNoEvidence,

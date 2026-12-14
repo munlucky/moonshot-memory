@@ -6,12 +6,12 @@ type Query = {query:string, task_id?:string, run_id?:string, limit?:number, incl
 const query = validator<Query>('memory_recall')
 const selection = validator<{ids:string[], window?:number}>('memory_read')
 
-function inspector(p: RecallView) {
+function inspector(p: RecallView, environment?:string) {
   const comparisons = new Map<string,ReturnType<typeof compare>>()
   function checked(record: Extract<RecordV1,{kind:'evidence'}>) {
     const prior = comparisons.get(record.id)
     if (prior) return prior
-    const result = compare(record,p.binding.root)
+    const result = compare(record,p.binding.root,environment)
     comparisons.set(record.id,result)
     return result
   }
@@ -57,10 +57,10 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence') {
     .map(row => p.lookup(String(row.id))!.record)
 }
 
-export function recall(p: RecallView, data: unknown) {
+export function recall(p: RecallView, data: unknown, environment?:string) {
   const input = query(data)
   p.checkSearch?.()
-  const inspect = inspector(p)
+  const inspect = inspector(p,environment)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
   function layer(kind:'wiki'|'evidence') {
@@ -78,7 +78,7 @@ export function recall(p: RecallView, data: unknown) {
     missing_source_ids:[...missing].slice(0,12)}
 }
 
-export function read(p: RecallView, data: unknown) {
+export function read(p: RecallView, data: unknown, environment?:string) {
   const {ids,window=0} = selection(data)
   const requested: RecordV1[] = []
   const unavailable_ids: string[] = []
@@ -102,7 +102,7 @@ export function read(p: RecallView, data: unknown) {
       if (event) selected.add(event.record)
     }
   }
-  const inspect = inspector(p)
+  const inspect = inspector(p,environment)
   const records = [...selected].slice(0,12).map(r => {
     const body = r.kind === 'wiki' ? r.body : r.kind === 'handoff'
       ? [r.progress,...r.failed_attempts,r.next_action].join('\n') : r.summary

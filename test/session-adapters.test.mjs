@@ -866,7 +866,7 @@ test('host-aware task boundaries separate switch/end/idle across Codex, Claude a
   const en=enableSync(binding,scopePath)
   enableSync(binding,scopePath,en.digest)
 
-  // Snapshot v1 record directories before sync to prove handoff/closure/relay/evidence/notes/wiki stay untouched.
+  // Snapshot v1 record directories before sync to prove handoff/closure/relay/evidence/wiki stay untouched.
   const projectDir=join(home,'projects',binding.project_id)
   const snapFolders=()=>{
     const out={}
@@ -887,8 +887,17 @@ test('host-aware task boundaries separate switch/end/idle across Codex, Claude a
   assert.equal(synced.boundaries.conflicts,0)
   assert.equal(synced.boundaries.skipped_no_evidence,1)
 
-  // Verify v1 records are 100% untouched (no closures created, no handoffs/relay mutated, no auto-approved wikis/notes).
-  assert.deepEqual(snapFolders(),beforeV1)
+  // Only the linked lesson and the user decision may be added.
+  const afterV1=snapFolders()
+  const added=synced.boundaries.proposal_ids.map(id=>'notes/'+id+'.json')
+  assert.deepEqual(Object.keys(afterV1).filter(k=>!(k in beforeV1)).sort(),added.sort())
+  assert.deepEqual(Object.fromEntries(Object.entries(afterV1).filter(([k])=>!added.includes(k))),beforeV1)
+  assert.deepEqual(synced.boundaries.proposal_ids.map(id=>withProject(binding,p=>review(p,id).category)).sort(),['decision','lesson'])
+  assert.ok(synced.boundaries.held.some(h=>h.reason==='AMBIGUOUS_TASK'))
+  const stage=syncStatus(binding).derivation
+  assert.equal(stage.proposed,2)
+  assert.equal(stage.held,synced.boundaries.held.length)
+  assert.ok(stage.reasons.includes('AMBIGUOUS_TASK'))
 
   // Verify multi-session linkage across Codex + Claude + Qwen for 'cache-fix'
   const epMulti=transaction(binding,false,p=>episode(p,'cache-fix'))
@@ -943,7 +952,8 @@ test('host-aware task boundaries separate switch/end/idle across Codex, Claude a
   assert.equal(rerun.metrics.read_bytes,0)
   assert.equal(rerun.boundaries.recovered,0)
   assert.deepEqual(rerun.boundaries.events,[])
-  assert.deepEqual(snapFolders(),beforeV1)
+  assert.deepEqual(rerun.boundaries.proposal_ids,[])
+  assert.deepEqual(snapFolders(),afterV1)
 })
 
 test('fault-injection recovery handles missed end signals, post-L0 crashes, L2 derive failures, mid-L2 crashes and incremental appends exactly once',async t=>{
@@ -1078,10 +1088,14 @@ test('fault-injection recovery handles missed end signals, post-L0 crashes, L2 d
   assert.equal(failedPass.added_events,2)
   assert.equal(failedPass.boundaries.failed.length,1)
   assert.equal(failedPass.boundaries.failed[0].task_id,'sync-fail-task')
+  assert.equal(syncStatus(binding).derivation.status,'failed')
+  assert.equal(syncStatus(binding).collection.added_events,2)
+  assert.equal(syncStatus(binding).derivation.failed,1)
   assert.equal(showSession(binding,localKey(binding.project_id,'codex','sync-fail-session')).events.length,2)
   assert.throws(()=>transaction(binding,false,p=>episode(p,'sync-fail-task')),/INVALID_REFERENCE/)
 
   const recoveredSync=await runSync(binding)
+  assert.equal(syncStatus(binding).derivation.status,'complete')
   assert.equal(recoveredSync.boundaries.recovered,1)
   assert.equal(recoveredSync.boundaries.events[0].task_id,'sync-fail-task')
   assert.equal(recoveredSync.boundaries.events[0].processed,1)

@@ -4,11 +4,87 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { localKey, segmentKey } from '../dist/domain/session.js'
-import { enableSync } from '../dist/adapters/sessions/sync.js'
+import { enableSync, pauseSync, runSync, syncStatus } from '../dist/adapters/sessions/sync.js'
+import { scheduleSync } from '../dist/adapters/sessions/schedule.js'
+import { bind } from '../dist/store/bindings.js'
 import { checkpoint, showSession } from '../dist/store/sessions.js'
 import { agyScope } from './fixtures/agy-scope.mjs'
 import { conversationId } from './fixtures/agy.mjs'
 import { threeHosts } from './fixtures/three-hosts.mjs'
+
+test('plain JSONL pause during discovery prevents publication and another binding cannot run',async t=>{
+  const {temp,root,binding,manifest,save}=agyScope(t)
+  const {entries}=threeHosts(temp,root,'pause')
+  save(entries)
+  const approve=()=>enableSync(binding,manifest,enableSync(binding,manifest).digest)
+  approve()
+  const other=join(temp,'sibling')
+  mkdirSync(other)
+  const sibling=bind(other,binding.project_id)
+  await assert.rejects(runSync(sibling),{code:'SYNC_DISABLED'})
+  const inFlight=runSync(binding)
+  pauseSync(binding)
+  await assert.rejects(inFlight,{code:'SYNC_PAUSED'})
+  for (const host of ['codex','claude','qwen'])
+    assert.equal(checkpoint(binding,localKey(binding.project_id,host,'fixture')),undefined)
+  approve()
+  assert.equal((await runSync(binding)).added_events,6)
+  assert.equal((await runSync(binding)).added_events,0)
+})
+
+test('isolated scheduler adapter checks separate consent, replay and revocation without OS registration',async t=>{
+  const {temp,root,binding,manifest,save}=agyScope(t)
+  const {entries}=threeHosts(temp,root,'schedule')
+  save(entries)
+  const enable=()=>enableSync(binding,manifest,enableSync(binding,manifest).digest)
+  assert.throws(()=>scheduleSync(binding,'schedule'),{code:'SYNC_DISABLED'})
+  enable()
+  const calls=[]
+  const apply=operation=>{
+    const plan=scheduleSync(binding,operation)
+    assert.equal(plan.cwd,root)
+    assert.match(plan.args,/session sync scheduled /)
+    assert.doesNotMatch(plan.args,/--apply|enable|--cycles/)
+    return scheduleSync(binding,operation,plan.digest,(op,action)=>calls.push([op,action.name]))
+  }
+  assert.equal(apply('schedule').execution,'NOT_RUN')
+  assert.equal(syncStatus(binding).schedule.approved,true)
+  const scheduled=()=>runSync(binding,{},'scheduled')
+  assert.equal((await scheduled()).added_events,6)
+  assert.ok(syncStatus(binding).schedule.last_invocation_at)
+  assert.equal((await runSync(binding)).added_events,0)
+  assert.equal(syncStatus(binding).collection.trigger,'manual')
+  pauseSync(binding)
+  await assert.rejects(scheduled(),{code:'SYNC_PAUSED'})
+  apply('unschedule')
+  enable()
+  await assert.rejects(scheduled(),{code:'SCHEDULE_DISABLED'})
+  assert.equal((await runSync(binding)).added_events,0)
+  assert.deepEqual(calls.map(c=>c[0]),['schedule','unschedule'])
+  apply('schedule')
+  save(entries.slice(1))
+  await assert.rejects(scheduled(),{code:'SCOPE_CHANGED'})
+  enable()
+  assert.equal(syncStatus(binding).schedule.approved,false)
+  await assert.rejects(scheduled(),{code:'SCHEDULE_DISABLED'})
+})
+
+for (const source of ['agy_cli','agy_app']) test(source+' scheduled adapter reads approved copies once and respects pause',async t=>{
+  const {binding,manifest,save,copy,key}=agyScope(t)
+  const fixture=copy(source)
+  save([fixture.entry])
+  enableSync(binding,manifest,enableSync(binding,manifest).digest)
+  const plan=scheduleSync(binding,'schedule')
+  scheduleSync(binding,'schedule',plan.digest,()=>{})
+  const scheduled=()=>runSync(binding,{},'scheduled')
+  assert.equal((await scheduled()).added_events,2)
+  assert.equal(syncStatus(binding).collection.trigger,'scheduled')
+  assert.equal((await scheduled()).added_events,0)
+  assert.equal((await runSync(binding)).added_events,0)
+  pauseSync(binding)
+  await assert.rejects(scheduled(),{code:'SYNC_PAUSED'})
+  assert.equal(showSession(binding,key).events.length,2)
+})
 
 test('manual and midnight CLI runs in independent homes agree across missed days and reapproval',t=>{
   const {temp,root,home,binding,manifest,save,copy,key}=agyScope(t)

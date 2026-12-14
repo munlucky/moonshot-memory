@@ -25,7 +25,7 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 `moonmem setup HOST`는 기본 미리보기다. `--dry-run`도 같다. 파일별 변경과 digest를 확인한 뒤 `--apply DIGEST`로 적용한다. 기존 동명 서버 정의가 다르면 conflict다. `--diagnose`는 설정과 지침 일치 여부만 확인한다. 실제 호출은 아래 절차로 별도 확인한다.
 
-지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md) 또는 0dfc409 관리 블록이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 0dfc409에서 선택 등록했던 동일 진입점의 `--episodes-v1` 서버 설정도 기본 `serve`(Qwen은 `serve --qwen`)로 upgrade·복원한다. 현행 블록과 서버 설정 한 건은 matched다. 편집·중복·불완전한 블록이나 다른 진입점·누락된 `--qwen`은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록·설정을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전 표지(`0616f38`, `0dfc409`, `0dfc409-episodes-v1`)만 기록하며 사용자 설정 본문은 복사하지 않는다.
+지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md) 또는 0dfc409, f205dc7 관리 블록이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 0dfc409에서 선택 등록했던 동일 진입점의 `--episodes-v1` 서버 설정도 기본 `serve`(Qwen은 `serve --qwen`)로 upgrade·복원한다. 현행 블록과 서버 설정 한 건은 matched다. 편집·중복·불완전한 블록이나 다른 진입점·누락된 `--qwen`은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록·설정을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전 표지(`f205dc7`, `0616f38`, `0dfc409`, `0dfc409-episodes-v1`)만 기록하며 사용자 설정 본문은 복사하지 않는다.
 
 | HOST | MCP | 작업 지침 |
 |---|---|---|
@@ -35,6 +35,8 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 | qwen | ~/.qwen/settings.json | ~/.qwen/QWEN.md |
 
 표준 JSON 객체와 Codex 전용 TOML 테이블 추가를 지원한다. [agy 설정 경로](https://antigravity.google/docs/settings/?tab=cli)와 [전역 지침](https://antigravity.google/docs/cli/gcli-migration/)을 사용한다. 기존 사용자 홈과 설치된 진입점에서 실행한다. 실제 도구 호출, 지침 로딩, roots 전달은 호스트별 NOT_RUN이다.
+
+setup의 capabilities는 해당 서버 설정이 제공하는 입력 형식이다. Codex·Claude·agy는 일반 조회와 경험 조회의 task_id 또는 record_ids를 지원한다. Qwen은 필수 조회 입력만 사용한다. memory_resume에는 빈 객체를 주고 경험 조회에는 record_ids만 준다. 새 세션에서 관련 과거 결정과 검사는 memory_recall과 memory_read로 대조한다. 다음 행동은 memory_resume의 열린 인계에서만 확인한다. 설정 파일 일치와 실제 호스트의 지침·도구 로딩은 따로 확인한다.
 
 ## 연결 및 진단 확인
 
@@ -69,7 +71,7 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 ## 사건 출처와 주제
 
-memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwen), session_id, event_id 세 필드만 받는다. 종류는 호출과 basis로 구분한다. 호스트가 제공한 불투명 식별자만 사용하고 모르면 생략한다. 프로젝트 내 같은 호스트·세션·사건은 한 번만 기록하고 같은 request_id와 입력으로 재시도한다. 사용자 결정의 event는 발언 출처에 대한 제출자의 주장이다. topics는 최대 8개의 짧은 검색어다. 검사와 승인된 위키의 주제는 각각 검색하며 승인 전에는 제안 주제를 노출하지 않는다. 인계와 승인 위키의 주제는 해시가 맞는 참조 근거에도 연결한다. 정정 시 이전 위키의 연결을 해제한다. memory_read는 사건이 있으면 origin에 작업과 사건 출처 및 위키의 basis를 표시한다. memory_read는 note를 반환하지 않고 같은 작업·호스트·세션의 인계와 근거만 주변에 표시한다.
+memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwen), session_id, event_id 세 필드만 받는다. 종류는 호출과 basis로 구분한다. 호스트가 제공한 불투명 식별자만 사용하고 모르면 생략한다. 인계와 검사는 사건 재사용을 거부한다. 같은 사건에서 나온 별도 제안은 각각 보존하고 정확히 일치하는 제안만 검토에서 묶는다. 같은 요청은 같은 request_id와 입력으로 재시도한다. 사용자 결정의 event는 발언 출처에 대한 제출자의 주장이다. topics는 최대 8개의 짧은 검색어다. 검사와 승인된 위키의 주제는 각각 검색하며 승인 전에는 제안 주제를 노출하지 않는다. 인계와 승인 위키의 주제는 해시가 맞는 참조 근거에도 연결한다. 정정 시 이전 위키의 연결을 해제한다. memory_read는 사건이 있으면 origin에 작업과 사건 출처 및 위키의 basis를 표시한다. memory_read는 note를 반환하지 않고 같은 작업·호스트·세션의 인계와 근거만 주변에 표시한다.
 
 ## 도구 계약의 의미
 
@@ -185,7 +187,7 @@ P2에서는 명시적으로 선택한 파일을 읽는다. [표본 결과와 보
 
 ### 네 호스트의 수동 실행과 선택 예약
 
-- Codex·Claude·Qwen·AGY 모두 범위 파일을 `moonmem session sync enable --source <범위 파일> --dry-run`으로 검토하고 `--apply <digest>`로 수집 범위만 승인한다. 기본은 등록 루트에서 `moonmem session sync run`을 수동으로 한 번 실행하는 것이다. 앞의 세 호스트는 승인 범위의 새 파일과 완결 턴을, AGY는 승인한 대화의 공개 발화를 처리한다. 별도 동의한 [자정 예약](ROLLOUT.md)도 같은 프로젝트에서 같은 명령을 한 번 호출한다. 상주 데몬이나 Stop Hook을 설치하지 않는다.
+- Codex·Claude·Qwen·AGY 모두 범위 파일을 `moonmem session sync enable --source <범위 파일> --dry-run`으로 검토하고 `--apply <digest>`로 수집 범위만 승인한다. 기본은 등록 루트에서 `moonmem session sync run`을 수동으로 한 번 실행하는 것이다. 앞의 세 호스트는 승인 범위의 새 파일과 완결 턴을, AGY는 승인한 대화의 공개 발화를 처리한다. 첫 수집까지 함께 승인하려면 enable 대신 start로 미리보고 적용한다. 별도 동의한 [자정 예약](ROLLOUT.md)도 같은 프로젝트에서 같은 수집 함수를 한 번 호출한다. 상주 데몬이나 Stop Hook을 설치하지 않는다.
 - `session sync status`는 출처별 활성 여부, 마지막 성공 시각, 보류·부분 건수를 경로·원문·원래 ID 없이 보여 준다. `pause`와 `disable` 후 `run`은 쓰기 0건으로 거부한다. 승인 후 범위 파일을 수정·확장하면 `SCOPE_CHANGED`로 차단하고 새 `enable --dry-run`/`--apply`를 요구한다.
 - Codex·Claude·Qwen의 일반 JSONL 추가는 확정 바이트 오프셋, 직전 4 KiB 해시, 파서 문맥을 대조해 추가 바이트만 읽고 읽은 바이트와 소요 시간을 계측한다. `.jsonl.zst`와 agy에는 JSONL 바이트 오프셋을 적용하지 않는다. agy 두 출처 모두 `append_only=NOT_VERIFIED`, `full_reconcile=ENABLED`, `incremental_offset=DISABLED`다. Claude와 Qwen에서 assistant 종료 뒤에 도착한 이미지 단독 사용자 턴은 `terminal_turn`을 미완료로 되돌려 후속 완료 신호 전까지 보류한다.
 

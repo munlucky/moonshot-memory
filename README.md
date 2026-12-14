@@ -4,13 +4,15 @@ Node.js 24에서 프로젝트별 검사 결과, 독립 인계와 승인한 지�
 
 ## 설치와 시작
 
+[라이프사이클 검증 결과](research/lifecycle-acceptance.ko.md)에서 격리 설치, 수동 단계 비교, 합성 회계와 실환경 미검증 항목을 확인할 수 있다.
+
 실사용은 [검증한 main의 버전별 설치·복원과 여섯 프로젝트 이력 선별](docs/sot/ROLLOUT.md)을 따른다. 아래는 개발용 설치 예시다.
 
 소스 루트에서 `npm ci`, `npm run build`, `npm pack` 순으로 배포 파일을 만든다. 별도 설치 폴더에서 `npm install --offline --no-audit <tgz의 절대 경로>`로 설치한다. 실행 파일은 해당 폴더의 `node_modules/.bin/moonmem`이다. Windows에서는 `moonmem.cmd`를 쓴다. 이 폴더를 PATH에 넣었다면 작업할 프로젝트 루트에서 다음처럼 시작한다.
 
 ```text
-moonmem init
-moonmem bind --root .
+moonmem setup
+moonmem bind
 moonmem doctor
 moonmem check --task T1 --watch cache.cjs -- node test.cjs
 moonmem resume --task T1
@@ -18,9 +20,13 @@ moonmem resume --task T1
 
 검사 예시는 cache.cjs와 test.cjs가 있는 프로젝트용이다. check는 명령 종료 코드를 반환한다. 인계는 별도로 memory_handoff로 작성한다. 과거 실행 결과는 observed, 현재 감시 파일과의 비교는 comparison이다. matched는 재실행 결과를 뜻하지 않는다.
 
-기본 데이터 위치는 ~/.moonshot-memory다. 변경하려면 모든 클라이언트에 동일한 MOONSHOT_MEMORY_HOME을 지정한다. bind 결과의 project_id를 같은 프로젝트의 다른 checkout에서 `moonmem bind --root . --project <project_id>`로 재사용한다. 설치 폴더에서 `npm uninstall moonshot-memory`로 패키지를 제거해도 데이터는 유지된다.
+`moonmem setup`은 네 호스트의 설정을 읽고 각각 다음 명령을 보여 준다. 적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree에서도 같은 명령을 한 번 실행한다. 같은 프로젝트의 기억을 사용하되 수집은 각 checkout에서 따로 동의한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.
+
+기본 데이터 위치는 ~/.moonshot-memory다. 변경하려면 모든 클라이언트에 동일한 MOONSHOT_MEMORY_HOME을 지정한다. 설치 폴더에서 `npm uninstall moonshot-memory`로 패키지를 제거해도 데이터는 유지된다.
 
 ## 세션과 검토
+
+첫 수집은 `moonmem session sync start --source <범위 파일> --dry-run`으로 범위를 확인한 뒤 같은 명령의 `--dry-run`을 `--apply <digest>`로 바꿔 실행한다. `moonmem session sync status`에서 수집과 파생 결과를 따로 확인한다. [Windows 자정 예약과 중지·복구](docs/sot/ROLLOUT.md)는 별도로 선택한다.
 
 설치본에서 `moonmem setup codex --dry-run`으로 사용자 MCP 설정과 작업 지침의 변경 대상을 확인한다. `moonmem setup codex --apply <digest>`로 적용한다. `--diagnose`로 파일을 대조하고 새 세션에서 memory_resume을 호출해 확인한다. 원복은 같은 digest로 `moonmem setup codex --restore <digest>`를 실행한다. claude, agy, qwen도 같은 절차를 사용한다. [호스트별 경로와 제한](docs/sot/CLIENTS.md)을 확인한다. 호스트가 등록한 단일 checkout 루트를 MCP roots로 제공하면 직접 연결한다. roots를 제공하지 않으면 launch를 사용한다.
 
@@ -32,7 +38,9 @@ Windows의 Codex 0.177.1에서 기본 등록만 하면 도구가 보여도 호�
 env_vars = ["MOONSHOT_MEMORY_BINDING", "MOONSHOT_MEMORY_HOME"]
 ```
 
-memory_resume으로 인계를 확인하고 memory_recall과 memory_read로 출처를 대조한다. memory_propose는 검토 후보를 만든다. `moonmem review <proposal-id>`에서 본문 차이와 근거를 확인한 뒤 동의할 때만 `moonmem approve <proposal-id> --digest <검토값>`을 실행한다. Relay 사본의 as_of는 가져온 시각이다. 현재 실행 상태와 복구 여부는 Relay에서 확인한다.
+새 세션에서 과거 결정과 검사는 memory_recall과 memory_read로 대조한다. 다음 행동은 memory_resume의 열린 인계에서 확인한다. `moonmem status`로 프로젝트 집계와 열린 인계를 확인한다. `moonmem close --task T1`은 열린 독립 인계가 하나일 때만 종료한다. 여러 개면 `--head <handoff-id>`로 선택한다.
+
+`moonmem review`는 작업 ID 없이 전체 검토 대기 목록과 근거, 본문 차이를 보여 준다. 정확히 같은 제안은 한 번 검토하며 proposal_ids에 원본 ID가 남는다. 과거 문안을 다시 채택할 때도 현재 위키 ID를 대상으로 정정을 제안한다. memory_propose는 검토 후보를 만든다. `moonmem review <proposal-id>`에서 본문 차이와 근거를 확인한 뒤 동의할 때만 `moonmem approve <proposal-id> --digest <검토값>`을 실행한다. Relay 사본의 as_of는 가져온 시각이다. 현재 실행 상태와 복구 여부는 Relay에서 확인한다.
 
 ## Windows에서 요청별 진단
 

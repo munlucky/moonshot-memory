@@ -6,7 +6,7 @@ import { bind, current, init } from '../store/bindings.js'
 import { withProject } from '../store/project.js'
 import { check } from '../domain/check.js'
 import { close, handoff, resume } from '../domain/handoffs.js'
-import { reviewTask, review, approve, propose } from '../domain/knowledge.js'
+import { pendingReviews, projectStatus, reviewTask, review, approve, propose } from '../domain/knowledge.js'
 import { read, recall } from '../retrieval/query.js'
 import { importRun } from '../adapters/relay/import.js'
 import { history } from './history.js'
@@ -21,13 +21,13 @@ import { rebuildSessions, transaction } from '../store/session-index.js'
 
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
-    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run'],
+    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run','diagnose'],
     history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
-    propose:[], review:['task'], approve:['digest'], read:[], recall:[]
+    status:['environment'], propose:[], review:['task','environment'], approve:['digest'], read:['environment'], recall:['environment']
 }
 
 const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'serve' || cmd === 'launch') ? cmd : 'unknown')
@@ -49,20 +49,26 @@ function main() {
     json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
     watch:{type:'string',multiple:true}, head:{type:'string'}, environment:{type:'string'}
   }}))
-  requireThat(!targeted || cmd==='session' || positionals.length === (cmd === 'review' && values.task !== undefined ? 0 : 1))
+  requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
+    (cmd === 'review' ? positionals.length <= (values.task !== undefined ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
-  if (cmd === 'setup') return setup(positionals[0]!,values)
+  if (cmd === 'setup') {
+    if (positionals.length) return setup(positionals[0]!,values)
+    requireThat(values.apply===undefined && values.restore===undefined && !values['dry-run'])
+    return {hosts:['codex','claude','agy','qwen'].map(host=>setup(host,{diagnose:true})),
+      project:'moonmem bind',verify:'moonmem doctor',collection:'separate_opt_in'}
+  }
   if (cmd === 'init') return trace.measure('service', init)
   if (cmd === 'bind') {
-    requireThat(root)
     const binding = trace.measure('binding', () => bind(root, project))
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
   const binding = trace.measure('binding', current)
   if (cmd==='session') {
     const [action,id]=positionals
+    requireThat(!values.diagnose || (action==='sync' && id==='status'))
     requireThat(values.scope===undefined || (values.scope && values.host==='agy' &&
       (action==='scan'||action==='import')))
     const {from,limit,digest}=values
@@ -75,14 +81,21 @@ function main() {
         batchSources(binding,values.source!,ids?.split(','),values.apply))
     }
     if (action==='sync') {
-      if (id && ['enable','status','pause','disable','run'].includes(id)) {
-        requireThat(positionals.length===2 && boundary===undefined && values.host===undefined &&
+      if (id && ['start','enable','status','pause','disable','run','schedule','scheduled','unschedule'].includes(id)) {
+        requireThat((positionals.length===2 || (id==='scheduled' && positionals.length===3)) && boundary===undefined && values.host===undefined &&
           task===undefined && from===undefined && limit===undefined && digest===undefined && ids===undefined)
-        if (id==='enable') {
+        if (id==='enable' || id==='start') {
           requireThat(values.source && interval===undefined && cycles===undefined &&
             !!values['dry-run']===(values.apply===undefined))
-          return import('../adapters/sessions/sync.js').then(({enableSync})=>
-            enableSync(binding,values.source!,values.apply))
+          const sync=import('../adapters/sessions/sync.js')
+          return sync.then(api=>id==='start'?api.startSync(binding,values.source!,values.apply):
+            api.enableSync(binding,values.source!,values.apply))
+        }
+        if (id==='schedule' || id==='unschedule') {
+          requireThat(values.source===undefined && interval===undefined && cycles===undefined &&
+            !!values['dry-run']===(values.apply===undefined))
+          return import('../adapters/sessions/schedule.js').then(({scheduleSync})=>
+            scheduleSync(binding,id,values.apply))
         }
         requireThat(values.apply===undefined)
         if (id==='run') {
@@ -90,7 +103,16 @@ function main() {
             runSync(binding,{source:values.source,interval,cycles,dryRun:!!values['dry-run']}))
         }
         requireThat(values.source===undefined && interval===undefined && cycles===undefined && !values['dry-run'])
-        if (id==='status') return import('../adapters/sessions/sync.js').then(({syncStatus})=>syncStatus(binding))
+        if (id==='scheduled') {
+          requireThat(!positionals[2] || positionals[2]===binding.binding_id,'UNBOUND',3)
+          return import('../adapters/sessions/sync.js').then(({runSync})=>runSync(binding,{},'scheduled'))
+        }
+        if (id==='status') return import('../adapters/sessions/sync.js').then(async ({syncStatus})=>{
+          const report=syncStatus(binding)
+          if (!values.diagnose) return report
+          const {inspectSchedule}=await import('../adapters/sessions/schedule.js')
+          return {...report,schedule:{...report.schedule,...inspectSchedule(binding)}}
+        })
         if (id==='pause') return import('../adapters/sessions/sync.js').then(({pauseSync})=>pauseSync(binding))
         return import('../adapters/sessions/sync.js').then(({disableSync})=>disableSync(binding))
       }
@@ -173,11 +195,16 @@ function main() {
     return result
   }
   const input = ['handoff','propose','read','recall'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
-  if (cmd === 'recall') return withQuery(binding,p=>recall(p,input),trace)
-  if (cmd === 'read') return withQuery(binding,p=>read(p,input),trace)
+  if (cmd === 'recall') return withQuery(binding,p=>recall(p,input,environment),trace)
+  if (cmd === 'read') return withQuery(binding,p=>read(p,input,environment),trace)
   if (cmd === 'resume') return withQuery(binding,p=>resume(p, {...(task !== undefined && {task_id:task}),
         ...(values.run !== undefined && {run_id:values.run}),
         ...(head !== undefined && {handoff_id:head})}, environment),trace)
+  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(({syncStatus})=>{
+    const {approval,collection,derivation,schedule,next}=syncStatus(binding)
+    return {...withProject(binding,p=>projectStatus(p,environment),false,trace),
+      sync:{approval,collection,derivation,schedule,next}}
+  })
   return withProject(binding, p => {
     switch (cmd) {
       case 'delete': return p.deleteRecord(positionals[0]!,values.digest)
@@ -190,13 +217,14 @@ function main() {
         requireThat(values.from && values.trust !== '')
         return importPackets(p,values.from,values.trust)
       case 'propose': return propose(p,input)
-      case 'review': return task !== undefined ? reviewTask(p,task) : review(p,positionals[0]!)
+      case 'review': return task !== undefined ? reviewTask(p,task,environment)
+        : positionals.length ? review(p,positionals[0]!,environment) : pendingReviews(p,environment)
       case 'approve':
         requireThat(values.digest)
         return approve(p,positionals[0]!,values.digest)
       case 'handoff': return handoff(p, input)
       case 'close':
-        requireThat(task && head)
+        requireThat(task && head!=='')
         return close(p, task, head)
       case 'doctor': {
         accessSync(binding.root, constants.R_OK)

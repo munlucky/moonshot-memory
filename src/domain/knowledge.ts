@@ -1,3 +1,6 @@
+import { localKey, hostEventKey } from './session.js'
+import { compare } from './check.js'
+import { heads } from './handoffs.js'
 import { episodeId, noteRequest, readLinks } from '../store/session-links.js'
 import { load, state } from '../store/session-index.js'
 import { metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
@@ -137,24 +140,74 @@ export function findClaimConflicts(
 
 function origins(p:Project,note:Note) {
   if (note.producer!=='moonmem-session') return
-  const links=readLinks(p,episodeId(p,note.task_id))?.links.filter(r=>r.notes.includes(note.id))??[]
-  return links.map(({notes,evidence,...part})=>part)
+  try {
+    const links=readLinks(p,episodeId(p,note.task_id))?.links.filter(r=>r.notes.includes(note.id))??[]
+    return links.map(({notes,evidence,...part})=>part)
+  } catch { return [] }
+}
+
+function provenance(p:Project,note:Note) {
+  const sources=origins(p,note)
+  if (!sources) {
+    if (!note.event) return note.refs.length ? [] : [note.id]
+    const {host,session_id,event_id}=note.event
+    return [hostEventKey(localKey(note.project_id,host,session_id),event_id)]
+  }
+  try {
+    if (!sources.length || note.request_id!==noteRequest(episodeId(p,note.task_id),sources,
+      note.claim,note.category,note.target_id,note.refs.map(ref=>ref.dst))) return
+    const events:string[]=[]
+    for (const r of sources) {
+      const s=state(p,r.session_key)
+      if (!s || s.dirty || s.excluded || r.first_seq>r.last_seq || r.last_seq>=s.count) return
+      const rows=load(p,r.session_key,r.segment_id,r.expected_digest).rows
+        .filter(({event:e})=>e.seq>=r.first_seq && e.seq<=r.last_seq)
+      if (rows.length!==r.last_seq-r.first_seq+1) return
+      for (const {event:e} of rows) {
+        if (e.task_id && e.task_id!==note.task_id) return
+        if (note.category==='decision' && (e.role!=='user' || e.masking!=='clear' || e.parent_session_key)) return
+        events.push(e.event_key)
+      }
+    }
+    return events.sort()
+  } catch { return }
+}
+
+type Group = { notes:Note[], wiki?:Wiki }
+function groups(p:Project,task?:string) {
+  const approved=new Map<string,Wiki>()
+  const notes:Note[]=[]
+  for (const {record:r} of p.entries.values()) {
+    if (task!==undefined && r.task_id!==task) continue
+    if (r.kind==='note') notes.push(r)
+    if (r.kind==='wiki') {
+      const ref=r.refs.find(x=>x.relation==='proposal')
+      if (ref && p.lookup(ref.dst)?.digest===ref.expected_digest) approved.set(ref.dst,r)
+    }
+  }
+  const byKey=new Map<string,Group>()
+  const byId=new Map<string,Group>()
+  for (const n of notes.sort((a,b)=>a.recorded_at.localeCompare(b.recorded_at)||a.id.localeCompare(b.id))) {
+    const sources=provenance(p,n)
+    const refs=n.refs.map(r=>[r.dst,r.expected_digest] as const).sort(([a],[b])=>a.localeCompare(b))
+    const key=sources && n.refs.every(r=>r.expected_digest && p.lookup(r.dst)?.digest===r.expected_digest)
+      ? inputDigest('review',[n.project_id,n.task_id,n.category,n.basis,normalizeClaim(n.claim),n.target_id,refs,sources])
+      : n.id
+    let group=byKey.get(key)
+    if (!group) {
+      group={notes:[]}
+      byKey.set(key,group)
+    }
+    group.notes.push(n)
+    group.wiki ??= approved.get(n.id)
+    byId.set(n.id,group)
+  }
+  return {byId,pending:[...byKey.values()].filter(g=>!g.wiki)}
 }
 
 function missing(p: Project, note: Note) {
   const gaps: string[] = []
-  const sources=origins(p,note)
-  if (sources) {
-    try {
-      const expected=noteRequest(episodeId(p,note.task_id),sources,note.claim,note.category,note.target_id,
-        note.refs.map(ref=>ref.dst))
-      if (!sources.length || expected!==note.request_id || sources.some(r=>{
-        const s=state(p,r.session_key)
-        return !s || s.excluded || s.dirty ||
-          !load(p,r.session_key,r.segment_id,r.expected_digest).rows.some(row=>row.event.seq===r.last_seq)
-      })) gaps.push('세션 출처')
-    } catch {gaps.push('세션 출처')}
-  }
+  if (!provenance(p,note)) gaps.push('세션 출처')
   if (note.basis === 'hypothesis') gaps.push('가설 검증')
   const observed = new Set<string>()
   for (const ref of note.refs) {
@@ -181,7 +234,8 @@ export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-s
   } else {
     const {request_id, task_id, basis, claim, target_id, kind:category} = input
     if (target_id) {
-      requireThat(p.entries.get(target_id)?.record.kind === 'wiki','INVALID_REFERENCE')
+      const target=p.entries.get(target_id)?.record
+      requireThat(target?.kind === 'wiki' && target.task_id===task_id,'INVALID_REFERENCE')
       requireThat(!p.superseded.has(target_id),'CONFLICT',3)
     }
     const refs = input.evidence_ids.map(dst => {
@@ -196,7 +250,7 @@ export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-s
   return {status:'pending_review',proposal_id:id,missing:missing(p,note).slice(0,12)}
 }
 
-function material(p: Project, id: string) {
+function material(p: Project, id: string, environment?:string) {
   const entry = p.entries.get(id)
   requireThat(entry?.record.kind === 'note','INVALID_REFERENCE')
   const note = entry.record
@@ -204,13 +258,13 @@ function material(p: Project, id: string) {
   const evidence = note.refs.map(ref => {
     const e = p.entries.get(ref.dst)
     refs.push({...ref,expected_digest:e?.digest})
-    return e?.record.kind === 'evidence' ?
-      {id:ref.dst,summary:e.record.summary,observed:e.record.observed,at:e.record.observed_at} :
-      {id:ref.dst,unavailable:true}
+    return e?.record.kind === 'evidence' && e.digest===ref.expected_digest ?
+      {...compare(e.record,p.binding.root,environment),id:ref.dst,summary:e.record.summary,observed:e.record.observed,at:e.record.observed_at} :
+      {id:ref.dst,unavailable:true,comparison:'unknown'}
   })
   const target = note.target_id && p.entries.get(note.target_id)
   if (note.target_id) {
-    requireThat(target && target.record.kind === 'wiki' && !p.superseded.has(note.target_id),'CONFLICT',3)
+    requireThat(target && target.record.kind === 'wiki' && target.record.task_id===note.task_id && !p.superseded.has(note.target_id),'CONFLICT',3)
     if (note.category === 'correction')
       refs.push({relation:'supersedes',dst:note.target_id,expected_digest:target.digest})
   }
@@ -220,8 +274,9 @@ function material(p: Project, id: string) {
   return {note,refs,digest,before,body,evidence,missing:missing(p,note)}
 }
 
-export function review(p: Project, id: string) {
-  const {note,refs,digest,before,body,evidence,missing} = material(p,id)
+export function review(p: Project, id: string, environment?:string) {
+  const {note,refs,digest,before,body,evidence,missing} = material(p,id,environment)
+  const group=groups(p,note.task_id).byId.get(id)!
   const terms = new Set([body,...(note.topics ?? [])].join(' ').normalize().split(/\s+/).filter(Boolean))
   const related = []
   const relatedIds = new Set<string>()
@@ -244,27 +299,64 @@ export function review(p: Project, id: string) {
       relatedIds.add(c.id)
     }
   }
-  return {proposal_id:id,task_id:note.task_id,...metadata(note),category:note.category,basis:note.basis,target_id:note.target_id,
+  return {proposal_id:id,proposal_ids:group.notes.map(n=>n.id),wiki_id:group.wiki?.id,task_id:note.task_id,...metadata(note),category:note.category,basis:note.basis,target_id:note.target_id,
     sources:origins(p,note),diff:{before,after:body},refs,evidence,related,conflicts,missing,digest}
 }
 
-export function reviewTask(p: Project, task_id:string) {
+export function reviewTask(p: Project, task_id:string, environment?:string) {
   requireThat(task_id && [...task_id].length<=128)
   const records = [...p.entries.values()].map(e=>e.record).filter(r=>r.task_id===task_id)
     .sort((a,b)=>a.recorded_at.localeCompare(b.recorded_at) || a.id.localeCompare(b.id))
-  const approved = new Set(records.flatMap(r=>r.kind==='wiki'
-    ? r.refs.filter(ref=>ref.relation==='proposal').map(ref=>ref.dst) : []))
   const events = records.map(r=>({
     id:r.id,kind:r.kind,at:r.recorded_at,summary:r.summary,refs:r.refs,review:p.review(r),
     session_id:r.session_id,...('event' in r && metadata(r)),
     ...('run_id' in r && {run_id:r.run_id}),
-    ...(r.kind==='evidence' && {source:r.source,observed:r.observed}),
+    ...(r.kind==='evidence' && {source:r.source,observed:r.observed,...compare(r,p.binding.root,environment)}),
     ...(r.kind==='handoff' && {failed_attempts:r.failed_attempts,next_action:r.next_action}),
     ...(r.kind==='note' && {basis:r.basis,category:r.category,target_id:r.target_id}),
     ...(r.kind==='wiki' && {category:r.type})
   }))
-  const pending = records.filter(r=>r.kind==='note' && !approved.has(r.id)).map(r=>r.id)
+  const pending = pendingIds(p,task_id)
   return {project_id:p.binding.project_id,task_id,events,pending}
+}
+
+export function pendingIds(p:Project,task_id:string) {
+  return groups(p,task_id).pending.map(g=>g.notes[0]!.id)
+}
+
+export function pendingReviews(p:Project,environment?:string) {
+  const items=groups(p).pending.map(({notes})=>{
+    const note=notes[0]!
+    const proposal_ids=notes.map(n=>n.id)
+    const summary={proposal_id:note.id,proposal_ids,task_id:note.task_id,category:note.category,
+      basis:note.basis,target_id:note.target_id,event:note.event,sources:origins(p,note)}
+    if (note.target_id && (p.superseded.has(note.target_id) || !p.lookup(note.target_id)))
+      return {...summary,blocked:'STALE_TARGET',claim:note.claim}
+    const {before,body,evidence,missing,digest}=material(p,note.id,environment)
+    return {...summary,diff:{before,after:body},evidence,missing,digest}
+  })
+  return {project_id:p.binding.project_id,pending:items.map(i=>i.proposal_id),items}
+}
+
+export function projectStatus(p:Project,environment?:string) {
+  const {pending}=groups(p)
+  const records=[...p.entries.values()].map(e=>e.record)
+  const checks=records.filter(r=>r.kind==='evidence')
+  const comparisons:Record<string,number>={matched:0,changed:0,unknown:0}
+  for (const check of checks) {
+    const {comparison}=compare(check,p.binding.root,environment)
+    comparisons[comparison]=(comparisons[comparison]??0)+1
+  }
+  const open_handoffs=heads(p).map(({id,task_id})=>({id,task_id}))
+  const sessions=p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()
+    ? p.db.prepare('SELECT count(DISTINCT session_key) sessions,count(*) events FROM session_events').get()
+    : {sessions:0,events:0}
+  return {project_id:p.binding.project_id,binding_id:p.binding.binding_id,...sessions,
+    checks:checks.length,comparisons,pending:pending.length,open_handoffs,
+    episodes:p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes'").get()
+      ? p.db.prepare('SELECT count(*) n FROM episodes').get()!.n : 0,
+    approved:records.filter(r=>r.kind==='wiki' && !p.superseded.has(r.id)).length,
+    superseded:p.superseded.size,diagnostics:p.diagnostics}
 }
 
 export function approve(p: Project, id: string, digest: string) {
@@ -277,6 +369,8 @@ export function approve(p: Project, id: string, digest: string) {
   }
   const {note,refs,digest:actual,body,missing} = material(p,id)
   requireThat(actual === digest && !missing.length,'CONFLICT',3)
+  const prior=groups(p,note.task_id).byId.get(id)?.wiki
+  if (prior) return {wiki_id:prior.id,status:'approved'}
   const record = base(p.binding.project_id,note.task_id,body)
   p.save({...record,...(note.producer==='moonmem-session' && {producer:note.producer}),kind:'wiki',...metadata(note),
     ...(note.event || note.topics ? {basis:note.basis} : {}),type:note.category,title:body,body,refs,

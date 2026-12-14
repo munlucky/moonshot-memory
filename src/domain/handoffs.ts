@@ -23,7 +23,7 @@ function closed(p: Project) {
   }
   return ids
 }
-function heads(p: RecallView, task_id?: string, handoff_id?: string) {
+export function heads(p: RecallView, task_id?: string, handoff_id?: string) {
   // Every ancestor of a closed head already has an incoming previous edge.
   return p.db.prepare(`SELECT h.id FROM docs h
     WHERE h.kind='handoff' AND (? IS NULL OR h.task_id=?) AND (? IS NULL OR h.id=?)
@@ -61,8 +61,11 @@ export function handoff(p: Project, data: unknown) {
   return {handoff_id:id, status:'saved'}
 }
 
-export function close(p: Project, task: string, id: string) {
-  requireThat(heads(p,task,id).length===1, 'INVALID_REFERENCE')
+export function close(p: Project, task: string, head?: string) {
+  const choices = heads(p,task,head)
+  requireThat(choices.length, 'INVALID_REFERENCE')
+  requireThat(choices.length === 1, 'CONFLICT', 3)
+  const id = choices[0]!.id
   const record = base(p.binding.project_id, task, '독립 인계 종료')
   p.save({...record, kind:'closure', refs:[{relation:'closes', dst:id,
     expected_digest:p.lookup(id)!.digest}]})

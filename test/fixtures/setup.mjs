@@ -37,7 +37,26 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
     return JSON.parse(r.stdout)
   }
   const empty = run()
+  if (host==='codex') {
+    const result=spawnSync(process.execPath,[entry,'setup'],{env,cwd:root,encoding:'utf8'})
+    assert.equal(result.status,0,result.stdout)
+    const guide=JSON.parse(result.stdout)
+    assert.deepEqual(guide.hosts.map(h=>h.host),['codex','claude','agy','qwen'])
+    for (const h of guide.hosts) {
+      assert.equal(h.next,'moonmem setup '+h.host+' --dry-run')
+      assert.equal(h.instruction_loading,'NOT_RUN')
+      assert.equal(h.host_call,'NOT_RUN')
+    }
+    assert.equal(guide.collection,'separate_opt_in')
+  }
   assert.equal(empty.status,'preview')
+  assert.equal(empty.next,'moonmem setup '+host+' --apply '+empty.digest)
+  assert.equal(empty.operation,'install')
+  assert.equal(empty.capabilities.query_inputs,host==='qwen'?'required_only':'standard')
+  assert.equal(empty.capabilities.episode_inputs.includes('task_id'),host!=='qwen')
+  assert.equal(empty.tool_discovery,'NOT_RUN')
+  assert.match(empty.instructions,/new session/i)
+  assert.equal(empty.instructions.includes('explicit task_id'),host!=='qwen')
   for (const rule of ['memory_recall once','one memory_read batch','start with memory_resume',
     'memory_episode_v1','record_ids','Never guess an ambiguous task',
     'partial failure from zero hits','new clue','Never bypass denial','On UNBOUND stop']) {
@@ -52,7 +71,10 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
   run(['--apply',empty.digest],3)
   const {digest,args} = run(['--dry-run'])
   if (host==='qwen') assert.deepEqual(args,[entry,'serve','--qwen'])
-  assert.equal(run(['--apply',digest]).status,'applied')
+  const applied=run(['--apply',digest])
+  assert.equal(applied.status,'applied')
+  assert.equal(applied.restore,'moonmem setup '+host+' --restore '+digest)
+  assert.equal(applied.tool_discovery,'NOT_RUN')
   const configText = readFileSync(file,'utf8')
   if (host==='codex') {
     assert.ok(configText.startsWith(old))
@@ -84,7 +106,9 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
   run(['--restore',digest],3)
   assert.ok(existsSync(rules))
   writeFileSync(file,configText)
-  assert.equal(run(['--restore',digest]).status,'restored')
+  const restored=run(['--restore',digest])
+  assert.equal(restored.status,'restored')
+  assert.equal(restored.next,'moonmem setup '+host+' --dry-run')
   assert.equal(readFileSync(file,'utf8'),old)
   assert.ok(!existsSync(rules))
 
@@ -96,6 +120,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
     writeFileSync(rules,original)
     writeFileSync(file,configText)
     const upgrade=run(['--dry-run'])
+    assert.equal(upgrade.operation,'upgrade')
     assert.deepEqual(upgrade.files.map(f=>f.state),['matched','upgrade'],label)
     assert.equal(upgrade.status,'preview',label)
     assert.equal(readFileSync(rules,'utf8'),original,label)

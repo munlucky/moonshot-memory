@@ -40,7 +40,7 @@ const previous0dfc409 = [
   '<!-- moonmem:end -->'
 ].join('\n')
 
-const instructions = [
+const previousF205dc7 = [
   '<!-- moonmem:start -->',
   'For past decisions (including decisions to resume), lessons or failures, use memory_recall once across tasks. It searches approved wiki and checks independently.',
   'Use one memory_read batch for up to five distinct selected wiki and directly related check IDs.',
@@ -58,7 +58,18 @@ const instructions = [
   '<!-- moonmem:end -->'
 ].join('\n')
 
-const previousGuides: Record<'0616f38' | '0dfc409', string> = {
+function reuseGuide(qwen:boolean) {
+  const guide=previousF205dc7.replace('For past decisions',
+    'In a new session, check relevant existing memory before repeating prior work. For past decisions')
+    .replace('At task boundaries use moonmem review --task to inspect pending work.',
+      'Use moonmem status for project totals and moonmem review for pending proposals across tasks.')
+    .replace('Flag missing','A matched comparison checks the recorded scope only. Flag missing')
+  return qwen ? guide.replace(' (or explicit task_id when available)','')
+    .replace('Separate user decisions', 'Use only required query inputs in Qwen. Call memory_resume with {}. Separate user decisions') : guide
+}
+
+const previousGuides = {
+  'f205dc7': previousF205dc7,
   '0616f38': previous0616f38,
   '0dfc409': previous0dfc409
 }
@@ -144,7 +155,7 @@ function moonmemSpan(text:string, mcpOpenEnd:number): [number, number] | undefin
   return span
 }
 
-type Upgrade = {start:number, length:number, previous:'0616f38'|'0dfc409'|'0dfc409-episodes-v1'}
+type Upgrade = {start:number, length:number, previous:keyof typeof previousGuides|'0dfc409-episodes-v1'}
 type Change = {file:string, before:string|null, after:string|null, upgrade?:Upgrade}
 
 function codexBlock(command:string, args:string[]) {
@@ -211,7 +222,7 @@ function configure(host:string, file:string, before:string|null, args:string[]):
   if (isDeepStrictEqual(parsed.mcpServers?.moonmem,server)) return {file,before,after:result}
 }
 
-function guide(file:string, before:string|null):Change|undefined {
+function guide(file:string, before:string|null, instructions:string):Change|undefined {
   const text=before??''
   const marker=/<!--\s*moonmem\s*:\s*(?:start|end)\b/gi
   const markers=text.match(marker)
@@ -225,7 +236,7 @@ function guide(file:string, before:string|null):Change|undefined {
   if (tail!==text.length && !/^\r?\n/.test(text.slice(tail))) return
   const block=text.slice(start,tail)
   if (block===instructions) return {file,before,after:before}
-  for (const [version, prior] of Object.entries(previousGuides) as Array<['0616f38'|'0dfc409', string]>) {
+  for (const [version, prior] of Object.entries(previousGuides) as Array<[keyof typeof previousGuides, string]>) {
     if (block===prior) {
       return {file,before,after:text.slice(0,start)+instructions+text.slice(tail),
         upgrade:{start,length:instructions.length,previous:version}}
@@ -274,6 +285,14 @@ export function setup(host:string, options:SetupOptions) {
   const files = paths(host)
   const directory = join(home(),'setup')
   const entry = fileURLToPath(new URL('./main.js',import.meta.url))
+  const command='moonmem setup '+host
+  const preview=command+' --dry-run'
+  const qwen=host==='qwen'
+  const instructions=reuseGuide(qwen)
+  const capabilities={query_inputs:qwen?'required_only':'standard',
+    episode_inputs:qwen?['record_ids']:['record_ids','task_id'],guide:files[1],config:files[0]}
+  const checks={host,entry,capabilities,memory_home:home(),host_call:'NOT_RUN',roots:'NOT_RUN',
+    instruction_loading:'NOT_RUN',tool_discovery:'NOT_RUN'}
   const args = [entry,'serve']
   if (host === 'qwen') args.push('--qwen')
   if (restore !== undefined) {
@@ -288,7 +307,8 @@ export function setup(host:string, options:SetupOptions) {
       requireThat(file === item.file,'CONFLICT',3)
       if (signature(before) === item.before) return {file,before,after:before}
       requireThat(before !== null && signature(before) === item.after,'CONFLICT',3)
-      const removed = item.previous==='0616f38' ? previous0616f38
+      const removed = item.previous==='f205dc7' ? previousF205dc7
+        : item.previous==='0616f38' ? previous0616f38
         : item.previous==='0dfc409' ? previous0dfc409
         : item.previous==='0dfc409-episodes-v1'
           ? (host === 'codex' ? codexBlock(process.execPath,[...args,'--episodes-v1']) : JSON.stringify([...args,'--episodes-v1']))
@@ -298,27 +318,33 @@ export function setup(host:string, options:SetupOptions) {
       return {file,before,after}
     })
     commit(changes)
-    return {host,status:'restored'}
+    return {...checks,status:'restored',next:preview}
   }
   const changes:Change[] = []
   const report = files.map((file,i)=>{
     const before = read(file)
-    const change = i===0 ? configure(host,file,before,args) : guide(file,before)
+    const change = i===0 ? configure(host,file,before,args) : guide(file,before,instructions)
     if (!change) return {file,state:'conflict'}
     changes.push(change)
     return {file,state:change.upgrade!==undefined?'upgrade':before===change.after?'matched':before===null?'create':'insert'}
   })
-  const result = {host,files:report,host_call:'NOT_RUN',roots:'NOT_RUN',instruction_loading:'NOT_RUN'}
+  const result = {...checks,files:report,operation:changes.some(c=>c.upgrade)?'upgrade':'install'}
   const conflict = changes.length !== files.length
-  if (conflict || diagnose || changes.every(c=>c.before === c.after)) {
+  const configured=changes.every(c=>c.before === c.after)
+  if (conflict || diagnose || configured) {
     requireThat(!conflict || apply === undefined,'CONFLICT',3)
-    return {...result,status:conflict ? 'conflict' : changes.every(c=>c.before === c.after) ? 'configured' : 'missing'}
+    if (conflict) return {...checks,files:report,status:'conflict',
+      next:'사용자 수정과 중복 등록을 확인하세요. 설치 경로 변경 시 이전 설치본의 --restore <digest>로 복원한 뒤 '+preview}
+    if (configured) return {...checks,files:report,status:'configured',
+      next:'프로젝트에서 moonmem bind와 moonmem doctor를 실행한 뒤 '+host+' 새 세션에서 지침과 도구 호출을 확인하세요.'}
+    return {...result,status:'missing',next:preview}
   }
   const entries = changes.map(receipt)
   const digest = inputDigest(host,entries)
-  if (apply === undefined) return {...result,status:'preview',digest,entry,...(host === 'qwen' && {args}),memory_home:home(),instructions}
+  if (apply === undefined) return {...result,status:'preview',digest,...(host === 'qwen' && {args}),
+    instructions,next:command+' --apply '+digest}
   requireThat(apply === digest,'CONFLICT',3)
   write(join(directory,digest+'.json'),JSON.stringify(entries))
   commit(changes)
-  return {...result,status:'applied',digest}
+  return {...result,status:'applied',digest,restore:command+' --restore '+digest,next:command+' --diagnose'}
 }
