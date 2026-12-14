@@ -9,7 +9,7 @@ import {hash} from '../dist/domain/records.js'
 import {segmentKey,selectEvents,stored} from '../dist/domain/session.js'
 import {bind} from '../dist/store/bindings.js'
 import {withProject} from '../dist/store/project.js'
-import {transaction,rebuildSessions} from '../dist/store/session-index.js'
+import {transaction,rebuildSessions,state,save} from '../dist/store/session-index.js'
 import {derive} from '../dist/store/episodes.js'
 import {showSession,storeSession} from '../dist/store/sessions.js'
 
@@ -143,6 +143,11 @@ export async function sessions(dir,populate,query) {
       r.derive_ms=ms(performance.now()-before)
       assert.equal(derive(b,'T0',input).processed,0)
       if(process.env.MOONSHOT_MEMORY_BENCH_REBUILD==='1'){
+        // Replay one interrupted checkpoint separately from a full index rebuild.
+        transaction(b,true,p=>save(p,{...state(p,saved.session_key),dirty:true}))
+        const recovery=performance.now()
+        assert.equal(storeSession(b,batch(b,0,r.size?2:1)).added,0)
+        r.recovery_ms=ms(performance.now()-recovery)
         const rebuild=performance.now()
         assert.equal(transaction(b,true,rebuildSessions).events,r.size+1)
         r.rebuild_ms=ms(performance.now()-rebuild)

@@ -40,6 +40,7 @@ const trackedFile=z.strictObject({
 })
 export type TrackedFile=z.infer<typeof trackedFile>
 
+const count=z.number().int().nonnegative()
 const syncStateSchema=z.strictObject({
   schema_version:z.literal(1),
   project_id:uuid,
@@ -53,12 +54,22 @@ const syncStateSchema=z.strictObject({
   entries:z.array(scopeSchema.element),
   last_run_at:z.string().optional(),
   last_success_at:z.string().optional(),
+  schedule:z.strictObject({target:key,registered_at:z.string(),last_invocation_at:z.string().optional()}).optional(),
+  collection:z.strictObject({
+    status:z.enum(['complete','partial','held','blocked']),added_events:count,held:count,partial:count,
+    trigger:z.enum(['start','manual','scheduled'])
+  }).optional(),
+  derivation:z.strictObject({
+    status:z.enum(['pending','complete','failed','conflict']),failed:count,recovered:count,conflicts:count,
+    proposed:count.optional(),held:count.optional(),
+    reasons:z.array(z.string()),last_success_at:z.string().optional()
+  }).optional(),
   sources:z.record(z.string(),syncSourceStatus),
   files:z.record(key,trackedFile)
 })
 export type SyncState=z.infer<typeof syncStateSchema>
 
-function verifyBinding(binding:Binding) {
+export function verifyBinding(binding:Binding) {
   const live=forServer(undefined,binding.root)
   requireThat(live.binding_id===binding.binding_id && live.project_id===binding.project_id,'UNBOUND',3)
 }
@@ -104,24 +115,37 @@ export function emptySources(entries:ScopeEntry[],blocked:Record<string,string>,
       ...(blocked_reason?{blocked_reason}:{}),
       files:0,synced_sessions:0,held_files:0,partial_sessions:0,
       ...(prev?.last_success_at?{last_success_at:prev.last_success_at}:{}),
-      ...(prev?.last_error?{last_error:prev.last_error}:{})
     }
   }
   return out
 }
 
-function syncStatePath(binding:Binding) {
-  return join(home(),'projects',binding.project_id,'collection','sync-state.json')
-}
-
-function loadSyncState(binding:Binding):SyncState|undefined {
-  const path=syncStatePath(binding)
+function readState(binding:Binding,path:string) {
   const stat=lstatSync(path,{throwIfNoEntry:false})
   if (!stat) return undefined
   requireThat(stat.isFile() && stat.nlink===1,'RECOVERY_REQUIRED',4)
   const parsed=syncStateSchema.parse(JSON.parse(readFileSync(path,'utf8')))
   requireThat(parsed.project_id===binding.project_id,'RECOVERY_REQUIRED',4)
   return parsed
+}
+
+// Keep the original file with its owner. Other checkouts never adopt its consent or cursor.
+function syncSlot(binding:Binding) {
+  const root=join(home(),'projects',binding.project_id)
+  const own=join(root,'sync-'+binding.binding_id+'.json')
+  const state=readState(binding,own)
+  if (state) {
+    requireThat(state.binding_id===binding.binding_id,'RECOVERY_REQUIRED',4)
+    return {path:own,state}
+  }
+  const path=join(root,'collection','sync-state.json')
+  const legacy=readState(binding,path)
+  if (legacy && legacy.binding_id!==binding.binding_id) return {path:own,state:undefined}
+  return {path,state:legacy}
+}
+
+export function loadSyncState(binding:Binding) {
+  return syncSlot(binding).state
 }
 
 function checkSnapshot(current:SyncState|undefined,expected:SyncState|undefined) {
@@ -134,15 +158,17 @@ export function checkActiveSnapshot(binding:Binding,expected:SyncState) {
 
 export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState|undefined,active=false) {
   const validated=syncStateSchema.parse(state)
+  requireThat(validated.binding_id===binding.binding_id && validated.project_id===binding.project_id,'UNBOUND',3)
   transaction(binding,true,p=>{
     verifyBinding(binding)
     checkSnapshot(active?activeSync(binding):loadSyncState(binding),expected)
     const dir=join(p.root,'collection')
     if (!lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{mode:0o700})
     requireThat(lstatSync(dir).isDirectory(),'RECOVERY_REQUIRED',4)
-    const path=join(dir,'sync-state.json')
+    const {path}=syncSlot(binding)
     renameSync(stage(path,JSON.stringify(validated)+'\n'),path)
   })
+  return validated
 }
 
 function entryKey(e:ScopeEntry) {
@@ -165,7 +191,7 @@ function isSameScope(a:ScopeEntry[],b:ScopeEntry[]) {
 }
 
 // Persistent opt-in continuous sync scope activation / expansion review (no daemon, no implicit home discovery).
-export function enableSync(binding:Binding,manifest:string,apply?:string) {
+export function enableSync(binding:Binding,manifest:string,apply?:string,firstRun=false) {
   verifyBinding(binding)
   const {file,entries,manifestDigest}=readManifest(manifest)
   const candidates=discoverEntries(entries)
@@ -186,10 +212,15 @@ export function enableSync(binding:Binding,manifest:string,apply?:string) {
     bucket.files++
     bucket.source_bytes+=c.bytes
   }
-  const digest=inputDigest('sync enable',[binding.binding_id,binding.root,home(),file,manifestDigest,entries,
-    existing?.status??'none',existing?.scope_digest??null,existing?.agy_support,agy_support,support_changes])
+  const sameScope=existing?.scope_digest===scopeDigest && existing.manifest_digest===manifestDigest &&
+    existing.manifest_path===file && !expansion.changed
+  const schedule=!!(sameScope && existing.schedule)
+  const scopeReview=inputDigest('sync enable',[binding.binding_id,binding.root,home(),file,manifestDigest,entries,
+    existing?.status??'none',existing?.scope_digest??null,existing?.agy_support,agy_support,support_changes,schedule])
+  const digest=firstRun?inputDigest('sync start',[scopeReview,candidates.map(c=>[c.file_key,c.mark,c.reason])]):scopeReview
   if (apply===undefined) {
     return {status:'preview' as const,project_id:binding.project_id,state:'active' as const,
+      first_run:firstRun,schedule,
       scope_digest:scopeDigest,enabled_sources:enabled,blocked,expansion,support_changes,inventory,digest}
   }
   requireThat(apply===digest,'CONFLICT',3)
@@ -215,9 +246,9 @@ export function enableSync(binding:Binding,manifest:string,apply?:string) {
     manifest_digest:manifestDigest,
     scope_digest:scopeDigest,
     entries,agy_support,
-    ...(existing?.last_run_at?{last_run_at:existing.last_run_at}:{}),
-    ...(existing?.last_success_at?{last_success_at:existing.last_success_at}:{}),
-    sources:emptySources(entries,blocked,existing?.sources),
+    ...(sameScope?{last_run_at:existing.last_run_at,last_success_at:existing.last_success_at,
+      collection:existing.collection,derivation:existing.derivation,schedule:existing.schedule}:{}),
+    sources:sameScope?existing.sources:emptySources(entries,blocked),
     files:preservedFiles
   }
   saveSyncState(binding,nextState,existing)
@@ -229,14 +260,34 @@ export function syncStatus(binding:Binding) {
   verifyBinding(binding)
   const saved=loadSyncState(binding)
   const blocked=blockedSources(binding,saved)
+  let reapproval=false
+  if (saved?.status==='active') {
+    try { activeSync(binding) } catch (error) {
+      if (!(error instanceof Fault && error.code==='SCOPE_CHANGED')) throw error
+      reapproval=true
+    }
+    if (Object.values(blocked).includes('AGY_REAPPROVAL_REQUIRED')) reapproval=true
+  }
+  const stages={
+    approval:reapproval?'reapproval_required':saved?.status??'disabled',
+    schedule:{approved:!!saved?.schedule,registration:'unchecked',registered_at:saved?.schedule?.registered_at??null,
+      last_invocation_at:saved?.schedule?.last_invocation_at??null,execution:'NOT_RUN'},
+    collection:saved?.collection??{status:saved?.last_run_at?'unknown':'not_run'},
+    derivation:saved?.derivation??{status:saved?.last_run_at?'unknown':'not_run'},
+    next:reapproval || !saved || saved.status!=='active'?'review_scope':
+      saved.derivation?.status==='failed' || saved.derivation?.status==='pending'?'retry_derivation':
+      saved.derivation?.status==='conflict'?'review_conflicts':saved.collection?.status==='partial'?'wait_for_completion':
+      saved.collection?.status==='held' || saved.collection?.status==='blocked'?'review_sources':'run'
+  }
   if (!saved) {
-    return {project_id:binding.project_id,state:'disabled' as const,scope_digest:null,
+    return {...stages,project_id:binding.project_id,state:'disabled' as const,scope_digest:null,
       tracked_files:0,sources:emptySources([],blocked),blocked}
   }
   for (const name of agySource.options) {
     if (saved.sources[name]) saved.sources[name].blocked_reason=blocked[name]
   }
   return {
+    ...stages,
     project_id:binding.project_id,
     state:saved.status,
     scope_digest:saved.scope_digest??null,
@@ -293,7 +344,6 @@ export function activeSync(binding:Binding,source?:string) {
     throw new Fault('SCOPE_CHANGED',3)
   }
   requireThat(liveManifest.manifestDigest===saved.manifest_digest &&
-    (!liveManifest.entries.some(e=>e.conversations) || saved.binding_id===binding.binding_id) &&
     isSameScope(liveManifest.entries,saved.entries) &&
     inputDigest('sync scope entries',liveManifest.entries)===saved.scope_digest,'SCOPE_CHANGED',3)
   return saved

@@ -53,4 +53,8 @@ test('environment comparison distinguishes omitted, changed and matched values',
   assert.equal(run(['resume']).checks[0].comparison,'unknown')
   assert.equal(run(['resume','--environment','b'.repeat(64)]).checks[0].comparison,'changed')
   assert.equal(run(['resume','--environment',digest]).checks[0].comparison,'matched')
+  const ids=[e.evidence_id]
+  assert.equal(run(['read','--environment',digest],{ids}).records[0].comparison,'matched')
+  assert.equal(run(['read','--environment','b'.repeat(64)],{ids}).records[0].comparison,'changed')
+  assert.equal(run(['status','--environment',digest]).comparisons.matched,1)
 })

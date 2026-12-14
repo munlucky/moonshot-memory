@@ -13,6 +13,56 @@ import { localKey } from '../dist/domain/session.js'
 import { inputDigest } from '../dist/domain/records.js'
 import { enableSync } from '../dist/adapters/sessions/sync.js'
 
+test('start reviews the first run separately and reports approval, interruption and recovery',t=>{
+  const {temp,root,home,manifest,save}=agyScope(t)
+  const {entries,originals}=threeHosts(temp,root,'start')
+  save(entries)
+  const cli=(args,exit=0)=>{
+    const env={...process.env,MOONSHOT_MEMORY_HOME:home}
+    delete env.MOONSHOT_MEMORY_BINDING
+    const r=spawnSync(process.execPath,[resolve('dist/cli/main.js'),'session','sync',...args],
+      {cwd:root,env,encoding:'utf8',timeout:10000})
+    assert.equal(r.status,exit,r.stdout+r.stderr)
+    assert.doesNotMatch(r.stdout,/PUBLIC_FIXTURE/)
+    return JSON.parse(r.stdout)
+  }
+  const start=['start','--source',manifest]
+  const plan=cli([...start,'--dry-run'])
+  assert.equal(plan.first_run,true)
+  assert.equal(cli(['status']).state,'disabled')
+  assert.equal(cli(['enable','--source',manifest,'--apply',plan.digest],3).code,'CONFLICT')
+  const file=entries[0].root
+  writeFileSync(file,'{')
+  assert.equal(cli([...start,'--apply',plan.digest],3).code,'CONFLICT')
+  writeFileSync(file,originals.get(file))
+  const first=cli([...start,'--apply',cli([...start,'--dry-run']).digest])
+  assert.equal(first.run.added_events,6)
+  const saved=cli(['status'])
+  assert.equal(saved.schedule.approved,false)
+  assert.equal(saved.schedule.execution,'NOT_RUN')
+  assert.equal(saved.collection.status,'complete')
+  assert.equal(saved.collection.added_events,6)
+  assert.equal(saved.derivation.status,'complete')
+  const schedule=cli(['schedule','--dry-run'])
+  assert.equal(schedule.time,'00:00')
+  assert.equal(cli(['scheduled'],3).code,'SCHEDULE_DISABLED')
+  assert.equal(cli(['schedule','--apply',plan.digest],3).code,'CONFLICT')
+  writeFileSync(file,originals.get(file).split('\n')[0]+'\n')
+  cli(['run'])
+  const partial=cli(['status'])
+  assert.notEqual(partial.collection.status,'complete')
+  assert.equal(partial.last_success_at,saved.last_success_at)
+  writeFileSync(file,originals.get(file))
+  assert.equal(cli(['run']).added_events,0)
+  assert.equal(cli(['status']).collection.status,'complete')
+  save(entries.slice(1))
+  assert.equal(cli(['status']).approval,'reapproval_required')
+  assert.equal(cli(['run'],3).code,'SCOPE_CHANGED')
+  cli(['pause'])
+  assert.equal(cli(['status']).state,'paused')
+  assert.equal(cli(['scheduled'],3).code,'SYNC_PAUSED')
+})
+
 test('four hosts share a one-shot CLI run with explicit scope, replay and independent stop controls',t=>{
   const {temp,home,root,binding,manifest,save,copy,key}=agyScope(t)
   const env={...process.env,HOME:temp,USERPROFILE:temp,MOONSHOT_MEMORY_HOME:home}

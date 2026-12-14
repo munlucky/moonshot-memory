@@ -294,10 +294,11 @@ export class Project {
         [r.summary,...('topics' in r ? r.topics ?? [] : [])].join(' ').normalize())
   }
 
-  requireFreshEvent({event}:Context) {
+  requireFreshEvent({event}:Context, kind?: RecordV1['kind']) {
     if (event) {
       for (const {record:prior} of this.entries.values()) {
         if (prior.kind === 'wiki' || !('event' in prior) || !prior.event) continue
+        if (kind === 'note' && prior.kind === 'note') continue
         requireThat(prior.event.host !== event.host || prior.event.session_id !== event.session_id ||
           prior.event.event_id !== event.event_id,'CONFLICT',3)
       }
@@ -307,7 +308,7 @@ export class Project {
   save(record: RecordV1) {
     schema.parse(record)
     requireThat(record.project_id === this.binding.project_id)
-    if ('event' in record && record.kind !== 'wiki') this.requireFreshEvent(record)
+    if ('event' in record && record.kind !== 'wiki') this.requireFreshEvent(record,record.kind)
     const path = join(this.root, pathOf(record))
     requireThat(!existsSync(path), 'CONFLICT', 3)
     const data = encode(record)

@@ -1,25 +1,17 @@
 import { basename, join, relative } from 'node:path'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { git } from '../adapters/git/checkout.js'
 import { home, type Binding } from '../store/bindings.js'
 import { stage } from '../store/files.js'
 import { withProject, type Project } from '../store/project.js'
 import { withQuery } from '../store/recall-index.js'
 import { hash, inputDigest, requireThat, uuid } from '../domain/records.js'
 import { check, compare } from '../domain/check.js'
-import { propose, review } from '../domain/knowledge.js'
+import { pendingIds, propose, review } from '../domain/knowledge.js'
 import { recall, read } from '../retrieval/query.js'
 import { profiles, type Candidate } from './history-profiles.js'
 
 const full=/^[a-f0-9]{40}$/
-function git(root:string,args:string[],optional=false) {
-  const result=spawnSync('git',['--no-optional-locks','-C',root,...args],{
-    encoding:'utf8',timeout:15000,windowsHide:true,maxBuffer:16*1024*1024,
-    env:Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key)))})
-  if (optional && result.status!==0) return ''
-  requireThat(result.status===0,'INVALID_CHECKOUT',3)
-  return result.stdout.trim()
-}
 const lines=(v:string)=>v.split('\n').filter(Boolean)
 type Options={apply?:string,task?:string,source?:string,ids?:string,target?:string}
 function sources(root:string,c:Candidate,main:string,override?:string) {
@@ -40,8 +32,7 @@ function sources(root:string,c:Candidate,main:string,override?:string) {
 function report(p:Project,c:Candidate) {
   const rows=[...p.entries.values()].map(e=>e.record).filter(r=>r.task_id===c.task)
   const wiki=rows.filter(r=>r.kind==='wiki' && !p.superseded.has(r.id))
-  const approved=new Set(rows.flatMap(r=>r.kind==='wiki'?r.refs.filter(x=>x.relation==='proposal').map(x=>x.dst):[]))
-  const pending=rows.filter(r=>r.kind==='note' && !approved.has(r.id)).map(r=>r.id)
+  const pending=pendingIds(p,c.task)
   const search=recall(p,{query:c.topic,limit:6})
   const hits=wiki.map(w=>{
     const ids=w.refs.filter(x=>x.relation==='evidence').map(x=>x.dst)

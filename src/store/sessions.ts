@@ -206,11 +206,12 @@ export function storeSession(binding:Binding,input:SessionBatch,parser?:ParserCo
   })
 }
 
-export function advanceCursor(binding:Binding,id:string,previous:string,nextCursor:ReturnType<typeof cursor.parse>,parser?:ParserContext) {
+export function advanceCursor(binding:Binding,id:string,previous:string,nextCursor:ReturnType<typeof cursor.parse>,parser?:ParserContext,checkApproval?:()=>void) {
   const parsedCursor=cursor.parse(nextCursor)
   requireThat(parsedCursor.format==='jsonl','UNSUPPORTED_FORMAT')
   const parsedParser=parser?parserContext.parse(parser):undefined
   return transaction(binding,true,p=>{
+    checkApproval?.()
     const s=ready(p,id)
     requireThat(s.cursor && s.cursor.format==='jsonl' && s.cursor.fingerprint===previous &&
       parsedCursor.position>s.cursor.position,'SOURCE_CHANGED',3)

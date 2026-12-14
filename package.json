@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "bin": { "moonmem": "dist/cli/main.js" },
-  "files": ["dist", "docs/sot/index.sql", "docs/sot/mcp-tools.v1.json"],
+  "files": ["dist/**/*.js", "docs/sot/index.sql", "docs/sot/mcp-tools.v1.json"],
   "bundleDependencies": true,
   "engines": { "node": ">=24" },
   "scripts": {
@@ -13,6 +13,7 @@
     "pretest": "npm run build",
     "test": "node --test test/*.test.mjs",
     "test:stdio": "node --test test/stdio.mjs",
+    "research:lifecycle": "node research/lifecycle-compare.mjs",
     "test:package": "node --test test/package.mjs"
   },
   "dependencies": {

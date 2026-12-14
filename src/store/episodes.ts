@@ -405,15 +405,14 @@ function loadKnowledgeEntries(p: Project) {
   return out
 }
 
-function exactDuplicate(
-  entries: Array<{ id: string, summary: string }>,
-  claim: string
-): string | undefined {
-  const norm = normalizeClaim(claim)
-  for (const e of entries) {
-    if (normalizeClaim(e.summary) === norm) return e.id
-  }
-  return undefined
+// Replay is keyed by the original request. Distinct requests keep their own
+// links and are grouped only when reviewed.
+function replay(p: Project, id: string, entries: ReturnType<typeof loadKnowledgeEntries>) {
+  if (!entries.some(e => e.kind === 'note' && e.id === id)) return
+  const note = record(p, id)
+  requireThat(note.record.producer === 'moonmem-session', 'CONFLICT', 3)
+  const wiki = p.db.prepare("SELECT src FROM refs WHERE relation='proposal' AND dst=? AND expected_digest=?").get(id, note.digest)
+  return wiki ? String(wiki.src) : id
 }
 
 function proposal(
@@ -437,12 +436,8 @@ function proposal(
       'INVALID_REFERENCE')
   } else {
     const target = record(p, c.target_id!)
-    requireThat(refs.length && target.record.kind === 'wiki' && target.record.task_id === task_id &&
-      !p.db.prepare("SELECT 1 FROM refs WHERE relation='supersedes' AND dst=?").get(c.target_id!), 'INVALID_REFERENCE')
+    requireThat(refs.length && target.record.kind === 'wiki' && target.record.task_id === task_id, 'INVALID_REFERENCE')
   }
-  const dup = exactDuplicate(existingEntries, c.claim)
-  if (dup) return { duplicate: dup, conflicts: [] as ClaimConflict[] }
-
   const conflicts = findClaimConflicts(existingEntries, c.claim, task_id, c.target_id ? new Set([c.target_id]) : new Set())
   const links = item.links.filter(r => selected.has(partKey(r)))
   const request_id = noteRequest(item.episode_id, links, c.claim, c.kind, c.target_id, input.evidence_ids)
@@ -451,6 +446,12 @@ function proposal(
     basis: c.kind === 'decision' ? 'user_statement' : 'observed'
   }
   const id = requestId(project_id, 'memory_propose', request_id)
+  const duplicate = replay(p, id, existingEntries)
+  if (c.target_id) {
+    const replacement = p.db.prepare("SELECT src FROM refs WHERE relation='supersedes' AND dst=?").get(c.target_id)
+    requireThat(!replacement || replacement.src === duplicate, 'INVALID_REFERENCE')
+  }
+  if (duplicate) return { duplicate, conflicts: [] as ClaimConflict[] }
   for (const link of links) if (!link.notes.includes(id)) link.notes.push(id)
   return { id, data, conflicts }
 }
@@ -530,7 +531,8 @@ function discoverForTask(
   const discovered: DiscoveredCandidate[] = []
   const planned: PlannedProposal[] = []
   const skippedDuplicates: Array<{ kind: 'decision' | 'lesson' | 'correction', claim: string, duplicate: string }> = []
-  const batchSeen = new Map<string, string>()
+  const batchSeen = new Set<string>()
+  const existingIds = new Set(existingEntries.map(x => x.id))
 
   const registerProposal = (
     kind: 'decision' | 'lesson' | 'correction',
@@ -540,8 +542,9 @@ function discoverForTask(
     sourceParts: Part[]
   ) => {
     const sortedEv = [...new Set(evidenceIds)].sort().slice(0, 12)
-    const norm = normalizeClaim(claim)
-    const dup = exactDuplicate(existingEntries, claim) ?? batchSeen.get(norm)
+    const request_id = noteRequest(item.episode_id, sourceParts, claim, kind, targetId, sortedEv)
+    const id = requestId(project_id, 'memory_propose', request_id)
+    const dup = batchSeen.has(id) ? id : replay(p, id, existingEntries)
     if (dup) {
       skippedDuplicates.push({ kind, claim, duplicate: dup })
       discovered.push({
@@ -557,9 +560,7 @@ function discoverForTask(
       return
     }
 
-    const request_id = noteRequest(item.episode_id, sourceParts, claim, kind, targetId, sortedEv)
-    const id = requestId(project_id, 'memory_propose', request_id)
-    batchSeen.set(norm, id)
+    batchSeen.add(id)
 
     for (const part of sourceParts) {
       const key = partKey(part)
@@ -607,21 +608,24 @@ function discoverForTask(
       if (e.role !== 'user' || e.masking !== 'clear' || e.parent_session_key || !e.body) continue
       const claims = extractDecisionClaims(e.body)
       for (const claim of claims) {
-        const correctionTarget = allCheckIds.length > 0 && evidenceParts.length > 0
-          ? findCorrectionTarget(claim, currentTaskWikis)
-          : undefined
-        if (correctionTarget) {
-          registerProposal('correction', claim, correctionTarget.id, allCheckIds, evidenceParts)
-        } else {
-          const singlePart: Part = {
-            session_key: part.session_key,
-            segment_id: part.segment_id,
-            expected_digest: part.expected_digest,
-            first_seq: e.seq,
-            last_seq: e.seq
-          }
-          registerProposal('decision', claim, undefined, [], [singlePart])
+        const singlePart = { ...part, first_seq: e.seq, last_seq: e.seq }
+        // Do not reclassify an already processed statement when its wiki changes.
+        const link = item.links.find(r => partKey(r) === partKey(singlePart))
+        const previous = link?.notes.flatMap(id => {
+          if (!existingIds.has(id)) return []
+          const n = record(p, id).record
+          return n.kind === 'note' && n.producer === 'moonmem-session' && n.claim === claim &&
+            (n.category === 'decision' || (n.category === 'correction' && json(n.refs.map(r => r.dst)) === json([...allCheckIds].sort()))) &&
+            n.request_id === noteRequest(item.episode_id, [singlePart], claim, n.category, n.target_id, n.refs.map(r => r.dst))
+            ? [n] : []
+        })[0]
+        if (previous && (previous.category === 'decision' || previous.category === 'correction')) {
+          registerProposal(previous.category, claim, previous.target_id, previous.refs.map(r => r.dst), [singlePart])
+          continue
         }
+        const target = allCheckIds.length && evidenceParts.length ? findCorrectionTarget(claim, currentTaskWikis) : undefined
+        if (target) registerProposal('correction', claim, target.id, allCheckIds, [singlePart])
+        else registerProposal('decision', claim, undefined, [], [singlePart])
       }
     }
   }
@@ -643,14 +647,12 @@ function discoverForTask(
 
   // 3. Discover observed lessons strictly when verified L1 failure (failed | timed_out) + later passed pair exists.
   if (evidenceParts.length > 0) {
-    const firstFailure = checkList.find(
-      f => (f.observed === 'failed' || f.observed === 'timed_out') &&
-        checkList.some(s => s.observed === 'passed' && s.at > f.at)
-    )
-    if (firstFailure) {
+    const firstFailure = checkList.find(f => f.observed === 'failed' || f.observed === 'timed_out')
+    const retry = firstFailure && checkList.find(s => s.observed === 'passed' && s.at > firstFailure.at)
+    if (firstFailure && retry) {
       const lessonClaim = buildLessonClaim(firstFailure, summary.provenance.changes, summary.provenance.goal)
       if (lessonClaim) {
-        registerProposal('lesson', lessonClaim, undefined, allCheckIds, evidenceParts)
+        registerProposal('lesson', lessonClaim, undefined, [firstFailure.id, retry.id], evidenceParts)
       }
     }
   }
