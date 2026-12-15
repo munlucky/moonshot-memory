@@ -20,60 +20,11 @@ const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\
 const TASK_TAG_RE = /\btask_id\s*[:=]\s*([\p{L}\p{N}_.:-]{1,128})/gu
 const RUN_TAG_RE = /\brun_id\s*[:=]\s*([A-Za-z0-9_.:-]{1,128})/g
 
-export type BoundaryKind = 'switch' | 'end' | 'idle'
-
-export type SessionTerminalHint = {
-  terminal: boolean
-  archived: boolean
-}
-
-export type BoundaryStage =
-  | 'before_boundary_pending'
-  | 'before_episode_commit'
-  | 'before_boundary_confirm'
-  | 'before_proposal_commit'
-
-export type BoundaryOptions = {
-  idleMs?: number
-  now?: number
-  sessionKeys?: string[]
-  terminalBySession?: Map<string, SessionTerminalHint>
-  dryRun?: boolean
-  checkApproval?: () => void
-  busyTimeoutMs?: number
-  abortOnBusy?: boolean
-  onStage?: (stage: BoundaryStage) => void
-}
-
-export type RecoveredBoundaryEvent = {
-  session_key: string
-  task_id: string
-  episode_id?: string
-  boundary: BoundaryKind
-  first_seq: number
-  last_seq: number
-  processed: number
-}
-
-export type BoundaryFailure = {
-  session_key: string
-  task_id: string
-  boundary: BoundaryKind
-  first_seq: number
-  last_seq: number
-  code: string
-}
-
-export type BoundaryRecoveryReport = {
-  recovered: number
-  already_confirmed: number
-  skipped_no_evidence: number
-  conflicts: number
-  failed: BoundaryFailure[]
-  proposal_ids: string[]
-  held: HeldRange[]
-  events: RecoveredBoundaryEvent[]
-}
+import type {
+  BoundaryKind, BoundaryOptions, BoundaryStage, BoundaryRecoveryReport, HeldRange, RecoveredBoundaryEvent,
+  SessionTerminalHint, BoundaryFailure
+} from './boundary-types.js'
+export type * from './boundary-types.js'
 
 type SeqEvidence = { seq: number, evidence_ids: string[] }
 
@@ -85,13 +36,6 @@ type DetectedBoundary = {
   evidence_ids: string[]
   perSeq?: SeqEvidence[]
   fromPending?: boolean
-}
-
-export type HeldRange = {
-  session_key: string
-  first_seq: number
-  last_seq: number
-  reason: 'AMBIGUOUS_TASK' | 'MISSING_TASK' | 'TASK_MISMATCH'
 }
 
 type SessionScan = {

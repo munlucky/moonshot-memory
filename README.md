@@ -2,6 +2,14 @@
 
 Node.js 24에서 프로젝트별 검사 결과, 독립 인계와 승인한 지식을 보관하는 로컬 CLI다. Windows 로컬 MVP 검증을 완료했다. 아직 배포를 승인한 상태는 아니다. 네 클라이언트의 실사용 수용 시험은 끝나지 않았다.
 
+## 지원 운영체제
+
+| 운영체제 | 지원 상태 | 비고 |
+|---|---|---|
+| Windows | 지원 | PowerShell 7, Node.js 24 환경에서 검증. Windows 작업 스케줄러 기반 매일 자정(00:00) 자동 동기화 예약 및 `scripts/moonmem-path.ps1` PATH 활성화·복원 지원 |
+| macOS | 미검증 | 기본 CLI·MCP 동작 및 설치 경로 미검증. 자동 자정 예약 미지원(수동 `moonmem session sync run` 사용) |
+| Linux | 미검증 | 기본 CLI·MCP 동작 및 설치 경로 미검증. 자동 자정 예약 미지원(수동 `moonmem session sync run` 사용) |
+
 ## 설치와 시작
 
 [라이프사이클 검증 결과](research/lifecycle-acceptance.ko.md)에서 격리 설치, 수동 단계 비교, 합성 회계와 실환경 미검증 항목을 확인할 수 있다.
@@ -20,11 +28,19 @@ moonmem resume --task T1
 
 검사 예시는 cache.cjs와 test.cjs가 있는 프로젝트용이다. check는 명령 종료 코드를 반환한다. 인계는 별도로 memory_handoff로 작성한다. 과거 실행 결과는 observed, 현재 감시 파일과의 비교는 comparison이다. matched는 재실행 결과를 뜻하지 않는다.
 
-`moonmem setup`은 네 호스트의 설정을 읽고 각각 다음 명령을 보여 준다. 적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree에서도 같은 명령을 한 번 실행한다. 같은 프로젝트의 기억을 사용하되 수집은 각 checkout에서 따로 동의한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.
+`moonmem setup`은 네 호스트의 설정을 읽고 각각 다음 명령을 보여 준다(비대화형·`--json` 계약 유지). 처음 설정할 때는 프로젝트 루트에서 `moonmem setup --interactive` 대화형 마법사를 사용할 수 있다. 대화형 설정은 감지된 호스트(Codex, Claude Code, Qwen Code, AGY) 상태를 확인하고 선택적 MCP·지침 설정 적용, 프로젝트 바인딩(`bind`), 감지된 Codex·Claude Code·Qwen Code의 수집 가능 경로 읽기 전용 탐색 및 미리보기(수집할 호스트, 대상 프로젝트, 프로젝트 필터링 전 파일 수·용량, 수집 제외 대상·사유, 저장 위치, MCP 전달 범위)를 순서대로 진행한다. 사용자가 명시적으로 동의하면 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/scope-<binding_id>.json`에 범위 파일을 생성하고 기존 `session sync start`로 최초 1회 실행을 연계한다(Windows에서는 자정 예약 등록을 선택적으로 안내). AGY(Antigravity)는 대화별 명시 승인 경계를 유지하기 위해 자동 수집 범위에 포함하지 않는다. 범위·거절·메모리 상태 파일은 모두 `<MOONSHOT_MEMORY_HOME>` 아래에만 기록하며 사용자 Git 저장소 루트(`binding.root`)에는 어떤 파일도 생성하지 않는다.
 
-기본 데이터 위치는 ~/.moonshot-memory다. 변경하려면 모든 클라이언트에 동일한 MOONSHOT_MEMORY_HOME을 지정한다. 설치 폴더에서 `npm uninstall moonshot-memory`로 패키지를 제거해도 데이터는 유지된다.
+적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree에서도 같은 명령을 한 번 실행한다. 같은 프로젝트의 기억을 사용하되 수집은 각 checkout에서 따로 동의한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.
+
+기본 데이터 위치는 `~/.moonshot-memory`다. 변경하려면 모든 클라이언트에 동일한 `MOONSHOT_MEMORY_HOME`을 지정한다. 설치 폴더에서 `npm uninstall moonshot-memory`로 패키지를 제거해도 데이터는 유지된다.
+
+Git 루트를 찾지 못하면 현재 폴더를 등록할지 먼저 묻는다. 기존 예약이 일시중지 상태면 마법사에서 재개 여부를 별도로 확인한다. 거절하면 중지 상태를 유지한다. 예약 범위를 바꾸려면 먼저 기존 예약을 해제한다.
+
+Moonmem은 세션 수집과 후보 생성을 로컬에서 처리한다. MCP 조회 결과는 연결한 호스트로 전달되며, 호스트 설정에 따라 외부 모델로 전송될 수 있다.
 
 ## 세션과 검토
+
+`moonmem status --summary`는 현재 검토 대기 수와 수집 상태를 한 줄로 보여 준다. `--quiet`를 추가하면 확인할 항목이 있을 때만 출력한다. 진행 중인 세션은 다음 동기화에서 다시 확인한다. 다른 프로젝트로 확인된 세션은 제외하고 귀속이 불분명한 세션은 보류한다. 최근 동기화에서 신규 후보가 0건이고 보류 사유도 없으면 기존 대기 후보는 직접 조회에만 표시한다. 조회는 알림 이력을 기록하지 않는다.
 
 첫 수집은 `moonmem session sync start --source <범위 파일> --dry-run`으로 범위를 확인한 뒤 같은 명령의 `--dry-run`을 `--apply <digest>`로 바꿔 실행한다. `moonmem session sync status`에서 수집과 파생 결과를 따로 확인한다. [Windows 자정 예약과 중지·복구](docs/sot/ROLLOUT.md)는 별도로 선택한다.
 
@@ -40,7 +56,15 @@ env_vars = ["MOONSHOT_MEMORY_BINDING", "MOONSHOT_MEMORY_HOME"]
 
 새 세션에서 과거 결정과 검사는 memory_recall과 memory_read로 대조한다. 다음 행동은 memory_resume의 열린 인계에서 확인한다. `moonmem status`로 프로젝트 집계와 열린 인계를 확인한다. `moonmem close --task T1`은 열린 독립 인계가 하나일 때만 종료한다. 여러 개면 `--head <handoff-id>`로 선택한다.
 
-`moonmem review`는 작업 ID 없이 전체 검토 대기 목록과 근거, 본문 차이를 보여 준다. 정확히 같은 제안은 한 번 검토하며 proposal_ids에 원본 ID가 남는다. 과거 문안을 다시 채택할 때도 현재 위키 ID를 대상으로 정정을 제안한다. memory_propose는 검토 후보를 만든다. `moonmem review <proposal-id>`에서 본문 차이와 근거를 확인한 뒤 동의할 때만 `moonmem approve <proposal-id> --digest <검토값>`을 실행한다. Relay 사본의 as_of는 가져온 시각이다. 현재 실행 상태와 복구 여부는 Relay에서 확인한다.
+`moonmem review`는 작업 ID 없이 전체 검토 대기 목록과 근거, 본문 차이를 보여 준다. 정확히 같은 제안은 한 번 검토하며 `proposal_ids`에 원본 ID가 남는다. 과거 문안을 다시 채택할 때도 현재 위키 ID를 대상으로 정정을 제안한다. `memory_propose`는 검토 후보를 만든다. `moonmem review <proposal-id>`에서 본문 차이와 근거를 확인한 뒤 동의할 때만 `moonmem approve <proposal-id> --digest <검토값>`을 실행한다. Relay 사본의 `as_of`는 가져온 시각이다. 현재 실행 상태와 복구 여부는 Relay에서 확인한다.
+
+### 보존형 거절과 일괄 검토
+
+승인하지 않을 후보는 `moonmem reject <proposal-id> --digest <검토값>`(선택 `--reason <사유>`)으로 보존형 거절(soft-reject)할 수 있다. 원본 세션과 `notes/` 후보 파일은 물리 삭제하지 않고 유지하며, 거절 기록은 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/rejected-proposals.json`에 저장한다(사용자 Git 저장소 루트에는 파일을 생성하지 않는다).
+
+- **결정·근거 분리 지문**: 결정 동일성(극성·부정 표현을 보존한 정규화 문안 기준)과 근거 동일성(`evidence_ids` 및 검증된 출처)을 분리해 기록한다. 동일 결정 + 동일 근거는 자동 재제안을 억제하지만, 동일 결정에 새로운 검증 근거가 추가되거나 반대 결정이 제시되거나 사용자가 명시적으로 `memory_propose`로 재제안한 경우에는 재검토를 허용한다.
+- **집계 일관성과 거절 취소**: 거절한 후보는 `moonmem review`, `moonmem review --task <task-id>`, `moonmem status`, `moonmem status --summary` 전반의 검토 대기 집계에서 동일하게 제외된다. `moonmem reject --undo <proposal-id>` 또는 `moonmem unreject <proposal-id>`로 거절을 취소하면 모든 대기 집계가 원래대로 복원되며 원본 이력도 그대로 유지된다.
+- **대화형 일괄 검토**: `moonmem review --interactive`(선택 `--task <task-id>`, `--json`)는 대기 후보를 순차 확인하며 개별 승인(`a`), 거절(`r`), 보류(`s`), 나머지 일괄 승인(`A`), 나머지 일괄 거절(`R`), 종료(`q`)를 지원한다. 일괄 처리 시 나머지 후보까지 확인한 뒤 적용 여부를 선택한다. 확인하지 않으면 이번 검토에서 선택한 변경 전체를 보류한다. 기존 개별 `approve`/`reject` 검증 로직을 그대로 재사용하므로 일부 후보가 `STALE_TARGET`·`MISSING_EVIDENCE`·`DIGEST_MISMATCH` 등으로 실패해도 나머지 성공 항목은 유지하고 `승인 N건 / 거절 M건 / 보류 K건 (사유별)`로 분리 보고한다. 검토 시점 이후 변경된 후보는 자동으로 재승인하지 않는다.
 
 ## Windows에서 요청별 진단
 
@@ -127,3 +151,39 @@ moonmem import --from <공유루트> --trust <수신검토값>
 ```
 
 첫 호출은 인계와 축약 근거를 저장한다. pending의 위키를 모두 검토하고 신뢰할 경우에만 반환된 digest로 두 번째 명령을 실행한다. held는 동일 ID 충돌로 보류한 기록이다. skipped는 이미 저장한 동일 기록이다. INDEX_PENDING이면 같은 패킷으로 재시도한다. 축약 근거에는 감시 파일이 없어 현재 비교는 unknown이다.
+
+## 제거, 예약 해제, 설정 복원 및 롤백
+
+패키지를 제거하거나 이전 버전으로 되돌릴 때는 아래 순서대로 예약·호스트 설정·PATH를 먼저 복원한다.
+
+1. **자동 동기화 예약 해제**: 등록한 프로젝트 루트에서 미리보기 후 OS 작업 스케줄러 예약을 해제하고 진단으로 확인한다. `pause`나 `disable`만으로는 OS 예약 작업이 남을 수 있으므로 설치본·범위 변경이나 제거 전에 예약을 먼저 해제한다.
+
+```text
+moonmem session sync unschedule --dry-run
+moonmem session sync unschedule --apply <해제 검토값>
+moonmem session sync status --diagnose
+```
+
+2. **호스트 MCP·지침 설정 복원**: 적용 시 보관한 digest로 각 호스트 설정과 관리 지침 블록을 원복한다. 이후 편집이 있었다면 충돌로 보호한다.
+
+```text
+moonmem setup <codex|claude|agy|qwen> --restore <호스트-적용-digest>
+moonmem setup <codex|claude|agy|qwen> --diagnose
+```
+
+3. **PATH 복원 (Windows)**: `scripts/moonmem-path.ps1`로 활성화한 경우 보관한 PATH digest로 되돌린다.
+
+```powershell
+& ./scripts/moonmem-path.ps1 -VersionRoot <설치-버전-경로> -Restore <path-digest>
+```
+
+4. **패키지 제거 및 데이터 홈 보존**: 설치 폴더에서 `npm uninstall moonshot-memory`를 실행한다. 패키지를 제거해도 `<MOONSHOT_MEMORY_HOME>`(기본 `~/.moonshot-memory`)의 프로젝트 기억·세션·거절·범위 데이터는 유지된다. 로컬 데이터까지 삭제하려면 사용자가 백업 여부를 확인한 뒤 해당 디렉터리를 직접 정리한다.
+
+### 롤백 시 호환성 주의사항
+
+- **저장 형식 호환성**: 기존 `sync-state.json`, `notes/` 후보 파일, `index.sql` 스키마와 원본 세션 파일은 변경하지 않는다. 구버전 바이너리로 롤백해도 기존 저장소와 색인을 그대로 읽을 수 있다.
+- **거절 동작 호환성**: 보존형 거절 기록은 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/rejected-proposals.json`에 별도 저장되며, 구버전 바이너리는 이 파일을 읽지 않는다. 따라서 구버전으로 롤백하면 이전에 거절했던 `notes/` 후보가 검토 대기 목록에 다시 표시될 수 있다. 현행 버전으로 복귀하면 기존 거절 기록이 다시 적용된다.
+
+## 라이선스
+
+이 프로젝트는 [MIT License](LICENSE)로 배포된다.

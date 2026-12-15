@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
 import { readFileSync, accessSync, constants } from 'node:fs'
+import { createInterface } from 'node:readline/promises'
 import { context, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
 import { withProject, withReadOnlyProject } from '../store/project.js'
 import { check } from '../domain/check.js'
 import { close, handoff, resume } from '../domain/handoffs.js'
-import { pendingReviews, projectStatus, reviewTask, review, approve, propose } from '../domain/knowledge.js'
+import {
+  pendingReviews, projectStatus, reviewTask, review, approve, reject, unreject,
+  applyBatchReview, parseBatchChoice, propose, type BatchReviewAction
+} from '../domain/knowledge.js'
 import { read, recall } from '../retrieval/query.js'
 import { importRun } from '../adapters/relay/import.js'
 import { history } from './history.js'
-import { setup } from './setup.js'
+import { setup, interactiveSetup } from './setup.js'
 import { launch } from './launch.js'
 import { send, receive } from '../adapters/git/remote.js'
 import { exportPacket, importPackets } from '../adapters/git/share.js'
@@ -22,12 +26,13 @@ import { rebuildSessions, transaction } from '../store/session-index.js'
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
     session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run','diagnose','summary','quiet'],
-    history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
+    history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run','interactive'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
-    status:['environment','summary','quiet'], propose:[], review:['task','environment'], approve:['digest'], read:['environment'], recall:['environment']
+    status:['environment','summary','quiet'], propose:[], review:['task','environment','interactive'],
+    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment']
 }
 
 function formatSummary(summary: import('../adapters/sessions/sync-state.js').SyncSummary, quiet?: boolean, json?: boolean) {
@@ -38,6 +43,140 @@ function formatSummary(summary: import('../adapters/sessions/sync-state.js').Syn
   return json ? summary : summary.status_line
 }
 
+async function runInteractiveSetup(asJson: boolean) {
+  const out = asJson ? process.stderr : process.stdout
+  const pipedLines = process.stdin.isTTY ? undefined : readFileSync(0, 'utf8').split(/\r?\n/)
+  let pipedIndex = 0
+  const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: out }) : undefined
+  const io = {
+    write: (text: string) => { out.write(text) },
+    ask: async (prompt: string): Promise<string | undefined> => {
+      if (pipedLines !== undefined) {
+        out.write(prompt)
+        if (pipedIndex >= pipedLines.length) return undefined
+        return pipedLines[pipedIndex++]!
+      }
+      try {
+        return await rl!.question(prompt)
+      } catch {
+        return undefined
+      }
+    }
+  }
+  try {
+    const result = await interactiveSetup({ io })
+    return asJson ? result : undefined
+  } finally {
+    rl?.close()
+  }
+}
+
+async function interactiveReview(
+  binding: import('../store/bindings.js').Binding,
+  task: string | undefined,
+  environment: string | undefined,
+  asJson: boolean
+) {
+  const snapshot = withProject(binding, p => pendingReviews(p, environment), false, trace)
+  const items = task !== undefined ? snapshot.items.filter(i => i.task_id === task) : snapshot.items
+  if (!items.length) {
+    const empty = {
+      approved: [],
+      rejected: [],
+      held: [],
+      counts: { approved: 0, rejected: 0, held: 0 },
+      held_by_reason: {},
+      summary_line: '승인 0건 / 거절 0건 / 보류 0건'
+    }
+    return asJson ? empty : '검토 대기 항목이 없습니다.'
+  }
+
+  const out = asJson ? process.stderr : process.stdout
+  const pipedLines = process.stdin.isTTY ? undefined : readFileSync(0, 'utf8').split(/\r?\n/)
+  let pipedIndex = 0
+  const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: out }) : undefined
+
+  const ask = async (prompt: string): Promise<string | undefined> => {
+    if (pipedLines !== undefined) {
+      out.write(prompt)
+      if (pipedIndex >= pipedLines.length) return undefined
+      return pipedLines[pipedIndex++]!
+    }
+    try {
+      return await rl!.question(prompt)
+    } catch {
+      return undefined
+    }
+  }
+
+  const actions: BatchReviewAction[] = []
+  let bulkAction: 'approve' | 'reject' | undefined
+  try {
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx]!
+      const digest = 'digest' in item ? item.digest : undefined
+      const rejectDigest = 'digest' in item ? item.digest : item.note_digest
+      const claim = 'diff' in item ? item.diff.after : item.claim
+      out.write(`\n[${idx + 1}/${items.length}] (${item.category}) task=${item.task_id} id=${item.proposal_id}\n`)
+      if ('diff' in item && item.diff.before) out.write(`  이전: ${item.diff.before}\n`)
+      out.write(`  제안: ${claim}\n`)
+      if ('blocked' in item && item.blocked) out.write(`  상태: 차단됨 (${item.blocked})\n`)
+      if ('missing' in item && item.missing.length) out.write(`  부족한 근거: ${item.missing.join(', ')}\n`)
+
+      if (bulkAction) {
+        actions.push({
+          proposal_id: item.proposal_id,
+          action: bulkAction,
+          digest: bulkAction === 'approve' ? digest : rejectDigest
+        })
+        continue
+      }
+      let choice: ReturnType<typeof parseBatchChoice>
+      while (choice === undefined) {
+        const answer = await ask('선택 [a:승인 / r:거절 / s:보류 / A:나머지 일괄승인 / R:나머지 일괄거절 / q:종료]: ')
+        if (answer === undefined) {
+          choice = 'quit'
+          break
+        }
+        choice = parseBatchChoice(answer)
+        if (choice === undefined) out.write('올바른 선택을 입력하세요 (a/r/s/A/R/q).\n')
+      }
+      if (choice === 'quit') break
+      if (choice === 'approve_all' || choice === 'reject_all') {
+        bulkAction = choice === 'approve_all' ? 'approve' : 'reject'
+        actions.push({
+          proposal_id: item.proposal_id,
+          action: bulkAction,
+          digest: bulkAction === 'approve' ? digest : rejectDigest
+        })
+        continue
+      }
+      if (choice === 'skip') {
+        actions.push({ proposal_id: item.proposal_id, action: 'skip' })
+      } else {
+        actions.push({
+          proposal_id: item.proposal_id,
+          action: choice,
+          digest: choice === 'approve' ? digest : rejectDigest
+        })
+      }
+    }
+    if (bulkAction) {
+      const n = actions.filter(a => a.action === bulkAction).length
+      const answer = await ask(`위 선택을 적용할까요? (${bulkAction === 'approve' ? '승인' : '거절'} ${n}건 포함) [y/N]: `)
+      if (!/^(y|yes|예|네)$/i.test(answer?.trim() ?? '')) {
+        for (const action of actions) action.action = 'skip'
+        out.write('선택한 변경을 모두 취소했습니다.\n')
+      }
+    }
+  } finally {
+    rl?.close()
+  }
+
+  const result = withProject(binding, p => applyBatchReview(p, actions), false, trace)
+  return asJson ? result : result.summary_line
+}
+
 const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'serve' || cmd === 'launch') ? cmd : 'unknown')
 
 function main() {
@@ -45,7 +184,7 @@ function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['session','history','setup','approve','review','relay','delete'].includes(cmd)
+  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -56,17 +195,25 @@ function main() {
     run:{type:'string'}, confirm:{type:'string'},
     json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
     watch:{type:'string',multiple:true}, head:{type:'string'}, environment:{type:'string'},
-    summary:{type:'boolean'}, quiet:{type:'boolean'}
+    summary:{type:'boolean'}, quiet:{type:'boolean'},
+    undo:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}
   }}))
   requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
-    (cmd === 'review' ? positionals.length <= (values.task !== undefined ? 0 : 1) : positionals.length === 1))
+    (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   requireThat(!values.quiet || values.summary)
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
   if (cmd === 'setup') {
-    if (positionals.length) return setup(positionals[0]!,values)
+    if (positionals.length) {
+      requireThat(!values.interactive)
+      return setup(positionals[0]!,values)
+    }
     requireThat(values.apply===undefined && values.restore===undefined && !values['dry-run'])
+    if (values.interactive) {
+      requireThat(!values.diagnose)
+      return runInteractiveSetup(!!values.json)
+    }
     return {hosts:['codex','claude','agy','qwen'].map(host=>setup(host,{diagnose:true})),
       project:'moonmem bind',verify:'moonmem doctor',collection:'separate_opt_in'}
   }
@@ -236,6 +383,9 @@ function main() {
            open_handoffs:null,episodes:null,approved:null,superseded:null,diagnostics:[]}
     return {...base,sync:{approval,collection,derivation,schedule,next}}
   })
+  if (cmd === 'review' && values.interactive) {
+    return interactiveReview(binding, task, environment, !!values.json)
+  }
   return withProject(binding, p => {
     switch (cmd) {
       case 'delete': return p.deleteRecord(positionals[0]!,values.digest)
@@ -253,6 +403,15 @@ function main() {
       case 'approve':
         requireThat(values.digest)
         return approve(p,positionals[0]!,values.digest)
+      case 'reject':
+        if (values.undo) {
+          requireThat(values.digest === undefined && values.reason === undefined)
+          return unreject(p,positionals[0]!)
+        }
+        requireThat(values.digest)
+        return reject(p,positionals[0]!,values.digest,values.reason)
+      case 'unreject':
+        return unreject(p,positionals[0]!)
       case 'handoff': return handoff(p, input)
       case 'close':
         requireThat(task && head!=='')

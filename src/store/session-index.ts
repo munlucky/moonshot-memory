@@ -243,6 +243,12 @@ export function restore(p:Project,id:string) {
   save(p,s)
   return s
 }
+const SCOPE_MANIFEST_FILE = /^scope-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i
+
+export function isCollectionMetaFile(file: string): boolean {
+  return file === 'sync-state.json' || file === 'rejected-proposals.json' || SCOPE_MANIFEST_FILE.test(file)
+}
+
 export function sessionIds(p:Project) {
   const ids=new Set<string>()
   for (const name of ['sessions','collection']) {
@@ -250,7 +256,7 @@ export function sessionIds(p:Project) {
     if (!lstatSync(dir,{throwIfNoEntry:false})) continue
     for (const file of readdirSync(directory(dir))) {
       if (file.endsWith('.tmp')) continue
-      if (name==='collection' && file==='sync-state.json') continue
+      if (name==='collection' && isCollectionMetaFile(file)) continue
       const id=name==='sessions'?file:file.replace(/\.json$/,'')
       valid(key.safeParse(id).success)
       ids.add(id)

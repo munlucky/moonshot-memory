@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { home } from './bindings.js'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
@@ -6,7 +6,20 @@ import { cursor, key, parserContext, selectEvents, type ParserContext, type Sess
 import type { Binding } from './bindings.js'
 import { stage } from './files.js'
 import { verifySource, type Project } from './project.js'
-import { count, hasFolder, load, prepareSegments, publish, publishPrepared, purge, restore, save, segments, serializeState, sessionIds, state, transaction, valid, type PreparedSegment, type State } from './session-index.js'
+import { count, hasFolder, isCollectionMetaFile, load, prepareSegments, publish, publishPrepared, purge, restore, save, segments, serializeState, sessionIds, state, transaction, valid, type PreparedSegment, type State } from './session-index.js'
+
+function hasUnindexedSessionFiles(root: string): boolean {
+  if (existsSync(join(root, 'sessions'))) return true
+  const dir = join(root, 'collection')
+  const stat = lstatSync(dir, { throwIfNoEntry: false })
+  if (!stat) return false
+  if (!stat.isDirectory()) return true
+  for (const file of readdirSync(dir)) {
+    if (file.endsWith('.tmp') || isCollectionMetaFile(file)) continue
+    return true
+  }
+  return false
+}
 
 function ready(p:Project,id:string) {
   const s=state(p,id)
@@ -145,7 +158,7 @@ function inspectPending(binding:Binding,b:Selected) {
     return {excluded:false as const,state:s,pending}
   }
   const indexed=existsSync(join(root,'index.sqlite'))
-  valid(indexed || !(existsSync(join(root,'sessions')) || existsSync(join(root,'collection'))))
+  valid(indexed || !hasUnindexedSessionFiles(root))
   return indexed?transaction(binding,false,inspect):inspect()
 }
 
@@ -214,7 +227,7 @@ function precomputeSessionWrite(binding:Binding,b:Selected,batchDigest:string,bu
   const id=b.session_key
   const root=join(home(),'projects',binding.project_id)
   const indexed=existsSync(join(root,'index.sqlite'))
-  if (!indexed && (existsSync(join(root,'sessions')) || existsSync(join(root,'collection')))) return undefined
+  if (!indexed && hasUnindexedSessionFiles(root)) return undefined
   const inspect=(p?:Project)=>{
     const s=p?state(p,id):undefined
     if (s?.excluded || s?.dirty) return undefined

@@ -347,6 +347,12 @@ test('all 10 SyncSummaryKind variants, status_line/alert_line separation, and re
   assert.doesNotMatch(sPendingAbsentRecent.status_line, /신규/)
   assert.equal(sPendingAbsentRecent.alert_line, sPendingAbsentRecent.status_line)
 
+  const unchanged = buildSyncSummary(makeActive({
+    derivation: {status:'complete',failed:0,recovered:0,conflicts:0,proposed:0,held:0,reasons:[]}
+  }), 'ready', 3)
+  assert.match(unchanged.status_line,/검토 대기 3건/)
+  assert.equal(unchanged.alert_line,null)
+
   // 8. held_only (pending_reviews === 0, has_held === true)
   const sHeld = buildSyncSummary(makeActive({
     collection: { status: 'held', added_events: 0, held: 1, partial: 0, trigger: 'scheduled' }

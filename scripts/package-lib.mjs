@@ -23,7 +23,7 @@ export function pack(build,output,commit,env=process.env) {
   assert.equal(archive.name,'moonshot-memory')
   const files={}
   for (const {path} of archive.files) {
-    assert.match(path,/^(node_modules\/|dist\/.*\.js$|docs\/sot\/(index.sql|mcp-tools.v1.json)$|package.json$|README.md$)/)
+    assert.match(path,/^(node_modules\/|dist\/.*\.js$|docs\/sot\/(index.sql|mcp-tools.v1.json)$|package.json$|README.md$|LICENSE$)/)
     if (!path.startsWith('node_modules/')) files[path]=sha256(join(build,path))
   }
   for (const key of ['dist/cli/main.js','docs/sot/index.sql','docs/sot/mcp-tools.v1.json']) assert.ok(files[key])

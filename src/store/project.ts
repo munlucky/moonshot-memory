@@ -406,12 +406,18 @@ function hasSessionSegmentFiles(root: string): boolean {
   return false
 }
 
-function hasJsonFiles(dir: string, ignore?: string): boolean {
+const COLLECTION_SCOPE_FILE = /^scope-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i
+
+function isCollectionMeta(name: string): boolean {
+  return name === 'sync-state.json' || name === 'rejected-proposals.json' || COLLECTION_SCOPE_FILE.test(name)
+}
+
+function hasJsonFiles(dir: string, ignore?: (name: string) => boolean): boolean {
   const stat = lstatSync(dir, { throwIfNoEntry: false })
   if (!stat) return false
   if (!stat.isDirectory()) return true
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.endsWith('.tmp') || (ignore && entry.name === ignore)) continue
+    if (entry.name.endsWith('.tmp') || ignore?.(entry.name)) continue
     if (entry.name.endsWith('.json')) return true
   }
   return false
@@ -423,7 +429,7 @@ function hasAnySourceFiles(root: string): boolean {
     hasSessionSegmentFiles(root) ||
     hasJsonFiles(join(root, 'episodes')) ||
     hasJsonFiles(join(root, 'session-links')) ||
-    hasJsonFiles(join(root, 'collection'), 'sync-state.json')
+    hasJsonFiles(join(root, 'collection'), isCollectionMeta)
   )
 }
 

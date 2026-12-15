@@ -3,7 +3,10 @@ import { compare } from './check.js'
 import { heads } from './handoffs.js'
 import { episodeId, noteRequest, readLinks } from '../store/session-links.js'
 import { load, state } from '../store/session-index.js'
-import { metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
+import {
+  addRejectedEntry, loadRejectedIds, normalizeSourceKeys, removeRejectedEntry
+} from '../store/rejected.js'
+import { Fault, metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
   type Note, type Wiki } from './records.js'
 import type { Project } from '../store/project.js'
 
@@ -173,8 +176,9 @@ function provenance(p:Project,note:Note) {
   } catch { return }
 }
 
-type Group = { notes:Note[], wiki?:Wiki }
+type Group = { notes:Note[], activeNotes:Note[], wiki?:Wiki, rejected:boolean }
 function groups(p:Project,task?:string) {
+  const rejectedIds=loadRejectedIds(p.root,p.binding.project_id)
   const approved=new Map<string,Wiki>()
   const notes:Note[]=[]
   for (const {record:r} of p.entries.values()) {
@@ -195,14 +199,18 @@ function groups(p:Project,task?:string) {
       : n.id
     let group=byKey.get(key)
     if (!group) {
-      group={notes:[]}
+      group={notes:[],activeNotes:[],rejected:false}
       byKey.set(key,group)
     }
     group.notes.push(n)
+    if (!rejectedIds.has(n.id)) group.activeNotes.push(n)
     group.wiki ??= approved.get(n.id)
     byId.set(n.id,group)
   }
-  return {byId,pending:[...byKey.values()].filter(g=>!g.wiki)}
+  for (const group of byKey.values()) {
+    group.rejected=!group.wiki && group.activeNotes.length===0
+  }
+  return {byId,rejectedIds,pending:[...byKey.values()].filter(g=>!g.wiki && !g.rejected)}
 }
 
 function missing(p: Project, note: Note) {
@@ -276,7 +284,8 @@ function material(p: Project, id: string, environment?:string) {
 
 export function review(p: Project, id: string, environment?:string) {
   const {note,refs,digest,before,body,evidence,missing} = material(p,id,environment)
-  const group=groups(p,note.task_id).byId.get(id)!
+  const {byId,rejectedIds}=groups(p,note.task_id)
+  const group=byId.get(id)!
   const terms = new Set([body,...(note.topics ?? [])].join(' ').normalize().split(/\s+/).filter(Boolean))
   const related = []
   const relatedIds = new Set<string>()
@@ -299,16 +308,20 @@ export function review(p: Project, id: string, environment?:string) {
       relatedIds.add(c.id)
     }
   }
-  return {proposal_id:id,proposal_ids:group.notes.map(n=>n.id),wiki_id:group.wiki?.id,task_id:note.task_id,...metadata(note),category:note.category,basis:note.basis,target_id:note.target_id,
+  return {proposal_id:id,proposal_ids:group.notes.map(n=>n.id),wiki_id:group.wiki?.id,
+    ...(rejectedIds.has(id) ? {rejected:true} : {}),
+    task_id:note.task_id,...metadata(note),category:note.category,basis:note.basis,target_id:note.target_id,
     sources:origins(p,note),diff:{before,after:body},refs,evidence,related,conflicts,missing,digest}
 }
 
 export function reviewTask(p: Project, task_id:string, environment?:string) {
   requireThat(task_id && [...task_id].length<=128)
+  const {pending:pendingGroups,rejectedIds}=groups(p,task_id)
   const records = [...p.entries.values()].map(e=>e.record).filter(r=>r.task_id===task_id)
     .sort((a,b)=>a.recorded_at.localeCompare(b.recorded_at) || a.id.localeCompare(b.id))
   const events = records.map(r=>({
     id:r.id,kind:r.kind,at:r.recorded_at,summary:r.summary,refs:r.refs,review:p.review(r),
+    ...(r.kind==='note' && rejectedIds.has(r.id) ? {rejected:true} : {}),
     session_id:r.session_id,...('event' in r && metadata(r)),
     ...('run_id' in r && {run_id:r.run_id}),
     ...(r.kind==='evidence' && {source:r.source,observed:r.observed,...compare(r,p.binding.root,environment)}),
@@ -316,22 +329,22 @@ export function reviewTask(p: Project, task_id:string, environment?:string) {
     ...(r.kind==='note' && {basis:r.basis,category:r.category,target_id:r.target_id}),
     ...(r.kind==='wiki' && {category:r.type})
   }))
-  const pending = pendingIds(p,task_id)
+  const pending = pendingGroups.map(g=>g.activeNotes[0]!.id)
   return {project_id:p.binding.project_id,task_id,events,pending}
 }
 
 export function pendingIds(p:Project,task_id:string) {
-  return groups(p,task_id).pending.map(g=>g.notes[0]!.id)
+  return groups(p,task_id).pending.map(g=>g.activeNotes[0]!.id)
 }
 
 export function pendingReviews(p:Project,environment?:string) {
-  const items=groups(p).pending.map(({notes})=>{
-    const note=notes[0]!
-    const proposal_ids=notes.map(n=>n.id)
+  const items=groups(p).pending.map(({activeNotes})=>{
+    const note=activeNotes[0]!
+    const proposal_ids=activeNotes.map(n=>n.id)
     const summary={proposal_id:note.id,proposal_ids,task_id:note.task_id,category:note.category,
       basis:note.basis,target_id:note.target_id,event:note.event,sources:origins(p,note)}
     if (note.target_id && (p.superseded.has(note.target_id) || !p.lookup(note.target_id)))
-      return {...summary,blocked:'STALE_TARGET',claim:note.claim}
+      return {...summary,blocked:'STALE_TARGET',claim:note.claim,note_digest:p.entries.get(note.id)!.digest}
     const {before,body,evidence,missing,digest}=material(p,note.id,environment)
     return {...summary,diff:{before,after:body},evidence,missing,digest}
   })
@@ -369,11 +382,309 @@ export function approve(p: Project, id: string, digest: string) {
   }
   const {note,refs,digest:actual,body,missing} = material(p,id)
   requireThat(actual === digest && !missing.length,'CONFLICT',3)
-  const prior=groups(p,note.task_id).byId.get(id)?.wiki
+  const {byId,rejectedIds} = groups(p,note.task_id)
+  requireThat(!rejectedIds.has(id),'CONFLICT',3)
+  const prior=byId.get(id)?.wiki
   if (prior) return {wiki_id:prior.id,status:'approved'}
   const record = base(p.binding.project_id,note.task_id,body)
   p.save({...record,...(note.producer==='moonmem-session' && {producer:note.producer}),kind:'wiki',...metadata(note),
     ...(note.event || note.topics ? {basis:note.basis} : {}),type:note.category,title:body,body,refs,
     review_digest:digest,verified:[{by:'user',at:record.recorded_at}]})
   return {wiki_id:record.id,status:'approved'}
+}
+
+function isStaleTarget(p: Project, note: Note): boolean {
+  return Boolean(note.target_id && (p.superseded.has(note.target_id) || !p.lookup(note.target_id)))
+}
+
+function noteSourceKeys(p: Project, notes: Note[]): string[] {
+  const keys: Array<import('../store/rejected.js').SourcePart | string> = []
+  for (const n of notes) {
+    const parts = origins(p, n)
+    if (parts && parts.length) {
+      for (const part of parts) keys.push(part)
+    } else if (n.event) {
+      keys.push(hostEventKey(localKey(n.project_id, n.event.host, n.event.session_id), n.event.event_id))
+    }
+  }
+  return normalizeSourceKeys(keys)
+}
+
+export function reject(p: Project, id: string, digest: string, reason?: string) {
+  const entry = p.entries.get(id)
+  requireThat(entry?.record.kind === 'note', 'INVALID_REFERENCE')
+  const note = entry.record
+  for (const {record} of p.entries.values()) {
+    if (record.kind === 'wiki' && record.refs.some(r => r.relation === 'proposal' && r.dst === id)) {
+      requireThat(false, 'CONFLICT', 3)
+    }
+  }
+  const {byId} = groups(p, note.task_id)
+  const group = byId.get(id)!
+  requireThat(!group.wiki, 'CONFLICT', 3)
+
+  const stale = isStaleTarget(p, note)
+  if (stale) {
+    requireThat(digest === entry.digest, 'CONFLICT', 3)
+  } else {
+    const {digest: actual} = material(p, id)
+    requireThat(actual === digest, 'CONFLICT', 3)
+  }
+
+  const targetNotes = group.activeNotes.some(n => n.id === id) ? group.activeNotes : group.notes
+  const proposal_ids = targetNotes.map(n => n.id)
+  // Discovery also considers checks already linked to the task, even for
+  // decisions whose initial proposal has no explicit evidence references.
+  const baseline = new Set(targetNotes.flatMap(n => n.refs.filter(r => r.relation === 'evidence').map(r => r.dst)))
+  if (note.category === 'decision') {
+    const links = readLinks(p, episodeId(p, note.task_id))
+    for (const part of links?.links ?? []) {
+      for (const ref of part.evidence) {
+        const check = p.lookup(ref.id)
+        if (check?.record.kind === 'evidence' && check.record.task_id === note.task_id && check.digest === ref.digest) {
+          baseline.add(ref.id)
+        }
+      }
+    }
+  }
+  const evidence_ids = [...baseline].sort()
+  const source_keys = noteSourceKeys(p, targetNotes)
+  const saved = addRejectedEntry(p.root, p.binding.project_id, {
+    proposal_id: id,
+    proposal_ids,
+    project_id: p.binding.project_id,
+    task_id: note.task_id,
+    category: note.category,
+    ...(note.target_id !== undefined ? {target_id: note.target_id} : {}),
+    claim: note.claim,
+    evidence_ids,
+    source_keys,
+    ...(reason !== undefined && reason.trim() ? {reason: reason.trim().slice(0, 500)} : {})
+  })
+  return {
+    proposal_id: saved.proposal_id,
+    proposal_ids: saved.proposal_ids,
+    status: 'rejected' as const,
+    decision_fingerprint: saved.decision_fingerprint,
+    evidence_fingerprint: saved.evidence_fingerprint,
+    evidence_ids: saved.evidence_ids,
+    rejected_at: saved.rejected_at
+  }
+}
+
+export function unreject(p: Project, id: string) {
+  const entry = p.entries.get(id)
+  requireThat(entry?.record.kind === 'note', 'INVALID_REFERENCE')
+  const removed = removeRejectedEntry(p.root, p.binding.project_id, id)
+  requireThat(removed.length > 0, 'CONFLICT', 3)
+  const proposal_ids = [...new Set(removed.flatMap(e => e.proposal_ids))].sort()
+  return {
+    proposal_id: id,
+    proposal_ids,
+    status: 'unrejected' as const,
+    restored: removed.length
+  }
+}
+
+export type BatchReviewAction = {
+  proposal_id: string
+  action: 'approve' | 'reject' | 'skip'
+  digest?: string
+  reason?: string
+}
+
+export type BatchApprovedItem = {
+  proposal_id: string
+  wiki_id: string
+}
+
+export type BatchRejectedItem = {
+  proposal_id: string
+  proposal_ids: string[]
+  decision_fingerprint: string
+  evidence_fingerprint: string
+}
+
+export type BatchHeldReason =
+  | 'STALE_TARGET'
+  | 'MISSING_EVIDENCE'
+  | 'DIGEST_MISMATCH'
+  | 'ALREADY_APPROVED'
+  | 'ALREADY_REJECTED'
+  | 'INVALID_REFERENCE'
+  | 'SKIPPED'
+  | 'CONFLICT'
+
+export type BatchHeldItem = {
+  proposal_id: string
+  action: 'approve' | 'reject' | 'skip'
+  reason: BatchHeldReason
+  code: string
+  missing?: string[]
+}
+
+export type BatchReviewResult = {
+  approved: BatchApprovedItem[]
+  rejected: BatchRejectedItem[]
+  held: BatchHeldItem[]
+  counts: {
+    approved: number
+    rejected: number
+    held: number
+  }
+  held_by_reason: Record<string, number>
+  summary_line: string
+}
+
+const FATAL_BATCH_CODES = new Set([
+  'BUSY', 'INDEX_PENDING', 'STORE_ERROR', 'INVALID_STORE', 'RECOVERY_REQUIRED', 'VERSION_CONFLICT'
+])
+
+function classifyBatchFailure(
+  p: Project,
+  item: BatchReviewAction,
+  code: string
+): { reason: BatchHeldReason, missing?: string[] } {
+  if (code === 'INVALID_REFERENCE') return { reason: 'INVALID_REFERENCE' }
+  const entry = p.entries.get(item.proposal_id)
+  if (!entry || entry.record.kind !== 'note') return { reason: 'INVALID_REFERENCE' }
+  const note = entry.record
+  if (isStaleTarget(p, note)) {
+    if (item.action === 'reject' && item.digest !== entry.digest) return { reason: 'DIGEST_MISMATCH' }
+    return { reason: 'STALE_TARGET' }
+  }
+  const {byId, rejectedIds} = groups(p, note.task_id)
+  const group = byId.get(note.id)
+  if (group?.wiki) {
+    if (item.action === 'reject') return { reason: 'ALREADY_APPROVED' }
+    return { reason: 'DIGEST_MISMATCH' }
+  }
+  if (item.action === 'approve' && rejectedIds.has(note.id)) {
+    return { reason: 'ALREADY_REJECTED' }
+  }
+  try {
+    const m = material(p, note.id)
+    if (!item.digest || m.digest !== item.digest) return { reason: 'DIGEST_MISMATCH' }
+    if (item.action === 'approve' && m.missing.length > 0) {
+      return { reason: 'MISSING_EVIDENCE', missing: m.missing }
+    }
+  } catch {
+    return { reason: 'CONFLICT' }
+  }
+  return { reason: 'CONFLICT' }
+}
+
+export function applyBatchReview(p: Project, actions: BatchReviewAction[]): BatchReviewResult {
+  const approved: BatchApprovedItem[] = []
+  const rejected: BatchRejectedItem[] = []
+  const held: BatchHeldItem[] = []
+
+  for (const item of actions) {
+    if (item.action === 'skip') {
+      held.push({ proposal_id: item.proposal_id, action: 'skip', reason: 'SKIPPED', code: 'SKIPPED' })
+      continue
+    }
+    const entry = p.entries.get(item.proposal_id)
+    if (!entry || entry.record.kind !== 'note') {
+      held.push({ proposal_id: item.proposal_id, action: item.action, reason: 'INVALID_REFERENCE', code: 'INVALID_REFERENCE' })
+      continue
+    }
+    if (!item.digest) {
+      const stale = item.action === 'approve' && isStaleTarget(p, entry.record)
+      held.push({
+        proposal_id: item.proposal_id,
+        action: item.action,
+        reason: stale ? 'STALE_TARGET' : 'DIGEST_MISMATCH',
+        code: stale ? 'STALE_TARGET' : 'INVALID_INPUT'
+      })
+      continue
+    }
+    try {
+      if (item.action === 'approve') {
+        const res = approve(p, item.proposal_id, item.digest)
+        approved.push({ proposal_id: item.proposal_id, wiki_id: res.wiki_id })
+      } else {
+        const res = reject(p, item.proposal_id, item.digest, item.reason)
+        rejected.push({
+          proposal_id: res.proposal_id,
+          proposal_ids: res.proposal_ids,
+          decision_fingerprint: res.decision_fingerprint,
+          evidence_fingerprint: res.evidence_fingerprint
+        })
+      }
+    } catch (error) {
+      if (!(error instanceof Fault) || FATAL_BATCH_CODES.has(error.code)) throw error
+      const detail = classifyBatchFailure(p, item, error.code)
+      held.push({
+        proposal_id: item.proposal_id,
+        action: item.action,
+        reason: detail.reason,
+        code: error.code,
+        ...(detail.missing ? { missing: detail.missing } : {})
+      })
+    }
+  }
+
+  const held_by_reason: Record<string, number> = {}
+  for (const h of held) {
+    held_by_reason[h.reason] = (held_by_reason[h.reason] ?? 0) + 1
+  }
+  const reasonDetail = Object.entries(held_by_reason)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([r, n]) => `${r} ${n}건`)
+    .join(', ')
+  const summary_line = `승인 ${approved.length}건 / 거절 ${rejected.length}건 / 보류 ${held.length}건` +
+    (reasonDetail ? ` (${reasonDetail})` : '')
+
+  return {
+    approved,
+    rejected,
+    held,
+    counts: {
+      approved: approved.length,
+      rejected: rejected.length,
+      held: held.length
+    },
+    held_by_reason,
+    summary_line
+  }
+}
+
+export type BatchChoice = 'approve' | 'reject' | 'skip' | 'approve_all' | 'reject_all' | 'quit'
+
+export function parseBatchChoice(raw: string): BatchChoice | undefined {
+  const trimmed = raw.trim()
+  if (trimmed === 'A') return 'approve_all'
+  if (trimmed === 'R') return 'reject_all'
+  switch (trimmed.toLowerCase()) {
+    case 'a':
+    case 'approve':
+    case 'y':
+    case 'yes':
+    case '승인':
+      return 'approve'
+    case 'r':
+    case 'reject':
+    case 'n':
+    case 'no':
+    case '거절':
+      return 'reject'
+    case 's':
+    case 'skip':
+    case '':
+    case '보류':
+      return 'skip'
+    case 'approve_all':
+    case 'all':
+      return 'approve_all'
+    case 'reject_all':
+      return 'reject_all'
+    case 'q':
+    case 'quit':
+    case 'exit':
+    case '종료':
+      return 'quit'
+    default:
+      return undefined
+  }
 }
