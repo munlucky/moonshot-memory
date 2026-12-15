@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { Fault, hash, requireThat, uuid } from '../domain/records.js'
 import { cursor, host, key, parserContext, segmentKey, stored, task, type SessionEvent } from '../domain/session.js'
 import { stage } from './files.js'
-import { Project, sessionDDL } from './project.js'
+import { isSqliteBusy, Project, sessionDDL } from './project.js'
 import type { Binding } from './bindings.js'
 
 const maxBytes=256*1024
@@ -31,15 +31,16 @@ export type State=z.infer<typeof stateSchema>
 export function valid(value:unknown):asserts value {
   requireThat(value,'RECOVERY_REQUIRED',4)
 }
-export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T):T {
+export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,busyTimeoutMs=2000):T {
   let p:Project|undefined
   try {
     p=new Project(binding,!write)
     if (write) {
-      p.beginWrite()
+      p.beginWrite(busyTimeoutMs)
       p.db.exec(sessionDDL)
     } else {
-      p.db.exec('PRAGMA busy_timeout=2000; BEGIN')
+      const timeout=Math.max(0,Math.floor(busyTimeoutMs))
+      p.db.exec(`PRAGMA busy_timeout=${timeout}; BEGIN`)
       valid(p.db.prepare('PRAGMA user_version').get()?.user_version===1)
     }
     const result=run(p)
@@ -48,7 +49,7 @@ export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T)
   } catch (e) {
     if (p?.published) throw new Fault('INDEX_PENDING',4,p.published)
     if (e instanceof Fault) throw e
-    if ((e as {errcode?:number}).errcode===5) throw new Fault('BUSY',4)
+    if (isSqliteBusy(e)) throw new Fault('BUSY',4)
     throw new Fault('RECOVERY_REQUIRED',4)
   } finally {p?.db.close()}
 }
@@ -75,10 +76,14 @@ export function state(p:Project,id:string):State|undefined {
   valid(s.session_key===id && s.project_id===p.binding.project_id)
   return s
 }
-export function save(p:Project,s:State) {
+export function serializeState(s:State) {
+  return JSON.stringify(stateSchema.parse(s))+'\n'
+}
+export function save(p:Project,s:State,stagedTemp?:string) {
   if (s.dirty) folder(p,s.session_key,true)
   const path=stateFile(p,s.session_key,true)
-  renameSync(stage(path,JSON.stringify(stateSchema.parse(s))+'\n'),path)
+  const payload=serializeState(s)
+  renameSync(stagedTemp ?? stage(path,payload),path)
 }
 
 function decode(p:Project,id:string,segment:string,path:string,expected?:string) {
@@ -116,6 +121,50 @@ function index(p:Project,s:State,part:Part) {
     insert.run(s.host,s.session_key,s.count++,e.event_key,segment,offset,length,e.task_id??null)
   }
   s.last_digest=part.digest
+}
+export type PreparedSegment={
+  id:string
+  text:string
+  digest:string
+  rows:{event:SessionEvent,offset:number,length:number}[]
+}
+export function prepareSegments(projectId:string,sessionKey:string,events:Omit<SessionEvent,'segment_id'>[]):PreparedSegment[] {
+  const out:PreparedSegment[]=[]
+  const split=(chunk:Omit<SessionEvent,'segment_id'>[])=>{
+    const id=segmentKey(chunk)
+    const rows:{event:SessionEvent,offset:number,length:number}[]=[]
+    const lines:string[]=[]
+    let offset=0
+    for (const raw of chunk) {
+      const event=stored.parse({...raw,segment_id:id})
+      valid(event.project_id===projectId && event.session_key===sessionKey && event.segment_id===id)
+      const line=JSON.stringify(event)
+      const length=Buffer.byteLength(line)+1
+      rows.push({event,offset,length})
+      lines.push(line)
+      offset+=length
+    }
+    if (offset>maxBytes) {
+      requireThat(chunk.length>1)
+      const mid=Math.floor(chunk.length/2)
+      split(chunk.slice(0,mid))
+      split(chunk.slice(mid))
+      return
+    }
+    const text=lines.join('\n')+'\n'
+    const digest=hash(Buffer.from(text,'utf8'))
+    out.push({id,text,digest,rows})
+  }
+  for (let i=0;i<events.length;i+=64) split(events.slice(i,i+64))
+  return out
+}
+export function publishPrepared(p:Project,s:State,seg:PreparedSegment,stagedTemp?:string) {
+  const path=join(folder(p,s.session_key,true),seg.id+'.jsonl')
+  valid(!lstatSync(path,{throwIfNoEntry:false}))
+  const temp=stagedTemp ?? stage(path,seg.text)
+  renameSync(temp,path)
+  p.published=seg.id
+  index(p,s,{rows:seg.rows,digest:seg.digest})
 }
 export function publish(p:Project,s:State,events:Omit<SessionEvent,'segment_id'>[]) {
   const id=segmentKey(events)

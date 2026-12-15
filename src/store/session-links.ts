@@ -25,7 +25,7 @@ export function noteRequest(id:string,parts:Part[],claim:string,category:string,
 
 export const episodeId=(p:Project,name:string)=>inputDigest('episode',[p.binding.project_id,name])
 
-export function localFile(p:Project,folder:'session-links'|'episodes',id:string,data?:string) {
+export function localFile(p:Project,folder:'session-links'|'episodes',id:string,data?:string,stagedTemp?:string) {
   requireThat(key.safeParse(id).success)
   const dir=join(p.root,folder)
   if (!lstatSync(dir,{throwIfNoEntry:false})) {
@@ -37,7 +37,7 @@ export function localFile(p:Project,folder:'session-links'|'episodes',id:string,
   const stat=lstatSync(path,{throwIfNoEntry:false})
   requireThat(!stat || stat.isFile() && stat.nlink===1,'INVALID_STORE',4)
   if (data===undefined) return stat?readFileSync(path,'utf8'):undefined
-  renameSync(stage(path,data),path)
+  renameSync(stagedTemp ?? stage(path,data),path)
   p.published=id
 }
 

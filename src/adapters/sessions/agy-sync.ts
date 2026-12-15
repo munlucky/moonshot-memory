@@ -11,14 +11,22 @@ import { blockedSources, checkActiveSnapshot,
 
 type Read=Awaited<ReturnType<typeof readSource>>
 
+export type AgySyncOptions={
+  checkApproval?:()=>void
+  busyTimeoutMs?:number
+  yieldOnBusy?:boolean
+  beforeSessionCommit?:()=>void
+}
+
 // One batch in memory at a time. Never use the unchanged-file or prefix shortcuts.
 export async function reconcileAgy(binding:Binding,saved:SyncState,items:Candidate[],dryRun:boolean,
-  dryRunOverlay?:PreviewOverlay) {
+  dryRunOverlay?:PreviewOverlay,options?:AgySyncOptions) {
   const blocked=blockedSources(binding,saved)
   const groups=new Map<string,Candidate[]>()
   const files:TrackedFile[]=[]
   const stored:string[]=[]
   let bytes=0,reads=0,added=0
+  let yielded=false
   for (const item of items) {
     const id=agyPath(item.source,item.path)?.id
     const group=id?localKey(binding.project_id,'agy',id):item.file_key
@@ -51,9 +59,11 @@ export async function reconcileAgy(binding:Binding,saved:SyncState,items:Candida
       }
     }
     let reason=agyCopyReason(copies)
+    let groupYielded=false
     if (!reason && first) {
       const guard=()=>{
-        checkActiveSnapshot(binding,saved)
+        if (options?.checkApproval) options.checkApproval()
+        else checkActiveSnapshot(binding,saved)
         for (const item of group) {
           let mark:string
           try {mark=stamp(item.path)} catch {throw new Fault('CONCURRENT_WRITE',3)}
@@ -62,15 +72,23 @@ export async function reconcileAgy(binding:Binding,saved:SyncState,items:Candida
       }
       try {
         const result=dryRun ? previewSession(binding,first.batch,dryRunOverlay)
-          : storeSession(binding,first.batch,undefined,guard)
+          : storeSession(binding,first.batch,undefined,guard,{
+              busyTimeoutMs:options?.busyTimeoutMs,
+              beforeCommit:options?.beforeSessionCommit
+            })
         if (result.status==='excluded') reason='EXCLUDED'
         else {
           added+=result.added
           if (result.added && !dryRun) stored.push(sessionKey)
         }
       } catch (error) {
-        if (!(error instanceof Fault) || !['SOURCE_CHANGED','CONCURRENT_WRITE','CONFLICT','EXCLUDED'].includes(error.code)) throw error
-        reason=error.code
+        if (options?.yieldOnBusy && error instanceof Fault && error.code==='BUSY') {
+          reason='CONTENTION_YIELD'
+          groupYielded=true
+        } else {
+          if (!(error instanceof Fault) || !['SOURCE_CHANGED','CONCURRENT_WRITE','CONFLICT','EXCLUDED'].includes(error.code)) throw error
+          reason=error.code
+        }
       }
     }
     for (const item of group) {
@@ -81,12 +99,16 @@ export async function reconcileAgy(binding:Binding,saved:SyncState,items:Candida
       } else if (reason) {
         // A rejected copy cannot advance the last confirmed session position.
         files.push({...saved.files[file_key],...base,session_key:sessionKey,reason,
-          status:reason==='EXCLUDED'?'excluded':reason==='CONCURRENT_WRITE'?'partial':'held'})
+          status:reason==='EXCLUDED'?'excluded':(reason==='CONCURRENT_WRITE' || reason==='CONTENTION_YIELD')?'partial':'held'})
       } else {
         files.push({...base,session_key:sessionKey,status:'synced',
           next:first!.batch.events.length,last_synced_at:new Date().toISOString()})
       }
     }
+    if (groupYielded) {
+      yielded=true
+      break
+    }
   }
-  return {files,stored,bytes,reads,added}
+  return {files,stored,bytes,reads,added,yielded}
 }

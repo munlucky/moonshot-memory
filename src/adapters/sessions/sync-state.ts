@@ -1,10 +1,12 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { agySource, cursor, key, parserContext } from '../../domain/session.js'
 import { forServer, home, type Binding } from '../../store/bindings.js'
 import { stage } from '../../store/files.js'
+import type { IndexHealth } from '../../store/project.js'
+import { fingerprint } from '../../store/recall-catalog.js'
 import { transaction } from '../../store/session-index.js'
 import { discoverEntries, readManifest, scopeSchema, type ScopeEntry } from './discover.js'
 import { agyScopeBlocks } from './agy-scope.js'
@@ -152,23 +154,129 @@ function checkSnapshot(current:SyncState|undefined,expected:SyncState|undefined)
   requireThat(JSON.stringify(current)===JSON.stringify(expected),'SYNC_STATE_CHANGED',3)
 }
 
-export function checkActiveSnapshot(binding:Binding,expected:SyncState) {
+export type VerifiedManifest={
+  file:string
+  raw:string
+  stamp:string
+  manifestDigest:string
+  scopeDigest:string
+}
+
+function verifyLiveManifest(saved:SyncState,proof?:VerifiedManifest):VerifiedManifest {
+  requireThat(saved.manifest_path && saved.manifest_digest && saved.scope_digest,'SCOPE_CHANGED',3)
+  const file=saved.manifest_path
+  if (proof && proof.file===file && proof.manifestDigest===saved.manifest_digest && proof.scopeDigest===saved.scope_digest) {
+    const stat=lstatSync(file,{bigint:true,throwIfNoEntry:false})
+    if (!stat || !stat.isFile() || stat.nlink!==1n || stat.size>1024*1024) throw new Fault('SCOPE_CHANGED',3)
+    let real:string
+    try { real=realpathSync.native(file) } catch { throw new Fault('SCOPE_CHANGED',3) }
+    if (relative(file,real)) throw new Fault('SCOPE_CHANGED',3)
+    let raw:string
+    try { raw=readFileSync(file,'utf8') } catch { throw new Fault('SCOPE_CHANGED',3) }
+    if (raw===proof.raw) return proof
+  }
+  let liveManifest:ReturnType<typeof readManifest>
+  try {
+    liveManifest=readManifest(file)
+  } catch {
+    throw new Fault('SCOPE_CHANGED',3)
+  }
+  const liveScopeDigest=inputDigest('sync scope entries',liveManifest.entries)
+  requireThat(liveManifest.manifestDigest===saved.manifest_digest &&
+    isSameScope(liveManifest.entries,saved.entries) &&
+    liveScopeDigest===saved.scope_digest,'SCOPE_CHANGED',3)
+  return {
+    file:liveManifest.file,
+    raw:liveManifest.raw,
+    stamp:fingerprint(liveManifest.stat),
+    manifestDigest:liveManifest.manifestDigest,
+    scopeDigest:liveScopeDigest
+  }
+}
+
+function readSlotRaw(binding:Binding):string|undefined {
+  const root=join(home(),'projects',binding.project_id)
+  const own=join(root,'sync-'+binding.binding_id+'.json')
+  const ownStat=lstatSync(own,{throwIfNoEntry:false})
+  if (ownStat) {
+    requireThat(ownStat.isFile() && ownStat.nlink===1,'RECOVERY_REQUIRED',4)
+    return readFileSync(own,'utf8')
+  }
+  const legacy=join(root,'collection','sync-state.json')
+  const legacyStat=lstatSync(legacy,{throwIfNoEntry:false})
+  if (!legacyStat) return undefined
+  requireThat(legacyStat.isFile() && legacyStat.nlink===1,'RECOVERY_REQUIRED',4)
+  return readFileSync(legacy,'utf8')
+}
+
+export function checkActiveSnapshot(binding:Binding,expected:SyncState,proof?:VerifiedManifest) {
+  verifyBinding(binding)
+  if (proof && expected.status==='active' && expected.binding_id===binding.binding_id &&
+      expected.project_id===binding.project_id) {
+    const expectedRaw=JSON.stringify(expected)+'\n'
+    const liveRaw=readSlotRaw(binding)
+    if (liveRaw===expectedRaw) {
+      verifyLiveManifest(expected,proof)
+      return
+    }
+  }
   checkSnapshot(activeSync(binding),expected)
 }
 
-export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState|undefined,active=false) {
+export function createActiveGuard(binding:Binding,expected:SyncState,proof:VerifiedManifest) {
+  const expectedRaw=JSON.stringify(expected)+'\n'
+  return () => {
+    verifyBinding(binding)
+    if (expected.status==='active' && expected.binding_id===binding.binding_id &&
+        expected.project_id===binding.project_id) {
+      const liveRaw=readSlotRaw(binding)
+      if (liveRaw===expectedRaw) {
+        verifyLiveManifest(expected,proof)
+        return
+      }
+    }
+    checkSnapshot(activeSync(binding),expected)
+  }
+}
+
+export type SaveSyncStateOptions={
+  busyTimeoutMs?:number
+  manifestProof?:VerifiedManifest
+  beforeCommit?:()=>void
+}
+
+export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState|undefined,active=false,options?:SaveSyncStateOptions) {
   const validated=syncStateSchema.parse(state)
   requireThat(validated.binding_id===binding.binding_id && validated.project_id===binding.project_id,'UNBOUND',3)
-  transaction(binding,true,p=>{
-    verifyBinding(binding)
-    checkSnapshot(active?activeSync(binding):loadSyncState(binding),expected)
-    const dir=join(p.root,'collection')
-    if (!lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{mode:0o700})
-    requireThat(lstatSync(dir).isDirectory(),'RECOVERY_REQUIRED',4)
-    const {path}=syncSlot(binding)
-    renameSync(stage(path,JSON.stringify(validated)+'\n'),path)
-  })
-  return validated
+  const payload=JSON.stringify(validated)+'\n'
+  const root=join(home(),'projects',binding.project_id)
+  let stagedTemp:string|undefined
+  try {
+    if (lstatSync(root,{throwIfNoEntry:false})?.isDirectory()) {
+      stagedTemp=stage(join(root,'.sync-state'),payload)
+    }
+    options?.beforeCommit?.()
+    transaction(binding,true,p=>{
+      if (active && expected && options?.manifestProof) {
+        checkActiveSnapshot(binding,expected,options.manifestProof)
+      } else {
+        verifyBinding(binding)
+        checkSnapshot(active?activeSync(binding):loadSyncState(binding),expected)
+      }
+      const dir=join(p.root,'collection')
+      if (!lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{mode:0o700})
+      requireThat(lstatSync(dir).isDirectory(),'RECOVERY_REQUIRED',4)
+      const {path}=syncSlot(binding)
+      const temp=stagedTemp ?? stage(path,payload)
+      renameSync(temp,path)
+      if (temp===stagedTemp) stagedTemp=undefined
+    },options?.busyTimeoutMs)
+    return validated
+  } finally {
+    if (stagedTemp) {
+      try { unlinkSync(stagedTemp) } catch { /* already moved or removed */ }
+    }
+  }
 }
 
 function entryKey(e:ScopeEntry) {
@@ -328,7 +436,7 @@ export function disableSync(binding:Binding) {
   return {status:'disabled' as const,project_id:binding.project_id}
 }
 
-export function activeSync(binding:Binding,source?:string) {
+export function activeSyncWithProof(binding:Binding,source?:string):{state:SyncState,manifest:VerifiedManifest} {
   verifyBinding(binding)
   const saved=loadSyncState(binding)
   if (!saved || saved.status==='disabled') throw new Fault('SYNC_DISABLED',3)
@@ -337,14 +445,140 @@ export function activeSync(binding:Binding,source?:string) {
   if (source!==undefined) {
     requireThat(!relative(resolve(source),saved.manifest_path),'SCOPE_CHANGED',3)
   }
-  let liveManifest:ReturnType<typeof readManifest>
-  try {
-    liveManifest=readManifest(saved.manifest_path)
-  } catch {
-    throw new Fault('SCOPE_CHANGED',3)
+  const manifest=verifyLiveManifest(saved)
+  return {state:saved,manifest}
+}
+
+export function activeSync(binding:Binding,source?:string) {
+  return activeSyncWithProof(binding,source).state
+}
+
+export type { IndexHealth }
+
+export type SyncSummaryKind =
+  | 'recovery_required'
+  | 'index_stale'
+  | 'disabled'
+  | 'paused'
+  | 'scope_check_required'
+  | 'failed'
+  | 'pending_reviews'
+  | 'partial'
+  | 'held_only'
+  | 'idle'
+  | 'not_run'
+
+export type SyncSummary = {
+  kind: SyncSummaryKind
+  index_state: IndexHealth
+  status_line: string
+  alert_line: string | null
+  pending_reviews: number | null
+  recent_proposed: number | null
+  has_held: boolean
+  last_success_at: string | null
+}
+
+export type SyncStatusReport = ReturnType<typeof syncStatus>
+
+// Pure read-only status/alert summary; delivery history and dedup belong to future notification channels.
+export function buildSyncSummary(
+  sync: SyncStatusReport,
+  indexState: IndexHealth,
+  pendingReviews: number | null
+): SyncSummary {
+  const pending_reviews =
+    indexState === 'recovery_required' || indexState === 'stale'
+      ? null
+      : pendingReviews ?? 0
+  const recent_proposed =
+    sync.derivation.status !== 'pending' &&
+    'proposed' in sync.derivation &&
+    typeof sync.derivation.proposed === 'number'
+      ? sync.derivation.proposed
+      : null
+  const partial = 'partial' in sync.collection ? sync.collection.partial : 0
+  const waiting = partial > 0 ? ` · 미완료 ${partial}건 (다음 동기화에서 재확인)` : ''
+  const collectionHeld =
+    sync.collection.status === 'held' ||
+    ('held' in sync.collection && typeof sync.collection.held === 'number' && sync.collection.held > 0)
+  const derivationHeld =
+    'held' in sync.derivation && typeof sync.derivation.held === 'number' && sync.derivation.held > 0
+  const sourceHeld = Object.values(sync.sources).some(s => s.held_files > 0)
+  const has_held = collectionHeld || derivationHeld || sourceHeld
+  const last_success_at = 'last_success_at' in sync ? (sync.last_success_at ?? null) : null
+  const pendingSuffix = pending_reviews !== null && pending_reviews > 0 ? ` · 검토 대기 ${pending_reviews}건` : ''
+
+  let kind: SyncSummaryKind
+  let status_line: string
+  let alert_line: string | null
+
+  if (indexState === 'recovery_required') {
+    kind = 'recovery_required'
+    status_line = '메모리 · 색인 복구 필요 · moonmem reindex 실행'
+    alert_line = status_line
+  } else if (indexState === 'stale') {
+    kind = 'index_stale'
+    status_line = '메모리 · 상태 확인 필요'
+    alert_line = status_line
+  } else if (sync.state === 'disabled') {
+    kind = 'disabled'
+    status_line = `메모리 · 자동 수집 미설정${pendingSuffix}`
+    alert_line = null
+  } else if (sync.state === 'paused') {
+    kind = 'paused'
+    status_line = `메모리 · 자동 수집 일시중지${pendingSuffix}`
+    alert_line = null
+  } else if (sync.approval === 'reapproval_required' || sync.collection.status === 'blocked') {
+    kind = 'scope_check_required'
+    status_line = `메모리 · 수집 범위 확인 필요${pendingSuffix} · moonmem session sync status 실행`
+    alert_line = status_line
+  } else if (
+    sync.derivation.status === 'failed' ||
+    sync.derivation.status === 'conflict' ||
+    sync.derivation.status === 'pending'
+  ) {
+    kind = 'failed'
+    const detail =
+      sync.derivation.status === 'pending'
+        ? '파생 미완료 · moonmem session sync run 실행'
+        : sync.derivation.status === 'conflict'
+          ? '파생 충돌 · moonmem session sync status 확인'
+          : '동기화 실패 · moonmem session sync status 확인'
+    status_line = `메모리 · ${detail}${pendingSuffix}`
+    alert_line = status_line
+  } else if (pending_reviews !== null && pending_reviews > 0) {
+    kind = 'pending_reviews'
+    const recentPart = recent_proposed !== null && recent_proposed > 0 ? ` (최근 신규 ${recent_proposed}건)` : ''
+    const heldPart = has_held ? ' · 보류 항목 있음' : ''
+    status_line = `메모리 · 검토 대기 ${pending_reviews}건${recentPart}${heldPart}${waiting} · moonmem review 실행`
+    alert_line = status_line
+  } else if (has_held) {
+    kind = 'held_only'
+    status_line = '메모리 · 보류 항목 확인 필요 · moonmem session sync status 실행'
+    alert_line = status_line
+  } else if (partial > 0 || sync.collection.status === 'partial') {
+    kind = 'partial'
+    status_line = '메모리 · 수집 대기' + waiting
+    alert_line = null
+  } else if (sync.collection.status === 'not_run' && !('last_run_at' in sync && sync.last_run_at)) {
+    kind = 'not_run'
+    status_line = '메모리 · 아직 실행되지 않음 · moonmem session sync run 실행'
+    alert_line = null
+  } else {
+    kind = 'idle'
+    status_line = '메모리 · 검토 대기 없음 · 정상'
+    alert_line = null
   }
-  requireThat(liveManifest.manifestDigest===saved.manifest_digest &&
-    isSameScope(liveManifest.entries,saved.entries) &&
-    inputDigest('sync scope entries',liveManifest.entries)===saved.scope_digest,'SCOPE_CHANGED',3)
-  return saved
+
+  return {
+    kind,
+    index_state: indexState,
+    status_line,
+    alert_line,
+    pending_reviews,
+    recent_proposed,
+    has_held,
+    last_success_at
+  }
 }
