@@ -1,11 +1,17 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { inputDigest, requireThat } from '../domain/records.js'
-import { home } from '../store/bindings.js'
+import { Fault, inputDigest, requireThat } from '../domain/records.js'
+import { bind, current, home, type Binding } from '../store/bindings.js'
 import { stage } from '../store/files.js'
+import {
+  discoverOnboardingScope, formatOnboardingScopePreview, resolveHostHomes, writeScopeManifest,
+  type HostHomeOverrides, type OnboardingScopePreview
+} from '../adapters/sessions/onboarding-scope.js'
+import { loadSyncState } from '../adapters/sessions/sync-state.js'
+import type { startSync as startSyncType } from '../adapters/sessions/sync.js'
+import type { scheduleSync as scheduleSyncType } from '../adapters/sessions/schedule.js'
 
 // Exact 0616f38 output. Also used to restore upgrades without storing user text.
 const previous0616f38 = [
@@ -74,14 +80,13 @@ const previousGuides = {
   '0dfc409': previous0dfc409
 }
 
-function paths(host: string) {
-  const user = homedir()
-  const codex = resolve(process.env.CODEX_HOME || join(user,'.codex'))
+function paths(host: string, overrides?: HostHomeOverrides) {
+  const homes = resolveHostHomes(overrides)
   const targets: Record<string,string[]> = {
-    codex:[join(codex,'config.toml'),join(codex,'AGENTS.md')],
-    claude:[join(user,'.claude.json'),join(user,'.claude','CLAUDE.md')],
-    agy:[join(user,'.gemini','config','mcp_config.json'),join(user,'.gemini','GEMINI.md')],
-    qwen:[join(user,'.qwen','settings.json'),join(user,'.qwen','QWEN.md')]
+    codex:[join(homes.codexHome,'config.toml'),join(homes.codexHome,'AGENTS.md')],
+    claude:[join(homes.userHome,'.claude.json'),join(homes.claudeHome,'CLAUDE.md')],
+    agy:[join(homes.agyHome,'config','mcp_config.json'),join(homes.agyHome,'GEMINI.md')],
+    qwen:[join(homes.qwenHome,'settings.json'),join(homes.qwenHome,'QWEN.md')]
   }
   requireThat(Object.hasOwn(targets,host))
   return targets[host]!
@@ -279,10 +284,10 @@ function commit(changes:Change[]) {
 
 type SetupOptions={apply?:string,restore?:string,diagnose?:boolean,'dry-run'?:boolean}
 
-export function setup(host:string, options:SetupOptions) {
+function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOverrides) {
   const {apply,restore,diagnose} = options
   requireThat([apply,restore,diagnose,options['dry-run']].filter(v=>v !== undefined).length <= 1)
-  const files = paths(host)
+  const files = paths(host, overrides)
   const directory = join(home(),'setup')
   const entry = fileURLToPath(new URL('./main.js',import.meta.url))
   const command='moonmem setup '+host
@@ -347,4 +352,332 @@ export function setup(host:string, options:SetupOptions) {
   write(join(directory,digest+'.json'),JSON.stringify(entries))
   commit(changes)
   return {...result,status:'applied',digest,restore:command+' --restore '+digest,next:command+' --diagnose'}
+}
+
+export function setup(host:string, options:SetupOptions) {
+  return setupWithHomes(host, options)
+}
+
+export type OnboardingIO = {
+  ask: (prompt: string) => Promise<string | undefined>
+  write: (text: string) => void
+}
+
+export type HostDetectionEntry = {
+  host: 'codex' | 'claude' | 'agy' | 'qwen'
+  detected: boolean
+  status: string
+  applied: boolean
+  restore?: string
+}
+
+export type InteractiveSetupOptions = {
+  io: OnboardingIO
+  cwd?: string
+  root?: string
+  project?: string
+  userHome?: string
+  codexHome?: string
+  claudeHome?: string
+  qwenHome?: string
+  agyHome?: string
+  startSyncFn?: typeof startSyncType
+  scheduleSyncFn?: typeof scheduleSyncType
+  bindFn?: typeof bind
+  currentBindingFn?: typeof current
+  setupHostFn?: (host: string, options: SetupOptions) => ReturnType<typeof setup>
+}
+
+export type InteractiveSetupResult = {
+  hosts: HostDetectionEntry[]
+  binding: {
+    project_id: string
+    binding_id: string
+    root: string
+    action: 'reused' | 'created'
+  }
+  preview: OnboardingScopePreview
+  consent: boolean
+  scope_created: boolean
+  scope_path: string | null
+  sync_executed: boolean
+  sync?: {
+    status: string
+    scope_digest: string | null
+    stored_sessions: number
+    added_events: number
+    deferred: number
+    held: number
+    excluded: number
+    unchanged_files: number
+    proposed: number
+  }
+  schedule: {
+    status: 'registered' | 'retained' | 'skipped' | 'unavailable' | 'conflict' | 'unsupported_platform'
+    reason?: string
+  }
+}
+
+function parseYesNo(answer: string | undefined): boolean {
+  if (!answer) return false
+  const normalized = answer.trim().toLowerCase()
+  return normalized === 'y' || normalized === 'yes' || normalized === '예' || normalized === '네'
+}
+
+export function detectHosts(overrides?: HostHomeOverrides): Record<'codex' | 'claude' | 'agy' | 'qwen', boolean> {
+  const homes = resolveHostHomes(overrides)
+  return {
+    codex: existsSync(homes.codexHome),
+    claude: existsSync(homes.claudeHome) || existsSync(join(homes.userHome, '.claude.json')),
+    agy: existsSync(homes.agyHome),
+    qwen: existsSync(homes.qwenHome)
+  }
+}
+
+async function resolveProjectBinding(options: InteractiveSetupOptions): Promise<{ binding: Binding, action: 'reused' | 'created' } | undefined> {
+  const bindFn = options.bindFn ?? bind
+  const canTryCurrent =
+    options.root === undefined &&
+    options.project === undefined &&
+    (options.currentBindingFn !== undefined || !options.cwd || resolve(options.cwd) === resolve(process.cwd()))
+
+  if (canTryCurrent) {
+    const currentFn = options.currentBindingFn ?? current
+    try {
+      return { binding: currentFn(), action: 'reused' }
+    } catch (error) {
+      if (!(error instanceof Fault) || error.code !== 'UNBOUND') throw error
+    }
+  }
+
+  if (options.root !== undefined) {
+    return { binding: bindFn(options.root, options.project), action: 'created' }
+  }
+  if (options.cwd !== undefined) {
+    return { binding: bindFn(options.cwd, options.project), action: 'created' }
+  }
+  try {
+    return { binding: bindFn(undefined, options.project), action: 'created' }
+  } catch (error) {
+    if (error instanceof Fault && (error.code === 'INVALID_CHECKOUT' || error.code === 'INVALID_INPUT')) {
+      const folder = process.cwd()
+      if (!parseYesNo(await options.io.ask(`Git 루트를 확인할 수 없습니다. 현재 폴더를 프로젝트로 등록할까요? ${folder} [y/N]: `))) return
+      return { binding: bindFn(folder, options.project), action: 'created' }
+    }
+    throw error
+  }
+}
+
+export async function interactiveSetup(options: InteractiveSetupOptions): Promise<InteractiveSetupResult | { status: 'cancelled', consent: false, hosts: HostDetectionEntry[] }> {
+  const { io } = options
+  const hostOverrides: HostHomeOverrides | undefined =
+    options.userHome || options.codexHome || options.claudeHome || options.qwenHome || options.agyHome
+      ? {
+          userHome: options.userHome,
+          codexHome: options.codexHome,
+          claudeHome: options.claudeHome,
+          qwenHome: options.qwenHome,
+          agyHome: options.agyHome
+        }
+      : undefined
+  const setupHostFn = options.setupHostFn ?? ((host: string, opts: SetupOptions) => setupWithHomes(host, opts, hostOverrides))
+
+  io.write('=== Moonshot Memory 대화형 초기 설정 ===\n')
+
+  // 1. Host detection & optional MCP/guide setup
+  const detectedMap = detectHosts(hostOverrides)
+  const hosts: HostDetectionEntry[] = []
+  io.write('\n[1/4] 호스트 감지 및 설정 상태:\n')
+  for (const host of ['codex', 'claude', 'agy', 'qwen'] as const) {
+    const diag = setupHostFn(host, { diagnose: true })
+    const detected = detectedMap[host]
+    hosts.push({ host, detected, status: diag.status, applied: false })
+    const detectLabel = detected ? '감지됨' : '미감지'
+    io.write(`  - ${host}: ${detectLabel} (${diag.status})\n`)
+  }
+
+  const missingDetected = hosts.filter(h => h.detected && h.status === 'missing')
+  if (missingDetected.length) {
+    const names = missingDetected.map(h => h.host).join(', ')
+    const answer = await io.ask(`감지된 미설정 호스트(${names})의 MCP·지침 설정을 지금 적용할까요? [y/N]: `)
+    if (parseYesNo(answer)) {
+      for (const item of missingDetected) {
+        const plan = setupHostFn(item.host, { 'dry-run': true })
+        if (plan.status === 'preview' && 'digest' in plan && typeof plan.digest === 'string') {
+          const applied = setupHostFn(item.host, { apply: plan.digest })
+          if (applied.status === 'applied') {
+            item.status = 'applied'
+            item.applied = true
+            if ('restore' in applied && typeof applied.restore === 'string') {
+              item.restore = applied.restore
+            }
+            io.write(`  적용 완료: ${item.host} (복원: ${item.restore ?? `moonmem setup ${item.host} --restore <digest>`})\n`)
+          }
+        }
+      }
+    } else {
+      io.write('  호스트 MCP·지침 설정 적용을 건너뛰었습니다.\n')
+    }
+  }
+
+  const conflictHosts = hosts.filter(h => h.status === 'conflict')
+  if (conflictHosts.length) {
+    io.write(`  주의: 충돌 상태인 호스트(${conflictHosts.map(h => h.host).join(', ')})는 자동 변경하지 않았습니다. moonmem setup <host> --diagnose로 확인하세요.\n`)
+  }
+
+  // 2. Project bind (or reuse existing binding)
+  io.write('\n[2/4] 프로젝트 바인딩:\n')
+  const resolved = await resolveProjectBinding(options)
+  if (!resolved) {
+    io.write('폴더 등록과 세션 수집을 취소했습니다.\n')
+    return { status: 'cancelled', consent: false, hosts }
+  }
+  const { binding, action: bindingAction } = resolved
+  io.write(`  상태: ${bindingAction === 'reused' ? '기존 바인딩 재사용' : '새 바인딩 생성'}\n`)
+  io.write(`  루트: ${binding.root}\n`)
+  io.write(`  project_id: ${binding.project_id}\n`)
+  io.write(`  binding_id: ${binding.binding_id}\n`)
+
+  // 3. Read-only scope discovery & preview
+  io.write('\n[3/4] 수집 가능 범위 탐색:\n')
+  const preview = discoverOnboardingScope(binding, hostOverrides)
+  io.write(formatOnboardingScopePreview(preview))
+
+  if (!preview.entries.length) {
+    io.write('수집 가능한 호스트 세션 경로가 없어 범위 파일 생성과 초기 동기화를 건너뛰었습니다.\n')
+    return {
+      hosts,
+      binding: {
+        project_id: binding.project_id,
+        binding_id: binding.binding_id,
+        root: binding.root,
+        action: bindingAction
+      },
+      preview,
+      consent: false,
+      scope_created: false,
+      scope_path: null,
+      sync_executed: false,
+      schedule: { status: 'skipped', reason: 'NO_COLLECTABLE_SOURCES' }
+    }
+  }
+
+  // 4. Explicit consent -> atomic scope file creation -> initial one-time startSync -> optional schedule
+  const previous = loadSyncState(binding)
+  const resume = previous?.status === 'paused'
+  const scheduled = !!previous?.schedule
+  const scopeChanged = scheduled && (!isDeepStrictEqual(previous.entries, preview.entries) ||
+    previous.manifest_path !== preview.scope_path)
+  if (scopeChanged) io.write('기존 예약 범위가 다릅니다. 예약을 먼저 해제한 후 범위를 변경하세요.\n')
+  const question = resume
+    ? scheduled
+      ? '수집 일시중지를 해제하고 기존 자정 예약을 재개한 뒤 지금 동기화할까요? [y/N]: '
+      : '수집 일시중지를 해제하고 위 범위로 동기화할까요? [y/N]: '
+    : scheduled
+      ? '기존 자정 예약을 유지하고 지금 동기화할까요? [y/N]: '
+      : '위 범위로 수집 범위 파일을 생성하고 최초 1회 동기화를 실행할까요? [y/N]: '
+  const consent = !scopeChanged && parseYesNo(await io.ask(question))
+  if (!consent) {
+    io.write('기존 설정을 유지하고 동기화를 건너뛰었습니다.\n')
+    return {
+      hosts,
+      binding: {
+        project_id: binding.project_id,
+        binding_id: binding.binding_id,
+        root: binding.root,
+        action: bindingAction
+      },
+      preview,
+      consent: false,
+      scope_created: false,
+      scope_path: null,
+      sync_executed: false,
+      schedule: { status: scheduled ? 'retained' : 'skipped', reason: scopeChanged ? 'SCOPE_CHANGED' : 'DECLINED' }
+    }
+  }
+
+  requireThat(isDeepStrictEqual(previous, loadSyncState(binding)), 'SYNC_STATE_CHANGED', 3)
+  const scopePath = scheduled ? preview.scope_path : writeScopeManifest(binding, preview.entries)
+  io.write('\n[4/4] 수집 범위 확인 및 동기화 실행\n')
+  io.write(`  범위 파일: ${scopePath}\n`)
+
+  const startSyncFn = options.startSyncFn ?? (await import('../adapters/sessions/sync.js')).startSync
+  const syncPlan = await startSyncFn(binding, scopePath)
+  requireThat(syncPlan.status === 'preview' && 'digest' in syncPlan, 'CONFLICT', 3)
+  requireThat(syncPlan.schedule === scheduled && isDeepStrictEqual(previous, loadSyncState(binding)), 'SYNC_STATE_CHANGED', 3)
+  const syncApplied = await startSyncFn(binding, scopePath, syncPlan.digest)
+  requireThat(syncApplied.status === 'enabled' && 'run' in syncApplied, 'CONFLICT', 3)
+  const run = syncApplied.run
+  const syncSummary = {
+    status: run.status,
+    scope_digest: run.scope_digest,
+    stored_sessions: run.stored_sessions,
+    added_events: run.added_events,
+    deferred: run.deferred,
+    held: run.held,
+    excluded: run.excluded,
+    unchanged_files: run.unchanged_files,
+    proposed: run.boundaries.proposal_ids.length
+  }
+
+  io.write(
+    `  ${previous ? '동기화 결과' : '최초 동기화 완료'}: 상태=${syncSummary.status}, 저장 세션 ${syncSummary.stored_sessions}건, ` +
+    `신규 사건 ${syncSummary.added_events}건, 제외 ${syncSummary.excluded}건, 보류 ${syncSummary.held}건, 미완료 ${syncSummary.deferred}건, ` +
+    `신규 검토 제안 ${syncSummary.proposed}건\n`
+  )
+
+  let schedule: InteractiveSetupResult['schedule']
+  if (scheduled) {
+    schedule = { status: 'retained' }
+    io.write(resume ? '  기존 예약 수집을 재개했습니다.\n' : '  기존 예약 설정을 유지했습니다.\n')
+  } else if (process.platform === 'win32' || options.scheduleSyncFn) {
+    const schedAnswer = await io.ask('매일 자정(00:00) 자동 동기화 예약을 등록할까요? [y/N]: ')
+    if (parseYesNo(schedAnswer)) {
+      const scheduleSyncFn = options.scheduleSyncFn ?? (await import('../adapters/sessions/schedule.js')).scheduleSync
+      try {
+        const schedPlan = scheduleSyncFn(binding, 'schedule')
+        if (schedPlan.status === 'preview' && 'digest' in schedPlan && typeof schedPlan.digest === 'string') {
+          const appliedSched = scheduleSyncFn(binding, 'schedule', schedPlan.digest)
+          schedule = { status: appliedSched.status === 'registered' ? 'registered' : 'unavailable' }
+          io.write('  매일 자정(00:00) 자동 동기화 예약이 등록되었습니다.\n')
+        } else {
+          schedule = { status: 'unavailable', reason: 'PREVIEW_FAILED' }
+        }
+      } catch (error) {
+        const code = error instanceof Fault ? error.code : 'SCHEDULER_UNAVAILABLE'
+        schedule = { status: code === 'CONFLICT' ? 'conflict' : 'unavailable', reason: code }
+        io.write(`  예약 등록을 건너뛰었습니다 (${code}). 수동으로 moonmem session sync schedule --dry-run을 확인하세요.\n`)
+      }
+    } else {
+      schedule = { status: 'skipped', reason: 'DECLINED' }
+      io.write('  자동 예약을 건너뛰었습니다. 필요할 때 moonmem session sync run으로 수동 실행할 수 있습니다.\n')
+    }
+  } else {
+    schedule = { status: 'unsupported_platform' }
+    io.write('  참고: 자동 자정 예약은 현재 Windows 작업 스케줄러만 지원합니다. 수동 실행: moonmem session sync run\n')
+  }
+
+  io.write('\n=== 설정 요약 ===\n')
+  io.write(`  프로젝트: ${binding.project_id} (${binding.root})\n`)
+  io.write(`  범위 파일: ${scopePath}\n`)
+  io.write(`  이번 동기화: 세션 ${syncSummary.stored_sessions}건 / 사건 ${syncSummary.added_events}건 / 신규 검토 제안 ${syncSummary.proposed}건\n`)
+  io.write(`  예약 상태: ${schedule.status}\n`)
+  io.write('  다음 명령: moonmem status --summary | moonmem review | moonmem session sync status\n')
+
+  return {
+    hosts,
+    binding: {
+      project_id: binding.project_id,
+      binding_id: binding.binding_id,
+      root: binding.root,
+      action: bindingAction
+    },
+    preview,
+    consent: true,
+    scope_created: !scheduled,
+    scope_path: scopePath,
+    sync_executed: true,
+    sync: syncSummary,
+    schedule
+  }
 }

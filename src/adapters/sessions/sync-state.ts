@@ -552,7 +552,7 @@ export function buildSyncSummary(
     const recentPart = recent_proposed !== null && recent_proposed > 0 ? ` (최근 신규 ${recent_proposed}건)` : ''
     const heldPart = has_held ? ' · 보류 항목 있음' : ''
     status_line = `메모리 · 검토 대기 ${pending_reviews}건${recentPart}${heldPart}${waiting} · moonmem review 실행`
-    alert_line = status_line
+    alert_line = recent_proposed === 0 && !has_held ? null : status_line
   } else if (has_held) {
     kind = 'held_only'
     status_line = '메모리 · 보류 항목 확인 필요 · moonmem session sync status 실행'

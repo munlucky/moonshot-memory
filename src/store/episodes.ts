@@ -12,6 +12,7 @@ import {
   episodeId, indexEpisode, indexLinks, localFile, readLinks, selection,
   type Links, type Part
 } from './session-links.js'
+import { rejectedSignature } from './rejected.js'
 import {
   request, record, summarize, evidence, loadKnowledgeEntries, proposal, discoverForTask,
   partKey, json, type GroundedItem, type Input
@@ -151,7 +152,8 @@ function knowledgeSignature(p: Project): string {
     .map(r => `${String(r.id)}:${String(r.digest)}`).join('|')
   const superseded = p.db.prepare("SELECT dst FROM refs WHERE relation='supersedes' ORDER BY dst").all()
     .map(r => String(r.dst)).join('|')
-  return `${docs}#${superseded}`
+  const rejected = rejectedSignature(p.root, p.binding.project_id)
+  return `${docs}#${superseded}#${rejected}`
 }
 
 function computePlan(p: Project, name: string, input: Input) {
@@ -261,7 +263,8 @@ function computePlan(p: Project, name: string, input: Input) {
     ...(discovery ? {
       proposal_ids: allProposals,
       discovered: discovery.discovered,
-      skipped_duplicates: discovery.skippedDuplicates
+      skipped_duplicates: discovery.skippedDuplicates,
+      skipped_rejected: discovery.skippedRejected
     } : {}),
     ...(allConflicts.length ? { conflicts: allConflicts } : {}),
     duplicate: manualCandidate?.duplicate

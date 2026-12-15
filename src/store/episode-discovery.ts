@@ -5,6 +5,7 @@ import { clearText, type SessionEvent } from '../domain/session.js'
 import { type Project, verifySource } from './project.js'
 import { valid } from './session-index.js'
 import { noteRequest, selection, type Links, type Part } from './session-links.js'
+import { findRejectedByDecision, loadRejected, matchRejected, normalizeSourceKeys } from './rejected.js'
 
 const candidate = z.strictObject({
   kind: z.enum(['decision', 'lesson', 'correction']),
@@ -405,8 +406,16 @@ function discoverForTask(
   const discovered: DiscoveredCandidate[] = []
   const planned: PlannedProposal[] = []
   const skippedDuplicates: Array<{ kind: 'decision' | 'lesson' | 'correction', claim: string, duplicate: string }> = []
+  const skippedRejected: Array<{
+    kind: 'decision' | 'lesson' | 'correction'
+    claim: string
+    rejected_proposal_id: string
+    decision_fingerprint: string
+  }> = []
   const batchSeen = new Set<string>()
   const existingIds = new Set(existingEntries.map(x => x.id))
+  const rejectedStore = loadRejected(p.root, project_id)
+  const rejectedIds = new Set<string>(rejectedStore.entries.flatMap(e => [e.proposal_id, ...e.proposal_ids]))
 
   const registerProposal = (
     kind: 'decision' | 'lesson' | 'correction',
@@ -416,6 +425,24 @@ function discoverForTask(
     sourceParts: Part[]
   ) => {
     const sortedEv = [...new Set(evidenceIds)].sort().slice(0, 12)
+    const matchedRejected = matchRejected(rejectedStore, {
+      project_id,
+      task_id,
+      category: kind,
+      ...(targetId ? { target_id: targetId } : {}),
+      claim,
+      evidence_ids: sortedEv,
+      source_keys: normalizeSourceKeys(sourceParts)
+    })
+    if (matchedRejected) {
+      skippedRejected.push({
+        kind,
+        claim,
+        rejected_proposal_id: matchedRejected.proposal_id,
+        decision_fingerprint: matchedRejected.decision_fingerprint
+      })
+      return
+    }
     const request_id = noteRequest(item.episode_id, sourceParts, claim, kind, targetId, sortedEv)
     const id = requestId(project_id, 'memory_propose', request_id)
     const dup = batchSeen.has(id) ? id : replay(p, id, existingEntries)
@@ -485,20 +512,43 @@ function discoverForTask(
         const singlePart = { ...part, first_seq: e.seq, last_seq: e.seq }
         // Do not reclassify an already processed statement when its wiki changes.
         const link = item.links.find(r => partKey(r) === partKey(singlePart))
-        const previous = link?.notes.flatMap(id => {
+        const previousNotes = link?.notes.flatMap(id => {
           if (!existingIds.has(id)) return []
           const n = record(p, id).record
           return n.kind === 'note' && n.producer === 'moonmem-session' && n.claim === claim &&
             (n.category === 'decision' || (n.category === 'correction' && json(n.refs.map(r => r.dst)) === json([...allCheckIds].sort()))) &&
             n.request_id === noteRequest(item.episode_id, [singlePart], claim, n.category, n.target_id, n.refs.map(r => r.dst))
             ? [n] : []
-        })[0]
+        }) ?? []
+        const previous = previousNotes.find(n => !rejectedIds.has(n.id)) ?? previousNotes[0]
+        const rejectedForDecision = findRejectedByDecision(rejectedStore, {
+          project_id,
+          task_id,
+          category: 'decision',
+          claim
+        })
+        const hasNewEvidenceForRejectedDecision =
+          rejectedForDecision.length > 0 &&
+          allCheckIds.length > 0 &&
+          !matchRejected(rejectedStore, {
+            project_id,
+            task_id,
+            category: 'decision',
+            claim,
+            evidence_ids: allCheckIds,
+            source_keys: normalizeSourceKeys([singlePart])
+          })
         if (previous && (previous.category === 'decision' || previous.category === 'correction')) {
+          if (previous.category === 'decision' && rejectedIds.has(previous.id) && hasNewEvidenceForRejectedDecision) {
+            registerProposal('decision', claim, undefined, allCheckIds, [singlePart])
+            continue
+          }
           registerProposal(previous.category, claim, previous.target_id, previous.refs.map(r => r.dst), [singlePart])
           continue
         }
         const target = allCheckIds.length && evidenceParts.length ? findCorrectionTarget(claim, currentTaskWikis) : undefined
         if (target) registerProposal('correction', claim, target.id, allCheckIds, [singlePart])
+        else if (hasNewEvidenceForRejectedDecision) registerProposal('decision', claim, undefined, allCheckIds, [singlePart])
         else registerProposal('decision', claim, undefined, [], [singlePart])
       }
     }
@@ -521,17 +571,37 @@ function discoverForTask(
 
   // 3. Discover observed lessons strictly when verified L1 failure (failed | timed_out) + later passed pair exists.
   if (evidenceParts.length > 0) {
-    const firstFailure = checkList.find(f => f.observed === 'failed' || f.observed === 'timed_out')
-    const retry = firstFailure && checkList.find(s => s.observed === 'passed' && s.at > firstFailure.at)
-    if (firstFailure && retry) {
-      const lessonClaim = buildLessonClaim(firstFailure, summary.provenance.changes, summary.provenance.goal)
-      if (lessonClaim) {
-        registerProposal('lesson', lessonClaim, undefined, [firstFailure.id, retry.id], evidenceParts)
+    const failures = checkList.filter(f => f.observed === 'failed' || f.observed === 'timed_out')
+    let chosen: { failure: typeof checkList[number], retry: typeof checkList[number], claim: string } | undefined
+    let firstPair: { failure: typeof checkList[number], retry: typeof checkList[number], claim: string } | undefined
+    for (const failure of failures) {
+      const retries = checkList.filter(s => s.observed === 'passed' && s.at > failure.at)
+      for (const retry of retries) {
+        const lessonClaim = buildLessonClaim(failure, summary.provenance.changes, summary.provenance.goal)
+        if (!lessonClaim) continue
+        if (!firstPair) firstPair = { failure, retry, claim: lessonClaim }
+        const matched = matchRejected(rejectedStore, {
+          project_id,
+          task_id,
+          category: 'lesson',
+          claim: lessonClaim,
+          evidence_ids: [failure.id, retry.id],
+          source_keys: normalizeSourceKeys(evidenceParts)
+        })
+        if (!matched) {
+          chosen = { failure, retry, claim: lessonClaim }
+          break
+        }
       }
+      if (chosen) break
+    }
+    const targetPair = chosen ?? firstPair
+    if (targetPair) {
+      registerProposal('lesson', targetPair.claim, undefined, [targetPair.failure.id, targetPair.retry.id], evidenceParts)
     }
   }
 
-  return { discovered, planned, skippedDuplicates }
+  return { discovered, planned, skippedDuplicates, skippedRejected }
 }
 
 export { request, record, summarize, loadKnowledgeEntries, proposal, discoverForTask, partKey, json, type GroundedItem, type Input }
