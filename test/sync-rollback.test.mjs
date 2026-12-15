@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -136,12 +137,7 @@ function extractSchemaSection(sourceText) {
   return normalized.slice(start, end)
 }
 
-function gitShow(spec) {
-  const res = spawnSync('git', ['show', spec], { encoding: 'utf8', timeout: 10000 })
-  assert.equal(res.status, 0, `git show ${spec} failed: ${res.stderr}`)
-  return res.stdout
-}
-
+// Pin the LF-normalized a891831 bytes so release archives need no Git history.
 function makeCodexLine(type, payload, timestamp) {
   return JSON.stringify({ timestamp, type, payload })
 }
@@ -255,23 +251,23 @@ function seedTwoSessions(f) {
 }
 
 test('syncStateSchema and nested persisted schemas have zero added fields compared to a891831', () => {
-  const baselineSyncStateSrc = gitShow(`${BASELINE_COMMIT}:src/adapters/sessions/sync-state.ts`)
+  const sha256 = text => createHash('sha256').update(text).digest('hex')
   const currentSyncStateSrc = readFileSync(resolve('src/adapters/sessions/sync-state.ts'), 'utf8')
   assert.equal(
-    extractSchemaSection(currentSyncStateSrc),
-    extractSchemaSection(baselineSyncStateSrc),
+    sha256(extractSchemaSection(currentSyncStateSrc)),
+    '58fb8e0667f685919479b04d40a1b9b2d6b76df6290924ce821917094fe2724d',
     'syncSourceStatus, trackedFile, and syncStateSchema must be byte-for-byte identical to a891831'
   )
 
-  for (const relPath of [
-    'src/domain/records.ts',
-    'src/domain/session.ts',
-    'src/adapters/sessions/discover.ts',
-    'src/adapters/sessions/agy-scope.ts'
-  ]) {
-    const baselineSrc = gitShow(`${BASELINE_COMMIT}:${relPath}`).replace(/\r\n/g, '\n')
+  const expected = {
+    'src/domain/records.ts': 'c9876234fa128204c34c951bc0f9fe9780ef5e6bd53bb6843779e1607914c3ab',
+    'src/domain/session.ts': '1dcaefd34bf5a128df2ec40266ba65c3b3119cbc3fb733e0008de570f00a0cb1',
+    'src/adapters/sessions/discover.ts': 'f0e23c70868245dc08d1876d067f308647c077a765e10a3049a0c6ba0596d1e1',
+    'src/adapters/sessions/agy-scope.ts': '69149800ae707417e798126559d3e6f9f07fef5bca63534db39bb6c94be17bee'
+  }
+  for (const [relPath, hash] of Object.entries(expected)) {
     const currentSrc = readFileSync(resolve(relPath), 'utf8').replace(/\r\n/g, '\n')
-    assert.equal(currentSrc, baselineSrc, `${relPath} persisted schema definitions must remain unchanged from ${BASELINE_COMMIT}`)
+    assert.equal(sha256(currentSrc), hash, `${relPath} persisted schema definitions must remain unchanged from ${BASELINE_COMMIT}`)
   }
 
   // Prove the baseline z.strictObject schema actually rejects any extra persisted key at top-level or nested objects
