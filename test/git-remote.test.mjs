@@ -26,6 +26,8 @@ test('explicit personal remote, reviewed restore, offline retry and diverged bra
   const git=(cwd,...args)=>execFileSync('git',['-c','core.autocrlf=false','-c','commit.gpgSign=false',...args],
     {cwd,encoding:'utf8',stdio:'pipe',env:{...process.env,GIT_CONFIG_GLOBAL:join(root,'empty'),
       GIT_CONFIG_NOSYSTEM:'1',GIT_ALLOW_PROTOCOL:'file'}}).trim()
+  // Name the bare repository explicitly so safe.bareRepository=explicit environments still pass.
+  const bareGit=(...args)=>git(root,'--git-dir',bare,...args)
   const identity=cwd=>{
     git(cwd,'config','user.name','Fixture')
     git(cwd,'config','user.email','fixture@example.invalid')
@@ -65,7 +67,7 @@ test('explicit personal remote, reviewed restore, offline retry and diverged bra
   }
   const plan=cli(a,'send','--to',left,'--remote','personal','--ids',ids.join(','),'--dry-run')
   assert.deepEqual(plan,JSON.parse(JSON.stringify(preview())))
-  assert.equal(git(bare,'rev-parse','main'),start)
+  assert.equal(bareGit('rev-parse','main'),start)
   assert.deepEqual(plan.manifest.missing_source_ids,[missing])
   assert.doesNotMatch(JSON.stringify(plan),/private-|remote\.git/)
   // A distinct checkout can still publish to the source repository.
@@ -84,7 +86,7 @@ test('explicit personal remote, reviewed restore, offline retry and diverged bra
   assert.throws(()=>push(plan.digest),/INVALID_REMOTE/)
   assert.throws(()=>receive(src,left,'personal'),/INVALID_REMOTE/)
   assert.equal(existsSync(join(left,'.git','FETCH_HEAD')),false)
-  assert.equal(git(bare,'rev-parse','main'),start)
+  assert.equal(bareGit('rev-parse','main'),start)
   git(a,'remote','set-url','origin',pathToFileURL(bare).href)
   assert.throws(preview,/INVALID_REMOTE/)
   git(a,'remote','set-url','origin','../other/remote.git')
@@ -112,12 +114,12 @@ test('explicit personal remote, reviewed restore, offline retry and diverged bra
   rmSync(join(left,'unrelated'))
   const sent=push(plan.digest)
   assert.equal(sent.status,'sent')
-  assert.equal(git(bare,'rev-parse','main'),sent.head)
+  assert.equal(bareGit('rev-parse','main'),sent.head)
   assert.equal(git(left,'rev-parse','HEAD^'),start)
   assert.equal(push(preview().digest).status,'unchanged')
-  for (const path of git(bare,'diff','--name-only',start,sent.head).split('\n')) {
+  for (const path of bareGit('diff','--name-only',start,sent.head).split('\n')) {
     assert.ok(path.startsWith('projects/'+src.project_id+'/packets/'+sent.packet_id+'/'))
-    assert.doesNotMatch(git(bare,'show',sent.head+':'+path),/private-|command_digest|session_id|topics/)
+    assert.doesNotMatch(bareGit('show',sent.head+':'+path),/private-|command_digest|session_id|topics/)
   }
   const destHome=process.env.MOONSHOT_MEMORY_HOME=join(root,'homeB')
   const dst=bind(b,src.project_id)
