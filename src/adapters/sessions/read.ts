@@ -13,6 +13,7 @@ import { Messages } from './messages.js'
 import { object } from './transcript.js'
 import { Agy } from './agy.js'
 import { agyReasons, verifyAgyAccess, type AgyAccess } from './agy-scope.js'
+import { decideCollection } from './decision.js'
 
 const maxLine=8*1024*1024
 export const maxDecoded=64*1024*1024
@@ -122,10 +123,13 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
       terminal_turn:parsed.terminal_turn && !pending.length,source_bytes:Number(stat.size),
       decoded_bytes:bytes,pending_bytes:pending.length,lines,events:selected.events.length,
       ignored:parsed.ignored,duplicates:parsed.duplicates,held,masked,roles}
+    const child=('child' in parsed ? Boolean(parsed.child) : false) ||
+      Boolean(parsed.parser?.child) ||
+      parsed.events.some(e=>Boolean(e.parent_session_id || e.parent_session_key))
     const metrics:ReadMetrics={mode:'full',read_bytes:compressed?Number(stat.size):bytes,
       elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
     return {batch,sourceDigest,report,mark,fileId,fileIdHash:hash(fileId),
-      session_key:parsed.session_key,unknownParent:parsed.unknownParent,
+      session_key:parsed.session_key,child,unknownParent:parsed.unknownParent,
       parser:compressed?undefined:parsed.parser,metrics}
   } catch (e) {
     if (e instanceof Fault) throw e
@@ -138,7 +142,8 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
 // Verify confirmed byte offset + trailing 4 KiB window hash + parser context before
 // reading only newly appended JSONL bytes. Never applies byte offsets to zstd/db/agy.
 export async function readIncremental(
-  binding:Binding,host:SessionBatch['host'],source:string,checkpoint?:IncrementalCheckpoint
+  binding:Binding,host:SessionBatch['host'],source:string,checkpoint?:IncrementalCheckpoint,
+  onRead?:(bytes:number)=>void
 ) {
   const startedAt=performance.now()
   if (host==='agy') {
@@ -149,7 +154,7 @@ export async function readIncremental(
   const compressed=/\.jsonl\.zst$/i.test(path)
   requireThat(/\.jsonl$/i.test(path) || compressed && host==='codex','UNSUPPORTED_FORMAT')
   const fallback=async (reason?:string)=>{
-    const full=await readSource(binding,host,source)
+    const full=await readSource(binding,host,source,undefined,undefined,onRead)
     return {
       ...full,
       cursor:full.batch.cursor,
@@ -183,6 +188,7 @@ export async function readIncremental(
       if (windowLen>0) {
         const windowBuf=Buffer.alloc(windowLen)
         await readExact(file,windowBuf,windowStart)
+        onRead?.(windowLen)
         readBytes+=windowLen
         if (windowBuf[windowLen-1]!==10 || hash(windowBuf)!==checkpoint.cursor.fingerprint) {
           fallbackReason='TAIL_HASH_MISMATCH'
@@ -202,6 +208,7 @@ export async function readIncremental(
           const input=file.createReadStream({start:pos,autoClose:false})
           for await (const rawChunk of input) {
             const chunk=Buffer.isBuffer(rawChunk)?rawChunk:Buffer.from(rawChunk)
+            onRead?.(chunk.length)
             readBytes+=chunk.length
             newBytes+=chunk.length
             requireThat(pos+newBytes<=maxDecoded,'SOURCE_TOO_LARGE')
@@ -255,10 +262,14 @@ export async function readIncremental(
             terminal_turn:parsed.terminal_turn && !pending.length,source_bytes:Number(stat.size),
             decoded_bytes:pos+newBytes,pending_bytes:pending.length,lines,events:parsed.events.length,
             ignored:parsed.ignored,duplicates:parsed.duplicates,held,masked,roles}
+          const child=('child' in parsed ? Boolean(parsed.child) : false) ||
+            Boolean(parsed.parser?.child) ||
+            Boolean(checkpoint.parser.child) ||
+            parsed.events.some(e=>Boolean(e.parent_session_id || e.parent_session_key))
           const metrics:ReadMetrics={mode:'incremental',read_bytes:readBytes,
             elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
           return {batch,sourceDigest:undefined,report,mark,fileId,fileIdHash,
-            session_key:parsed.session_key,unknownParent:parsed.unknownParent,
+            session_key:parsed.session_key,child,unknownParent:parsed.unknownParent,
             parser:parsed.parser,cursor:nextCursor,metrics}
         }
       }
@@ -292,8 +303,16 @@ export async function scanSource(binding:Binding,host:SessionBatch['host'],sourc
 export async function migrateSource(binding:Binding,host:SessionBatch['host'],source:string,apply?:string,manifest?:string) {
   try {
     const {importSession}=await import('../../store/sessions.js')
-    const {batch,report,sourceDigest,mark,parser,manifestDigest}=await reviewedSource(binding,host,source,manifest)
-    requireThat(host==='agy' || report.terminal_turn,'INCOMPLETE_TURN',3)
+    const {batch,report,sourceDigest,mark,parser,manifestDigest,child,unknownParent}=await reviewedSource(binding,host,source,manifest)
+    const decision=decideCollection({
+      host,
+      child,
+      unknownParent,
+      pendingBytes:report.pending_bytes,
+      terminalTurn:report.terminal_turn,
+      validEventCount:report.events
+    })
+    requireThat(decision.canStore,decision.reason??'INCOMPLETE_TURN',3)
     if (manifestDigest) {
       let currentMark:string
       try {

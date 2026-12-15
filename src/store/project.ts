@@ -409,7 +409,12 @@ function hasSessionSegmentFiles(root: string): boolean {
 const COLLECTION_SCOPE_FILE = /^scope-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i
 
 function isCollectionMeta(name: string): boolean {
-  return name === 'sync-state.json' || name === 'rejected-proposals.json' || COLLECTION_SCOPE_FILE.test(name)
+  return (
+    name === 'sync-state.json' ||
+    name === 'rejected-proposals.json' ||
+    name === 'alert-watermark.json' ||
+    COLLECTION_SCOPE_FILE.test(name)
+  )
 }
 
 function hasJsonFiles(dir: string, ignore?: (name: string) => boolean): boolean {

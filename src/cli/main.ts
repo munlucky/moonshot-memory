@@ -8,7 +8,7 @@ import { withProject, withReadOnlyProject } from '../store/project.js'
 import { check } from '../domain/check.js'
 import { close, handoff, resume } from '../domain/handoffs.js'
 import {
-  pendingReviews, projectStatus, reviewTask, review, approve, reject, unreject,
+  pendingIds, pendingReviews, projectStatus, reviewTask, review, approve, reject, unreject,
   applyBatchReview, parseBatchChoice, propose, type BatchReviewAction
 } from '../domain/knowledge.js'
 import { read, recall } from '../retrieval/query.js'
@@ -25,14 +25,30 @@ import { rebuildSessions, transaction } from '../store/session-index.js'
 
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
-    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run','diagnose','summary','quiet'],
+    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','target','root','dry-run','diagnose','summary','quiet'],
     history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run','interactive'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
-    status:['environment','summary','quiet'], propose:[], review:['task','environment','interactive'],
+    status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
     approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment']
+}
+
+async function writeAlert(line: string) {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      // Node reports write failures through both the callback and the error event.
+      process.stdout.once('error', reject)
+      process.stdout.write(line + '\n', error => {
+        if (error) return reject(error)
+        process.stdout.off('error', reject)
+        resolve()
+      })
+    })
+  } catch {
+    throw new Fault('OUTPUT_ERROR', 4)
+  }
 }
 
 function formatSummary(summary: import('../adapters/sessions/sync-state.js').SyncSummary, quiet?: boolean, json?: boolean) {
@@ -223,14 +239,52 @@ function main() {
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
   const binding = trace.measure('binding', current)
+  async function showSummary() {
+    const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
+    const {buildHeldFingerprint,decideAlert,deliverAlert,loadAlertWatermark}=await import('../adapters/sessions/alert-watermark.js')
+    const {report,state}=syncStatusSnapshot(binding)
+    const ro=withReadOnlyProject(binding,p=>({pending:projectStatus(p,environment).pending,candidates:pendingIds(p)}),trace)
+    const pending=ro.index_state==='ready'?ro.result.pending:ro.index_state==='empty'?0:null
+    const candidates=ro.index_state==='ready'?ro.result.candidates:[]
+    const summary=buildSyncSummary(report,ro.index_state,pending)
+    const heldFp=buildHeldFingerprint(binding,state,candidates,report)
+    if (cmd==='alert') {
+      await deliverAlert(binding,summary,heldFp,line=>
+        writeAlert(values.json ? JSON.stringify({...summary,alert_line:line}) : line))
+      return
+    }
+    const decision=decideAlert(summary,heldFp,loadAlertWatermark(binding.project_id))
+    return formatSummary({...summary,alert_line:decision.line},values.quiet,values.json)
+  }
+  if (cmd==='alert' || (cmd==='status' && values.summary)) return showSummary()
   if (cmd==='session') {
     const [action,id]=positionals
     requireThat(!values.diagnose || (action==='sync' && id==='status'))
     requireThat((!values.summary && !values.quiet) || (action==='sync' && id==='status'))
+    requireThat((values.target===undefined && root===undefined) || action==='agy')
     requireThat(values.scope===undefined || (values.scope && values.host==='agy' &&
       (action==='scan'||action==='import')))
     const {from,limit,digest}=values
     const {boundary,interval,cycles,ids}=values
+    if (action==='agy') {
+      requireThat(positionals.length===2 && id && ['list','approve','revoke'].includes(id) &&
+        [boundary,interval,cycles,values.host,values.scope,task,from,limit,digest].every(v=>v===undefined))
+      if (id==='list') {
+        requireThat(!values['dry-run'] && values.apply===undefined && ids===undefined &&
+          Boolean(values.source)!==Boolean(root))
+        if (root) requireThat(values.target==='agy_cli' || values.target==='agy_app')
+        return import('../adapters/sessions/agy-onboarding.js').then(({listAgyConversations})=>
+          listAgyConversations(binding,{manifest:values.source,target:values.target,root}))
+      }
+      requireThat(values.source && ids && !!values['dry-run']===(values.apply===undefined))
+      if (id==='revoke') requireThat(root===undefined)
+      const convIds=ids.split(',')
+      return import('../adapters/sessions/agy-onboarding.js').then(api=>
+        id==='approve'
+          ? api.approveAgyConversations(binding,values.source!,convIds,{target:values.target,root,apply:values.apply})
+          : api.revokeAgyConversations(binding,values.source!,convIds,{target:values.target,apply:values.apply})
+      )
+    }
     if (action==='batch') {
       requireThat(positionals.length===1 && values.source &&
         [boundary,interval,cycles,values.host,task,from,limit,digest].every(v=>v===undefined) &&
@@ -265,14 +319,12 @@ function main() {
           requireThat(!positionals[2] || positionals[2]===binding.binding_id,'UNBOUND',3)
           return import('../adapters/sessions/sync.js').then(({runSync})=>runSync(binding,{},'scheduled'))
         }
-        if (id==='status') return import('../adapters/sessions/sync-state.js').then(async ({syncStatus,buildSyncSummary})=>{
+        if (id==='status' && values.summary) {
+          requireThat(!values.diagnose)
+          return showSummary()
+        }
+        if (id==='status') return import('../adapters/sessions/sync-state.js').then(async ({syncStatus})=>{
           const report=syncStatus(binding)
-          if (values.summary) {
-            requireThat(!values.diagnose)
-            const ro=withReadOnlyProject(binding,p=>projectStatus(p).pending,trace)
-            const pending=ro.index_state==='ready'?ro.result:ro.index_state==='empty'?0:null
-            return formatSummary(buildSyncSummary(report,ro.index_state,pending),values.quiet,values.json)
-          }
           if (!values.diagnose) return report
           const {inspectSchedule}=await import('../adapters/sessions/schedule.js')
           return {...report,schedule:{...report.schedule,...inspectSchedule(binding)}}
@@ -364,14 +416,10 @@ function main() {
   if (cmd === 'resume') return withQuery(binding,p=>resume(p, {...(task !== undefined && {task_id:task}),
         ...(values.run !== undefined && {run_id:values.run}),
         ...(head !== undefined && {handoff_id:head})}, environment),trace)
-  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(({syncStatus,buildSyncSummary})=>{
+  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(({syncStatus})=>{
     const report=syncStatus(binding)
     const {approval,collection,derivation,schedule,next}=report
     const ro=withReadOnlyProject(binding,p=>projectStatus(p,environment),trace)
-    if (values.summary) {
-      const pending=ro.index_state==='ready'?ro.result.pending:ro.index_state==='empty'?0:null
-      return formatSummary(buildSyncSummary(report,ro.index_state,pending),values.quiet,values.json)
-    }
     const base=ro.index_state==='ready'
       ? {...ro.result,index_state:ro.index_state}
       : ro.index_state==='empty'
@@ -447,6 +495,7 @@ try {
   process.exitCode = fault.exit
   trace.finish('error')
   if (process.argv[2] === 'serve') process.exit(fault.exit)
-  console.log(JSON.stringify({code:fault.code, record_id:fault.record_id,
+  if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({code:fault.code,retryable:true}))
+  else console.log(JSON.stringify({code:fault.code, record_id:fault.record_id,
     retryable:['BUSY','INDEX_PENDING'].includes(fault.code)}))
 }

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { closeSync, openSync } from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -462,4 +463,152 @@ test('CLI flag validation for --summary and --quiet', t => {
   assert.equal(f.cliJson(['session', 'sync', 'status', '--quiet'], 2).code, 'INVALID_INPUT')
   assert.equal(f.cliJson(['session', 'sync', 'status', '--summary', '--diagnose'], 2).code, 'INVALID_INPUT')
   assert.equal(f.cliJson(['session', 'status', '--summary'], 2).code, 'INVALID_INPUT')
+})
+
+test('alert records only the held items in the snapshot read before a concurrent sync replacement', t => {
+  const f = setup(t)
+  const { manifest } = makeManifest(f.dir)
+  enableSync(f.binding, manifest, enableSync(f.binding, manifest).digest)
+  const path = stateFilePath(f.data)
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  const first = 'a'.repeat(64)
+  const second = 'b'.repeat(64)
+  state.last_run_at = '2026-12-15T04:00:00.000Z'
+  state.collection = { status: 'held', added_events: 0, held: 1, partial: 0, trigger: 'scheduled' }
+  state.files[first] = {
+    file_key: first, host: 'codex', source: 'codex_jsonl', mark: 'm1',
+    status: 'held', reason: 'PROJECT_CONFLICT'
+  }
+  writeFileSync(path, JSON.stringify(state))
+  const preview = f.cliJson(['status', '--summary', '--quiet', '--json'])
+  assert.equal(preview.actionable_held, 1)
+  state.collection.held = 2
+  state.files[second] = { ...state.files[first], file_key: second, mark: 'm2' }
+  writeFileSync(path + '.next', JSON.stringify(state))
+
+  // Replace the real fixture immediately after the CLI obtains the first file's bytes.
+  const preload = `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const read = fs.readFileSync
+    const target = ${JSON.stringify(path)}
+    fs.readFileSync = (file, ...args) => {
+      const bytes = read(file, ...args)
+      if (file === target && fs.existsSync(target + '.next')) fs.renameSync(target + '.next', target)
+      return bytes
+    }
+    syncBuiltinESMExports()
+  `
+  const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), entry, 'alert', '--json'], {
+    cwd: f.root, env: f.env, encoding: 'utf8', timeout: 10000
+  })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(existsSync(path + '.next'), false)
+  assert.deepEqual(JSON.parse(result.stdout), preview)
+  const watermark = JSON.parse(readFileSync(join(f.data, 'collection', 'alert-watermark.json'), 'utf8'))
+  assert.deepEqual(watermark.bindings[f.binding.binding_id].held_items, [`file:${first}:PROJECT_CONFLICT`])
+  const next = f.cliJson(['session', 'sync', 'status', '--summary', '--quiet', '--json'])
+  assert.equal(next.actionable_held, 2)
+  assert.deepEqual(f.cliJson(['alert', '--json']), next)
+  assert.equal(f.cliRaw(['alert']).stdout, '')
+})
+
+test('CWD_DELETED_UNKNOWN historical quarantine is transparent in status_line but excluded from alert_line with 0 writes', t => {
+  const f = setup(t)
+  const { manifest } = makeManifest(f.dir)
+  const plan = enableSync(f.binding, manifest)
+  enableSync(f.binding, manifest, plan.digest)
+
+  // Populate 70 historical quarantine (CWD_DELETED_UNKNOWN) files in sync-state.json
+  const statePath = stateFilePath(f.data)
+  const rawState = JSON.parse(readFileSync(statePath, 'utf8'))
+  rawState.last_run_at = '2026-12-15T04:00:00.000Z'
+  rawState.collection = { status: 'held', added_events: 0, held: 70, partial: 0, trigger: 'scheduled' }
+  rawState.derivation = { status: 'complete', failed: 0, recovered: 0, conflicts: 0, proposed: 0, held: 0, reasons: [] }
+  rawState.sources.codex_jsonl = {
+    enabled: true, files: 70, synced_sessions: 0, held_files: 70, partial_sessions: 0, last_error: 'CWD_DELETED_UNKNOWN'
+  }
+  rawState.files = {}
+  for (let i = 0; i < 70; i++) {
+    const fk = i.toString(16).padStart(64, '0')
+    rawState.files[fk] = {
+      file_key: fk, host: 'codex', source: 'codex_jsonl', mark: `m-${i}`,
+      status: 'held', reason: 'CWD_DELETED_UNKNOWN'
+    }
+  }
+  writeFileSync(statePath, JSON.stringify(rawState) + '\n')
+
+  const watermarkFile = join(f.data, 'collection', 'alert-watermark.json')
+  assert.equal(existsSync(watermarkFile), false)
+  const stateBefore = statSync(statePath)
+
+  // status --summary shows all 70 quarantined items transparently; --quiet stays silent; 0 writes
+  const summaryJson = f.cliJson(['status', '--summary', '--json'])
+  assert.equal(summaryJson.kind, 'held_only')
+  assert.equal(summaryJson.has_held, true)
+  assert.equal(summaryJson.has_actionable_held, false)
+  assert.equal(summaryJson.historical_quarantine_held, 70)
+  assert.equal(summaryJson.actionable_held, 0)
+  assert.match(summaryJson.status_line, /과거 격리 70건/)
+  assert.equal(summaryJson.alert_line, null)
+  assert.equal(f.cliRaw(['status', '--summary', '--quiet']).stdout, '')
+  assert.equal(f.cliRaw(['session', 'sync', 'status', '--summary', '--quiet']).stdout, '')
+  assert.equal(existsSync(watermarkFile), false, 'read-only status queries must never create alert-watermark.json')
+  assert.equal(statSync(statePath).mtimeMs, stateBefore.mtimeMs)
+
+  // Add 1 actionable held item (PROJECT_CONFLICT) alongside the 70 quarantined items -> alert_line activates
+  const conflictFk = 'f'.repeat(64)
+  rawState.collection.held = 71
+  rawState.sources.codex_jsonl.files = 71
+  rawState.sources.codex_jsonl.held_files = 71
+  rawState.sources.codex_jsonl.last_error = 'PROJECT_CONFLICT'
+  rawState.files[conflictFk] = {
+    file_key: conflictFk, host: 'codex', source: 'codex_jsonl', mark: 'm-conflict',
+    status: 'held', reason: 'PROJECT_CONFLICT'
+  }
+  writeFileSync(statePath, JSON.stringify(rawState) + '\n')
+
+  const mixedJson = f.cliJson(['status', '--summary', '--json'])
+  assert.equal(mixedJson.kind, 'held_only')
+  assert.equal(mixedJson.has_held, true)
+  assert.equal(mixedJson.has_actionable_held, true)
+  assert.equal(mixedJson.actionable_held, 1)
+  assert.equal(mixedJson.historical_quarantine_held, 70)
+  assert.match(mixedJson.status_line, /조치 필요 1건/)
+  assert.match(mixedJson.status_line, /과거 격리 70건/)
+  assert.equal(mixedJson.alert_line, mixedJson.status_line)
+  assert.match(f.cliRaw(['status', '--summary', '--quiet']).stdout.trim(), /조치 필요 1건/)
+  assert.equal(existsSync(watermarkFile), false, 'read-only alert output must still not write alert-watermark.json')
+
+  const preview = f.cliRaw(['session', 'sync', 'status', '--summary', '--quiet']).stdout
+  assert.equal(preview, mixedJson.alert_line + '\n')
+  assert.equal(existsSync(watermarkFile), false)
+
+  // A read-only descriptor makes the child's real stdout write fail.
+  const readonly = openSync(manifest, 'r')
+  try {
+    const failed = spawnSync(process.execPath, [entry, 'alert'], {
+      cwd: f.root, env: f.env, stdio: ['ignore', readonly, 'pipe'], encoding: 'utf8', timeout: 10000
+    })
+    assert.equal(failed.status, 4, failed.stderr)
+    assert.match(failed.stderr, /OUTPUT_ERROR/)
+    assert.equal(existsSync(watermarkFile), false)
+  } finally {
+    closeSync(readonly)
+  }
+  assert.equal(f.cliRaw(['alert']).stdout, preview)
+  const watermark = JSON.parse(readFileSync(watermarkFile, 'utf8'))
+  assert.deepEqual(watermark.bindings[f.binding.binding_id].held_items, [`file:${conflictFk}:PROJECT_CONFLICT`])
+  const before = statSync(watermarkFile).mtimeMs
+  assert.equal(f.cliRaw(['alert']).stdout, '')
+  assert.equal(f.cliRaw(['status', '--summary', '--quiet']).stdout, '')
+  assert.equal(f.cliRaw(['session', 'sync', 'status', '--summary', '--quiet']).stdout, '')
+  assert.equal(statSync(watermarkFile).mtimeMs, before)
+
+  const nextKey = 'e'.repeat(64)
+  rawState.files[nextKey] = { ...rawState.files[conflictFk], file_key: nextKey }
+  delete rawState.files[conflictFk]
+  writeFileSync(statePath, JSON.stringify(rawState) + '\n')
+  assert.equal(f.cliRaw(['alert']).stdout, preview)
+  assert.equal(f.cliRaw(['alert']).stdout, '')
 })

@@ -1,5 +1,5 @@
-import { existsSync, realpathSync, readFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
-import { resolve, dirname, join, relative, isAbsolute, sep } from 'node:path'
+import { existsSync, lstatSync, realpathSync, readFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
+import { resolve, dirname, basename, join, relative, isAbsolute, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -163,4 +163,381 @@ export function forServer(explicit?: string, hostRoot?: string,
 export function inside(root: string, path: string) {
   const rel = relative(root, path)
   return !!rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
+}
+
+export type PathAttributionReason =
+  | 'MATCHED'
+  | 'PROJECT_UNKNOWN'
+  | 'CWD_SIBLING_WORKTREE_APPROVED'
+  | 'CWD_SIBLING_WORKTREE_UNAPPROVED'
+  | 'CWD_DELETED_IN_BINDING_HISTORY'
+  | 'CWD_DELETED_UNKNOWN'
+  | 'PROJECT_MISMATCH'
+  | 'PROJECT_CONFLICT'
+
+export type SiblingWorktree = {
+  root: string
+  binding_id?: string
+  approved: boolean
+  conflict: boolean
+}
+
+export type BindingHistory = {
+  current_roots: Set<string>
+  current_relay_paths: Set<string>
+  other_roots: Set<string>
+  other_relay_paths: Set<string>
+  overlapping_paths: Set<string>
+}
+
+function canonicalPath(p: string): string {
+  const abs = resolve(p)
+  try {
+    return realpathSync.native(abs)
+  } catch {
+    const tail: string[] = []
+    let cur = abs
+    for (;;) {
+      const parent = dirname(cur)
+      if (parent === cur) return abs
+      tail.unshift(basename(cur))
+      cur = parent
+      if (existsSync(cur)) {
+        try {
+          return join(realpathSync.native(cur), ...tail)
+        } catch {
+          return abs
+        }
+      }
+    }
+  }
+}
+
+export function normalizeAttributionPath(p: string): string {
+  const c = canonicalPath(p)
+  return process.platform === 'win32' ? c.toLowerCase() : c
+}
+
+function loadBindingsReadOnly(): Binding[] {
+  if (!existsSync(file())) return []
+  try {
+    const result = bindings.safeParse(JSON.parse(readFileSync(file(), 'utf8')))
+    return result.success ? result.data : []
+  } catch {
+    return []
+  }
+}
+
+function readSyncSlotStatus(path: string, binding: Binding): 'active' | 'paused' | 'disabled' | 'other_owner' | 'missing' {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return 'missing'
+  if (!stat.isFile() || stat.nlink !== 1) return 'disabled'
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+    if (parsed.schema_version !== 1 || parsed.project_id !== binding.project_id) return 'disabled'
+    if (parsed.binding_id !== binding.binding_id) return 'other_owner'
+    if (parsed.status === 'active') {
+      return typeof parsed.scope_digest === 'string' && parsed.scope_digest.length === 64 &&
+        Array.isArray(parsed.entries) && parsed.entries.length > 0
+        ? 'active'
+        : 'disabled'
+    }
+    if (parsed.status === 'paused') return 'paused'
+    return 'disabled'
+  } catch {
+    return 'disabled'
+  }
+}
+
+// Read-only per-binding sync approval check; never adopts another checkout's consent slot.
+export function isBindingSyncApproved(binding: Binding): boolean {
+  const root = join(home(), 'projects', binding.project_id)
+  const own = join(root, 'sync-' + binding.binding_id + '.json')
+  const ownStatus = readSyncSlotStatus(own, binding)
+  if (ownStatus !== 'missing') return ownStatus === 'active'
+  const legacy = join(root, 'collection', 'sync-state.json')
+  return readSyncSlotStatus(legacy, binding) === 'active'
+}
+
+type LiveGitFamily = {
+  shared: string
+  family: string
+  worktrees: Map<string, string>
+}
+
+function readGitCommon(dir: string): string | undefined {
+  const out = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], true)
+  if (!out) return undefined
+  const [top, shared] = out.split(/\r?\n/)
+  if (!top || !shared || !same(top, dir) || !existsSync(shared)) return undefined
+  try {
+    return realpathSync.native(shared)
+  } catch {
+    return undefined
+  }
+}
+
+function inspectGitFamilyReadOnly(root: string): LiveGitFamily | undefined {
+  if (!hasGit(root)) return undefined
+  const shared = readGitCommon(root)
+  if (!shared) return undefined
+  let family: string
+  try {
+    family = identity(shared)
+  } catch {
+    return undefined
+  }
+  const out = git(root, ['worktree', 'list', '--porcelain', '-z'], true)
+  if (!out) return undefined
+  const worktrees = new Map<string, string>()
+  for (const line of out.split('\0')) {
+    if (!line.startsWith('worktree ')) continue
+    const wt = line.slice(9)
+    if (!wt) continue
+    try {
+      const canonical = realpathSync.native(wt)
+      worktrees.set(normalizeAttributionPath(canonical), canonical)
+    } catch {
+      // Prunable or deleted worktree path is not an active checkout on disk.
+    }
+  }
+  if (!worktrees.has(normalizeAttributionPath(root))) return undefined
+  return { shared, family, worktrees }
+}
+
+function buildBindingHistory(binding: Binding, all: Binding[]): BindingHistory {
+  const current_roots = new Set<string>([normalizeAttributionPath(binding.root)])
+  const current_relay_paths = new Set<string>()
+  const other_roots = new Set<string>()
+  const other_relay_paths = new Set<string>()
+  const overlapping_paths = new Set<string>()
+
+  for (const item of binding.relay ?? []) {
+    if (item.worktreePath) current_relay_paths.add(normalizeAttributionPath(item.worktreePath))
+  }
+
+  for (const b of all) {
+    const bKey = normalizeAttributionPath(b.root)
+    const isCurrent = b.project_id === binding.project_id
+    if (isCurrent) {
+      current_roots.add(bKey)
+      for (const item of b.relay ?? []) {
+        if (item.worktreePath) current_relay_paths.add(normalizeAttributionPath(item.worktreePath))
+      }
+    } else {
+      other_roots.add(bKey)
+      if (binding.git?.family && b.git?.family === binding.git.family) {
+        overlapping_paths.add(bKey)
+      }
+      for (const item of b.relay ?? []) {
+        if (item.worktreePath) {
+          const rKey = normalizeAttributionPath(item.worktreePath)
+          other_relay_paths.add(rKey)
+          if (binding.git?.family && b.git?.family === binding.git.family) {
+            overlapping_paths.add(rKey)
+          }
+        }
+      }
+    }
+  }
+
+  for (const key of current_roots) {
+    if (other_roots.has(key) || other_relay_paths.has(key)) overlapping_paths.add(key)
+  }
+  for (const key of current_relay_paths) {
+    if (other_roots.has(key) || other_relay_paths.has(key)) overlapping_paths.add(key)
+  }
+
+  return { current_roots, current_relay_paths, other_roots, other_relay_paths, overlapping_paths }
+}
+
+export function loadBindingHistory(binding: Binding): BindingHistory {
+  return buildBindingHistory(binding, loadBindingsReadOnly())
+}
+
+export function listSiblingWorktrees(binding: Binding): SiblingWorktree[] {
+  const all = loadBindingsReadOnly()
+  const history = buildBindingHistory(binding, all)
+  const selfKey = normalizeAttributionPath(binding.root)
+  const pinnedProject = all.some(b => b.project_id === binding.project_id && Boolean(b.git)) || Boolean(binding.git)
+  const result: SiblingWorktree[] = []
+
+  const liveGit = hasGit(binding.root) ? inspectGitFamilyReadOnly(binding.root) : undefined
+  if (liveGit) {
+    const familyConflict = Boolean(binding.git && binding.git.family !== liveGit.family)
+    for (const [wtKey, wtRoot] of liveGit.worktrees) {
+      if (wtKey === selfKey) continue
+      const exact = all.filter(b => normalizeAttributionPath(b.root) === wtKey)
+      const currentExact = exact.filter(b => b.project_id === binding.project_id)
+      const otherExact = exact.filter(b => b.project_id !== binding.project_id)
+      const wtShared = hasGit(wtRoot) ? readGitCommon(wtRoot) : undefined
+      if (familyConflict || !wtShared || !same(wtShared, liveGit.shared) ||
+          otherExact.length > 0 || history.other_roots.has(wtKey) || history.other_relay_paths.has(wtKey) ||
+          history.overlapping_paths.has(wtKey) || exact.length > 1) {
+        result.push({ root: wtRoot, ...(currentExact[0] ? { binding_id: currentExact[0].binding_id } : {}), approved: false, conflict: true })
+        continue
+      }
+      if (currentExact.length === 1) {
+        const peer = currentExact[0]!
+        let wtCheckout: string | undefined
+        try { wtCheckout = identity(join(wtRoot, '.git')) } catch { wtCheckout = undefined }
+        const identityConflict = !wtCheckout || (peer.git
+          ? (peer.git.family !== liveGit.family || peer.git.checkout !== wtCheckout)
+          : pinnedProject)
+        if (identityConflict) {
+          result.push({ root: wtRoot, binding_id: peer.binding_id, approved: false, conflict: true })
+          continue
+        }
+        result.push({
+          root: wtRoot,
+          binding_id: peer.binding_id,
+          approved: isBindingSyncApproved(peer),
+          conflict: false
+        })
+        continue
+      }
+      result.push({ root: wtRoot, approved: false, conflict: false })
+    }
+    return result.sort((a, b) => a.root.localeCompare(b.root))
+  }
+
+  if (!binding.git && !hasGit(binding.root)) {
+    const seen = new Set<string>()
+    for (const b of all) {
+      if (b.project_id !== binding.project_id) continue
+      if (!existsSync(b.root)) continue
+      let canonical: string
+      try { canonical = realpathSync.native(b.root) } catch { continue }
+      const key = normalizeAttributionPath(canonical)
+      if (key === selfKey || seen.has(key)) continue
+      seen.add(key)
+      const exact = all.filter(item => normalizeAttributionPath(item.root) === key)
+      const conflict = Boolean(b.git || hasGit(canonical) || exact.length > 1 || history.overlapping_paths.has(key))
+      result.push({
+        root: canonical,
+        binding_id: b.binding_id,
+        approved: conflict ? false : isBindingSyncApproved(b),
+        conflict
+      })
+    }
+  }
+  return result.sort((a, b) => a.root.localeCompare(b.root))
+}
+
+export function classifyPathAttribution(binding: Binding, rawPath: unknown): PathAttributionReason {
+  if (typeof rawPath !== 'string' || !rawPath.length || !isAbsolute(rawPath)) {
+    return 'PROJECT_UNKNOWN'
+  }
+  let canonical: string | undefined
+  try {
+    canonical = realpathSync.native(rawPath)
+  } catch {
+    canonical = undefined
+  }
+  // Happy path: matching binding.root requires zero git subprocesses and zero bindings.json reads.
+  if (canonical !== undefined && same(binding.root, canonical)) {
+    return 'MATCHED'
+  }
+
+  const all = loadBindingsReadOnly()
+  const history = buildBindingHistory(binding, all)
+
+  if (canonical === undefined) {
+    const key = normalizeAttributionPath(rawPath)
+    const inCurrent = history.current_roots.has(key) || history.current_relay_paths.has(key)
+    const inOther = history.other_roots.has(key) || history.other_relay_paths.has(key)
+    if (history.overlapping_paths.has(key) || (inCurrent && inOther)) {
+      return 'PROJECT_CONFLICT'
+    }
+    if (inCurrent) {
+      return 'CWD_DELETED_IN_BINDING_HISTORY'
+    }
+    return 'CWD_DELETED_UNKNOWN'
+  }
+
+  const key = normalizeAttributionPath(canonical)
+  const inCurrentHistory = history.current_roots.has(key) || history.current_relay_paths.has(key)
+  const inOtherHistory = history.other_roots.has(key) || history.other_relay_paths.has(key)
+  if (history.overlapping_paths.has(key) || (inCurrentHistory && inOtherHistory)) {
+    return 'PROJECT_CONFLICT'
+  }
+
+  const exact = all.filter(b => normalizeAttributionPath(b.root) === key)
+  const currentExact = exact.filter(b => b.project_id === binding.project_id)
+  const otherExact = exact.filter(b => b.project_id !== binding.project_id)
+
+  const bindingHasGit = hasGit(binding.root)
+  const liveGit = bindingHasGit ? inspectGitFamilyReadOnly(binding.root) : undefined
+
+  if (binding.git && (!liveGit || liveGit.family !== binding.git.family)) {
+    return 'PROJECT_CONFLICT'
+  }
+
+  if (liveGit) {
+    if (liveGit.worktrees.has(key)) {
+      const wtShared = hasGit(canonical) ? readGitCommon(canonical) : undefined
+      if (!wtShared || !same(wtShared, liveGit.shared)) {
+        return 'PROJECT_CONFLICT'
+      }
+      if (otherExact.length > 0 || inOtherHistory || exact.length > 1) {
+        return 'PROJECT_CONFLICT'
+      }
+      const pinnedProject = all.some(b => b.project_id === binding.project_id && Boolean(b.git)) || Boolean(binding.git)
+      if (currentExact.length === 1) {
+        const peer = currentExact[0]!
+        let wtCheckout: string
+        try {
+          wtCheckout = identity(join(canonical, '.git'))
+        } catch {
+          return 'PROJECT_CONFLICT'
+        }
+        if (peer.git ? (peer.git.family !== liveGit.family || peer.git.checkout !== wtCheckout) : pinnedProject) {
+          return 'PROJECT_CONFLICT'
+        }
+        return isBindingSyncApproved(peer)
+          ? 'CWD_SIBLING_WORKTREE_APPROVED'
+          : 'CWD_SIBLING_WORKTREE_UNAPPROVED'
+      }
+      return 'CWD_SIBLING_WORKTREE_UNAPPROVED'
+    }
+
+    // Detect copied/impostor .git pointer claiming the same shared git directory outside worktree list.
+    if (hasGit(canonical)) {
+      const dotGit = join(canonical, '.git')
+      const dotGitStat = lstatSync(dotGit, { throwIfNoEntry: false })
+      if (dotGitStat) {
+        if (dotGitStat.isDirectory()) {
+          try {
+            if (same(realpathSync.native(dotGit), liveGit.shared)) return 'PROJECT_CONFLICT'
+          } catch { /* ignore */ }
+        } else {
+          const candidateShared = readGitCommon(canonical)
+          if (candidateShared && same(candidateShared, liveGit.shared)) {
+            return 'PROJECT_CONFLICT'
+          }
+        }
+      }
+    }
+
+    if (inCurrentHistory) {
+      return 'PROJECT_CONFLICT'
+    }
+    return 'PROJECT_MISMATCH'
+  }
+
+  if (inCurrentHistory) {
+    if (exact.length > 1 || otherExact.length > 0 || hasGit(canonical)) {
+      return 'PROJECT_CONFLICT'
+    }
+    if (currentExact.length === 1) {
+      const peer = currentExact[0]!
+      if (peer.git) return 'PROJECT_CONFLICT'
+      return isBindingSyncApproved(peer)
+        ? 'CWD_SIBLING_WORKTREE_APPROVED'
+        : 'CWD_SIBLING_WORKTREE_UNAPPROVED'
+    }
+    return 'PROJECT_CONFLICT'
+  }
+
+  return 'PROJECT_MISMATCH'
 }

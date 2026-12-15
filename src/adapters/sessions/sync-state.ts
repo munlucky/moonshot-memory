@@ -315,6 +315,7 @@ export function enableSync(binding:Binding,manifest:string,apply?:string,firstRu
   const enabled=[...enabledSet(entries)].sort()
   const inventory=Object.fromEntries(ALL_SOURCES.map(s=>[s,{files:0,unavailable:0,source_bytes:0}]))
   for (const c of candidates) {
+    if (c.sidecar) continue
     const bucket=inventory[c.source]!
     if (c.unavailable) {bucket.unavailable++;continue}
     bucket.files++
@@ -323,12 +324,17 @@ export function enableSync(binding:Binding,manifest:string,apply?:string,firstRu
   const sameScope=existing?.scope_digest===scopeDigest && existing.manifest_digest===manifestDigest &&
     existing.manifest_path===file && !expansion.changed
   const schedule=!!(sameScope && existing.schedule)
+  const scheduleResetWarning=Boolean(existing?.schedule && !sameScope)
   const scopeReview=inputDigest('sync enable',[binding.binding_id,binding.root,home(),file,manifestDigest,entries,
-    existing?.status??'none',existing?.scope_digest??null,existing?.agy_support,agy_support,support_changes,schedule])
+    existing?.status??'none',existing?.scope_digest??null,existing?.agy_support,agy_support,support_changes,schedule,scheduleResetWarning])
   const digest=firstRun?inputDigest('sync start',[scopeReview,candidates.map(c=>[c.file_key,c.mark,c.reason])]):scopeReview
   if (apply===undefined) {
     return {status:'preview' as const,project_id:binding.project_id,state:'active' as const,
       first_run:firstRun,schedule,
+      schedule_reset_warning:scheduleResetWarning,
+      ...(scheduleResetWarning?{
+        schedule_reregister_instructions:'범위 변경으로 기존 활성 예약이 해제됩니다. 먼저 일치하는 관리 예약을 해제(moonmem session sync unschedule --dry-run -> --apply <digest>)하고, 범위 승인 후 moonmem session sync schedule --dry-run -> --apply <digest>로 다시 등록하세요.'
+      }:{}),
       scope_digest:scopeDigest,enabled_sources:enabled,blocked,expansion,support_changes,inventory,digest}
   }
   requireThat(apply===digest,'CONFLICT',3)
@@ -360,21 +366,57 @@ export function enableSync(binding:Binding,manifest:string,apply?:string,firstRu
     files:preservedFiles
   }
   saveSyncState(binding,nextState,existing)
+  invalidateFastPathCache(binding)
   return {status:'enabled' as const,project_id:binding.project_id,state:'active' as const,
     scope_digest:scopeDigest,enabled_sources:enabled,blocked,expansion,support_changes}
 }
 
+export function invalidateFastPathCache(binding:Pick<Binding,'binding_id'|'project_id'>) {
+  const path=join(home(),'projects',binding.project_id,'fastpath-'+binding.binding_id+'.json')
+  try {
+    if (lstatSync(path,{throwIfNoEntry:false})) unlinkSync(path)
+  } catch { /* ignore cleanup error */ }
+}
+
+export const HISTORICAL_QUARANTINE_REASONS=new Set(['CWD_DELETED_UNKNOWN'])
+
 export function syncStatus(binding:Binding) {
+  return syncStatusSnapshot(binding).report
+}
+
+export function syncStatusSnapshot(binding:Binding) {
   verifyBinding(binding)
-  const saved=loadSyncState(binding)
+  const state=loadSyncState(binding)
+  return {state,report:buildSyncStatus(binding,state)}
+}
+
+function buildSyncStatus(binding:Binding,saved:SyncState|undefined) {
   const blocked=blockedSources(binding,saved)
   let reapproval=false
   if (saved?.status==='active') {
-    try { activeSync(binding) } catch (error) {
+    try { verifyLiveManifest(saved) } catch (error) {
       if (!(error instanceof Fault && error.code==='SCOPE_CHANGED')) throw error
       reapproval=true
     }
     if (Object.values(blocked).includes('AGY_REAPPROVAL_REQUIRED')) reapproval=true
+  }
+  const held_by_reason:Record<string,number>={}
+  let historical_quarantine=0
+  let actionable=0
+  if (saved) {
+    for (const tf of Object.values(saved.files)) {
+      if (tf.status!=='held') continue
+      const reason=tf.reason??'UNKNOWN'
+      held_by_reason[reason]=(held_by_reason[reason]??0)+1
+      if (HISTORICAL_QUARANTINE_REASONS.has(reason)) historical_quarantine++
+      else actionable++
+    }
+  }
+  const held_breakdown={
+    total:historical_quarantine+actionable,
+    historical_quarantine,
+    actionable,
+    by_reason:held_by_reason
   }
   const stages={
     approval:reapproval?'reapproval_required':saved?.status??'disabled',
@@ -389,7 +431,7 @@ export function syncStatus(binding:Binding) {
   }
   if (!saved) {
     return {...stages,project_id:binding.project_id,state:'disabled' as const,scope_digest:null,
-      tracked_files:0,sources:emptySources([],blocked),blocked}
+      tracked_files:0,sources:emptySources([],blocked),blocked,held_breakdown}
   }
   for (const name of agySource.options) {
     if (saved.sources[name]) saved.sources[name].blocked_reason=blocked[name]
@@ -404,7 +446,8 @@ export function syncStatus(binding:Binding) {
     last_success_at:saved.last_success_at??null,
     tracked_files:Object.keys(saved.files).length,
     sources:saved.sources,
-    blocked
+    blocked,
+    held_breakdown
   }
 }
 
@@ -432,6 +475,7 @@ export function disableSync(binding:Binding) {
       sources:emptySources([],blockedSources(binding)),
       files:{}
     },saved)
+    invalidateFastPathCache(binding)
   }
   return {status:'disabled' as const,project_id:binding.project_id}
 }
@@ -476,12 +520,15 @@ export type SyncSummary = {
   pending_reviews: number | null
   recent_proposed: number | null
   has_held: boolean
+  has_actionable_held: boolean
+  actionable_held: number
+  historical_quarantine_held: number
   last_success_at: string | null
 }
 
 export type SyncStatusReport = ReturnType<typeof syncStatus>
 
-// Pure read-only status/alert summary; delivery history and dedup belong to future notification channels.
+// Pure read-only status/alert summary; delivery history and dedup belong to alert-watermark.ts.
 export function buildSyncSummary(
   sync: SyncStatusReport,
   indexState: IndexHealth,
@@ -499,13 +546,26 @@ export function buildSyncSummary(
       : null
   const partial = 'partial' in sync.collection ? sync.collection.partial : 0
   const waiting = partial > 0 ? ` · 미완료 ${partial}건 (다음 동기화에서 재확인)` : ''
-  const collectionHeld =
-    sync.collection.status === 'held' ||
-    ('held' in sync.collection && typeof sync.collection.held === 'number' && sync.collection.held > 0)
-  const derivationHeld =
-    'held' in sync.derivation && typeof sync.derivation.held === 'number' && sync.derivation.held > 0
-  const sourceHeld = Object.values(sync.sources).some(s => s.held_files > 0)
+  const collectionHeldCount =
+    'held' in sync.collection && typeof sync.collection.held === 'number' ? sync.collection.held : 0
+  const derivationHeldCount =
+    'held' in sync.derivation && typeof sync.derivation.held === 'number' ? sync.derivation.held : 0
+  const sourceHeldCount = Object.values(sync.sources).reduce((sum, s) => sum + s.held_files, 0)
+  const collectionHeld = sync.collection.status === 'held' || collectionHeldCount > 0
+  const derivationHeld = derivationHeldCount > 0
+  const sourceHeld = sourceHeldCount > 0
   const has_held = collectionHeld || derivationHeld || sourceHeld
+
+  const breakdown = 'held_breakdown' in sync ? sync.held_breakdown : undefined
+  const historical_quarantine_held = breakdown?.historical_quarantine ?? 0
+  const breakdownActionable = breakdown?.actionable ?? 0
+  const totalFileHeld = Math.max(collectionHeldCount, sourceHeldCount, historical_quarantine_held + breakdownActionable)
+  const actionable_file_held = Math.max(breakdownActionable, totalFileHeld - historical_quarantine_held)
+  const actionable_held = actionable_file_held + derivationHeldCount
+  const has_actionable_held =
+    derivationHeld ||
+    actionable_file_held > 0 ||
+    (sync.collection.status === 'held' && totalFileHeld === 0)
   const last_success_at = 'last_success_at' in sync ? (sync.last_success_at ?? null) : null
   const pendingSuffix = pending_reviews !== null && pending_reviews > 0 ? ` · 검토 대기 ${pending_reviews}건` : ''
 
@@ -550,13 +610,27 @@ export function buildSyncSummary(
   } else if (pending_reviews !== null && pending_reviews > 0) {
     kind = 'pending_reviews'
     const recentPart = recent_proposed !== null && recent_proposed > 0 ? ` (최근 신규 ${recent_proposed}건)` : ''
-    const heldPart = has_held ? ' · 보류 항목 있음' : ''
+    const heldPart = !has_held
+      ? ''
+      : historical_quarantine_held > 0 && !has_actionable_held
+        ? ` · 보류 항목 있음 (과거 격리 ${historical_quarantine_held}건)`
+        : historical_quarantine_held > 0 && actionable_held > 0
+          ? ` · 보류 항목 있음 (조치 필요 ${actionable_held}건 · 과거 격리 ${historical_quarantine_held}건)`
+          : ' · 보류 항목 있음'
     status_line = `메모리 · 검토 대기 ${pending_reviews}건${recentPart}${heldPart}${waiting} · moonmem review 실행`
-    alert_line = recent_proposed === 0 && !has_held ? null : status_line
+    alert_line = recent_proposed === 0 && !has_actionable_held ? null : status_line
   } else if (has_held) {
     kind = 'held_only'
-    status_line = '메모리 · 보류 항목 확인 필요 · moonmem session sync status 실행'
-    alert_line = status_line
+    if (!has_actionable_held && historical_quarantine_held > 0) {
+      status_line = `메모리 · 보류 항목 있음 (과거 격리 ${historical_quarantine_held}건) · moonmem session sync status 실행`
+      alert_line = null
+    } else if (historical_quarantine_held > 0 && actionable_held > 0) {
+      status_line = `메모리 · 보류 항목 확인 필요 (조치 필요 ${actionable_held}건 · 과거 격리 ${historical_quarantine_held}건) · moonmem session sync status 실행`
+      alert_line = status_line
+    } else {
+      status_line = '메모리 · 보류 항목 확인 필요 · moonmem session sync status 실행'
+      alert_line = status_line
+    }
   } else if (partial > 0 || sync.collection.status === 'partial') {
     kind = 'partial'
     status_line = '메모리 · 수집 대기' + waiting
@@ -579,6 +653,9 @@ export function buildSyncSummary(
     pending_reviews,
     recent_proposed,
     has_held,
+    has_actionable_held,
+    actionable_held,
+    historical_quarantine_held,
     last_success_at
   }
 }

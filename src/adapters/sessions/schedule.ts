@@ -69,13 +69,47 @@ function windows(operation:Operation|'inspect',plan:ReturnType<typeof action>) {
   requireThat(result.status===0,result.status===3?'CONFLICT':'SCHEDULER_UNAVAILABLE',3)
 }
 
-export function inspectSchedule(binding:Binding) {
+export type ScheduleAction=ReturnType<typeof action>
+export type ScheduleInspection=
+  | {registration:'missing'}
+  | {registration:'conflict'}
+  | {registration:'unknown'}
+  | {registration:'matched',state:string,last_run_at:string|null,result:number}
+
+export type ScheduleDiagnosis={
+  internal_approved:boolean
+  target_matches:boolean
+  os:ScheduleInspection
+  aligned:boolean
+  can_unschedule_managed:boolean
+  execution:'NOT_RUN'
+}
+
+export function inspectSchedule(
+  binding:Binding,
+  inspect:(plan:ScheduleAction)=>ScheduleInspection=(plan)=>windows('inspect',plan) as ScheduleInspection
+):ScheduleInspection {
   verifyBinding(binding)
-  return windows('inspect',action(binding))
+  return inspect(action(binding))
+}
+
+export function diagnoseSchedule(
+  binding:Binding,
+  inspect?:(plan:ScheduleAction)=>ScheduleInspection
+):ScheduleDiagnosis {
+  verifyBinding(binding)
+  const saved=loadSyncState(binding)
+  const internal_approved=Boolean(saved?.schedule)
+  const target_matches=saved?.schedule?saved.schedule.target===scheduledTarget(binding):false
+  const os=inspectSchedule(binding,inspect)
+  const aligned=(internal_approved && target_matches && os.registration==='matched') ||
+    (!internal_approved && os.registration==='missing')
+  const can_unschedule_managed=os.registration==='matched' || (os.registration==='missing' && internal_approved)
+  return {internal_approved,target_matches,os,aligned,can_unschedule_managed,execution:'NOT_RUN'}
 }
 
 export function scheduleSync(binding:Binding,operation:Operation,apply?:string,
-  execute:(op:Operation,plan:ReturnType<typeof action>)=>void=windows) {
+  execute:(op:Operation,plan:ScheduleAction)=>void=windows) {
   verifyBinding(binding)
   const saved=operation==='schedule'?activeSync(binding):loadSyncState(binding)
   const plan=action(binding)
@@ -89,8 +123,9 @@ export function scheduleSync(binding:Binding,operation:Operation,apply?:string,
     execute(operation,plan)
     saveSyncState(binding,{...saved,schedule:{target:scheduledTarget(binding),registered_at:new Date().toISOString()}},saved,true)
   } else {
-    if (saved?.schedule) saveSyncState(binding,{...saved,schedule:undefined},saved)
+    // Execute OS unschedule first so conflicting/external OS tasks fail closed without mutating sync-state.json.
     execute(operation,plan)
+    if (saved?.schedule) saveSyncState(binding,{...saved,schedule:undefined},saved)
   }
   return {status:operation==='schedule'?'registered':'unregistered',execution:'NOT_RUN'}
 }

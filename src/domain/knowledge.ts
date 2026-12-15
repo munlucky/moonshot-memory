@@ -333,7 +333,7 @@ export function reviewTask(p: Project, task_id:string, environment?:string) {
   return {project_id:p.binding.project_id,task_id,events,pending}
 }
 
-export function pendingIds(p:Project,task_id:string) {
+export function pendingIds(p:Project,task_id?:string) {
   return groups(p,task_id).pending.map(g=>g.activeNotes[0]!.id)
 }
 

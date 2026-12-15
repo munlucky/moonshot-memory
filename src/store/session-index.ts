@@ -246,7 +246,12 @@ export function restore(p:Project,id:string) {
 const SCOPE_MANIFEST_FILE = /^scope-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i
 
 export function isCollectionMetaFile(file: string): boolean {
-  return file === 'sync-state.json' || file === 'rejected-proposals.json' || SCOPE_MANIFEST_FILE.test(file)
+  return (
+    file === 'sync-state.json' ||
+    file === 'rejected-proposals.json' ||
+    file === 'alert-watermark.json' ||
+    SCOPE_MANIFEST_FILE.test(file)
+  )
 }
 
 export function sessionIds(p:Project) {
