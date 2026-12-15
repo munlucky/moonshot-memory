@@ -21,8 +21,13 @@ export function scheduledTarget(binding:Binding) {
   return inputDigest('scheduled checkout',[action(binding),home(),binding.project_id])
 }
 
+// Task Scheduler stores a local account as 'name' while WindowsIdentity reports 'COMPUTER\name'.
+export const scheduleUserCheck=String.raw`function Test-MoonmemUser([string]$stored,[string]$current) {
+  $stored -eq $current -or ($current.Contains('\') -and $stored -eq $current.Split('\')[-1])
+}`
+
 // Pass all paths as data. Never replace another task or request elevation.
-const script=String.raw`
+const script=scheduleUserCheck+String.raw`
 $ErrorActionPreference='Stop'
 $a=$env:MOONMEM_ACTION | ConvertFrom-Json
 $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -30,7 +35,7 @@ $task=Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $a.name
 if ($task) {
   if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $a.program -or
       $task.Actions[0].Arguments -cne $a.args -or $task.Actions[0].WorkingDirectory -ne $a.cwd -or
-      $task.Principal.UserId -ne $user -or $task.Principal.RunLevel -ne 'Limited') { exit 3 }
+      !(Test-MoonmemUser $task.Principal.UserId $user) -or $task.Principal.RunLevel -ne 'Limited') { exit 3 }
 }
 if ($a.operation -eq 'inspect') {
   if (!$task) { exit 4 }
