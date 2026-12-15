@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import { readFileSync, accessSync, constants } from 'node:fs'
 import { context, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
-import { withProject } from '../store/project.js'
+import { withProject, withReadOnlyProject } from '../store/project.js'
 import { check } from '../domain/check.js'
 import { close, handoff, resume } from '../domain/handoffs.js'
 import { pendingReviews, projectStatus, reviewTask, review, approve, propose } from '../domain/knowledge.js'
@@ -21,13 +21,21 @@ import { rebuildSessions, transaction } from '../store/session-index.js'
 
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
-    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run','diagnose'],
+    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','dry-run','diagnose','summary','quiet'],
     history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
-    status:['environment'], propose:[], review:['task','environment'], approve:['digest'], read:['environment'], recall:['environment']
+    status:['environment','summary','quiet'], propose:[], review:['task','environment'], approve:['digest'], read:['environment'], recall:['environment']
+}
+
+function formatSummary(summary: import('../adapters/sessions/sync-state.js').SyncSummary, quiet?: boolean, json?: boolean) {
+  if (quiet) {
+    if (summary.alert_line === null) return undefined
+    return json ? summary : summary.alert_line
+  }
+  return json ? summary : summary.status_line
 }
 
 const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'serve' || cmd === 'launch') ? cmd : 'unknown')
@@ -47,11 +55,13 @@ function main() {
     remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
     run:{type:'string'}, confirm:{type:'string'},
     json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
-    watch:{type:'string',multiple:true}, head:{type:'string'}, environment:{type:'string'}
+    watch:{type:'string',multiple:true}, head:{type:'string'}, environment:{type:'string'},
+    summary:{type:'boolean'}, quiet:{type:'boolean'}
   }}))
   requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
+  requireThat(!values.quiet || values.summary)
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
   if (cmd === 'setup') {
@@ -69,6 +79,7 @@ function main() {
   if (cmd==='session') {
     const [action,id]=positionals
     requireThat(!values.diagnose || (action==='sync' && id==='status'))
+    requireThat((!values.summary && !values.quiet) || (action==='sync' && id==='status'))
     requireThat(values.scope===undefined || (values.scope && values.host==='agy' &&
       (action==='scan'||action==='import')))
     const {from,limit,digest}=values
@@ -107,8 +118,14 @@ function main() {
           requireThat(!positionals[2] || positionals[2]===binding.binding_id,'UNBOUND',3)
           return import('../adapters/sessions/sync.js').then(({runSync})=>runSync(binding,{},'scheduled'))
         }
-        if (id==='status') return import('../adapters/sessions/sync.js').then(async ({syncStatus})=>{
+        if (id==='status') return import('../adapters/sessions/sync-state.js').then(async ({syncStatus,buildSyncSummary})=>{
           const report=syncStatus(binding)
+          if (values.summary) {
+            requireThat(!values.diagnose)
+            const ro=withReadOnlyProject(binding,p=>projectStatus(p).pending,trace)
+            const pending=ro.index_state==='ready'?ro.result:ro.index_state==='empty'?0:null
+            return formatSummary(buildSyncSummary(report,ro.index_state,pending),values.quiet,values.json)
+          }
           if (!values.diagnose) return report
           const {inspectSchedule}=await import('../adapters/sessions/schedule.js')
           return {...report,schedule:{...report.schedule,...inspectSchedule(binding)}}
@@ -200,10 +217,24 @@ function main() {
   if (cmd === 'resume') return withQuery(binding,p=>resume(p, {...(task !== undefined && {task_id:task}),
         ...(values.run !== undefined && {run_id:values.run}),
         ...(head !== undefined && {handoff_id:head})}, environment),trace)
-  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(({syncStatus})=>{
-    const {approval,collection,derivation,schedule,next}=syncStatus(binding)
-    return {...withProject(binding,p=>projectStatus(p,environment),false,trace),
-      sync:{approval,collection,derivation,schedule,next}}
+  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(({syncStatus,buildSyncSummary})=>{
+    const report=syncStatus(binding)
+    const {approval,collection,derivation,schedule,next}=report
+    const ro=withReadOnlyProject(binding,p=>projectStatus(p,environment),trace)
+    if (values.summary) {
+      const pending=ro.index_state==='ready'?ro.result.pending:ro.index_state==='empty'?0:null
+      return formatSummary(buildSyncSummary(report,ro.index_state,pending),values.quiet,values.json)
+    }
+    const base=ro.index_state==='ready'
+      ? {...ro.result,index_state:ro.index_state}
+      : ro.index_state==='empty'
+        ? {project_id:binding.project_id,binding_id:binding.binding_id,index_state:ro.index_state,
+           sessions:0,events:0,checks:0,comparisons:{matched:0,changed:0,unknown:0},pending:0,
+           open_handoffs:[],episodes:0,approved:0,superseded:0,diagnostics:[]}
+        : {project_id:binding.project_id,binding_id:binding.binding_id,index_state:ro.index_state,
+           sessions:null,events:null,checks:null,comparisons:null,pending:null,
+           open_handoffs:null,episodes:null,approved:null,superseded:null,diagnostics:[]}
+    return {...base,sync:{approval,collection,derivation,schedule,next}}
   })
   return withProject(binding, p => {
     switch (cmd) {
@@ -245,7 +276,10 @@ try {
     const { serve } = await import('../adapters/mcp/server.js')
     await trace.measureAsync('startup', () => serve(process.argv.slice(3)))
   } else if (process.argv[2] === 'launch') trace.measure('service', () => launch(process.argv.slice(3)))
-  else console.log(JSON.stringify(await main()))
+  else {
+    const out = await main()
+    if (out !== undefined) console.log(typeof out === 'string' ? out : JSON.stringify(out))
+  }
   trace.finish(process.exitCode ? 'error' : 'ok')
 } catch (error) {
   const fault = error instanceof Fault ? error : error instanceof SyntaxError ||

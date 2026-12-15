@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, lstatSync
 import { type Context, sessionKey, Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { stage } from './files.js'
-import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, RecallDrift } from './recall-catalog.js'
+import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, changedFolders, RecallDrift } from './recall-catalog.js'
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
 export const sessionDDL = ddl.split('PRAGMA user_version=1;')[1]!
@@ -49,6 +49,11 @@ export function verifySource(root: string, projectId: string, relativePath: stri
   } finally { closeSync(fd) }
 }
 
+export function isSqliteBusy(error: unknown): boolean {
+  const code = (error as { errcode?: number } | null | undefined)?.errcode
+  return typeof code === 'number' && (code === 5 || (code & 0xff) === 5)
+}
+
 export class Project {
   readonly root: string
   readonly db: DatabaseSync
@@ -69,30 +74,71 @@ export class Project {
     this.db = new DatabaseSync(path,{readOnly})
   }
 
-  beginWrite() {
+  beginWrite(busyTimeoutMs = 2000) {
+    const timeout = Math.max(0, Math.floor(busyTimeoutMs))
     const db = this.db
-    db.exec('PRAGMA busy_timeout=2000; PRAGMA foreign_keys=ON')
-    // Concurrent first opens can fail the WAL lock upgrade immediately, bypassing busy_timeout.
-    const deadline = performance.now() + 2000
-    for (;;) {
-      try {
-        db.exec('PRAGMA journal_mode=WAL')
-        break
-      } catch (error) {
-        const remaining = Math.floor(deadline - performance.now())
-        if ((error as {errcode?:number}).errcode !== 5 || remaining <= 0) throw error
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.min(10,remaining))
-        db.exec('PRAGMA busy_timeout=' + remaining)
+    db.exec(`PRAGMA busy_timeout=${timeout}; PRAGMA foreign_keys=ON`)
+    const currentMode = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
+    if (currentMode !== 'wal') {
+      // Concurrent first opens can fail the WAL lock upgrade immediately, bypassing busy_timeout.
+      const deadline = performance.now() + timeout
+      for (;;) {
+        try {
+          db.exec('PRAGMA journal_mode=WAL')
+          break
+        } catch (error) {
+          const remaining = Math.floor(deadline - performance.now())
+          if (!isSqliteBusy(error) || remaining <= 0) throw error
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(10, remaining))
+          db.exec('PRAGMA busy_timeout=' + remaining)
+        }
       }
     }
-    db.exec('PRAGMA busy_timeout=2000; BEGIN IMMEDIATE')
+    db.exec(`PRAGMA busy_timeout=${timeout}; BEGIN IMMEDIATE`)
     const version = db.prepare('PRAGMA user_version').get()!.user_version
     requireThat(version === 0 || version === 1, 'VERSION_CONFLICT', 3)
     if (version === 0) db.exec(ddl)
   }
 
-  sync(rebuild: boolean) {
-    this.beginWrite()
+  sync(rebuild: boolean, busyTimeoutMs = 2000) {
+    this.beginWrite(busyTimeoutMs)
+    this.scan(rebuild)
+  }
+
+  // Hydrate only specific records when source_dirs is clean; fall back to full scan otherwise.
+  syncFast(ids: Iterable<string>, busyTimeoutMs = 2000): boolean {
+    this.beginWrite(busyTimeoutMs)
+    const hasMarks = !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_dirs'").get()
+    const coverage = this.db.prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable').get()!
+    if (hasMarks && coverage.docs === coverage.searchable) {
+      try {
+        if (changedFolders(this.db, this.root).length === 0) {
+          const marks = directoryMarks(this.root)
+          this.entries.clear()
+          this.superseded.clear()
+          this.diagnostics.length = 0
+          const lookupDoc = this.db.prepare('SELECT id, relative_path, digest FROM docs WHERE id=?')
+          const isSuperseded = this.db.prepare("SELECT 1 FROM refs WHERE relation='supersedes' AND dst=?")
+          for (const id of new Set(ids)) {
+            const row = lookupDoc.get(id)
+            if (!row) continue
+            const entry = verifySource(this.root, this.binding.project_id, String(row.relative_path), String(row.digest))
+            if (entry.record.id !== id) throw new RecallDrift()
+            this.entries.set(id, entry)
+            if (entry.record.kind === 'wiki' && isSuperseded.get(id)) this.superseded.add(id)
+          }
+          this.marks = marks
+          return true
+        }
+      } catch (error) {
+        if (!(error instanceof RecallDrift)) throw error
+      }
+    }
+    this.scan(false)
+    return false
+  }
+
+  rescan(rebuild = false) {
     this.scan(rebuild)
   }
 
@@ -327,13 +373,154 @@ export class Project {
   }
 }
 
-export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild = false,
-  trace?: import('../diagnostics/timing.js').Timing): T {
+export type IndexHealth = 'empty' | 'ready' | 'stale' | 'recovery_required'
+export type ReadOnlyProjectResult<T> =
+  | { index_state: 'ready'; result: T }
+  | { index_state: 'empty' | 'stale' | 'recovery_required'; result?: undefined }
+
+function hasV1RecordFiles(root: string): boolean {
+  for (const folder of Object.values(folders)) {
+    const dir = join(root, folder)
+    const stat = lstatSync(dir, { throwIfNoEntry: false })
+    if (!stat) continue
+    if (!stat.isDirectory()) return true
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.endsWith(extension(folder))) return true
+    }
+  }
+  return false
+}
+
+function hasSessionSegmentFiles(root: string): boolean {
+  const dir = join(root, 'sessions')
+  const stat = lstatSync(dir, { throwIfNoEntry: false })
+  if (!stat) return false
+  if (!stat.isDirectory()) return true
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.endsWith('.tmp')) continue
+    if (!entry.isDirectory()) return true
+    for (const file of readdirSync(join(dir, entry.name), { withFileTypes: true })) {
+      if (file.name.endsWith('.jsonl')) return true
+    }
+  }
+  return false
+}
+
+function hasJsonFiles(dir: string, ignore?: string): boolean {
+  const stat = lstatSync(dir, { throwIfNoEntry: false })
+  if (!stat) return false
+  if (!stat.isDirectory()) return true
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.endsWith('.tmp') || (ignore && entry.name === ignore)) continue
+    if (entry.name.endsWith('.json')) return true
+  }
+  return false
+}
+
+function hasAnySourceFiles(root: string): boolean {
+  return (
+    hasV1RecordFiles(root) ||
+    hasSessionSegmentFiles(root) ||
+    hasJsonFiles(join(root, 'episodes')) ||
+    hasJsonFiles(join(root, 'session-links')) ||
+    hasJsonFiles(join(root, 'collection'), 'sync-state.json')
+  )
+}
+
+export function withReadOnlyProject<T>(
+  binding: Binding,
+  action: (p: Project) => T,
+  trace?: import('../diagnostics/timing.js').Timing
+): ReadOnlyProjectResult<T> {
+  const root = join(home(), 'projects', binding.project_id)
+  const rootStat = lstatSync(root, { throwIfNoEntry: false })
+  if (!rootStat) return { index_state: 'empty' }
+  requireThat(rootStat.isDirectory(), 'INVALID_STORE', 4)
+
+  const dbPath = join(root, 'index.sqlite')
+  const dbStat = lstatSync(dbPath, { throwIfNoEntry: false })
+  if (!dbStat) {
+    return { index_state: hasAnySourceFiles(root) ? 'recovery_required' : 'empty' }
+  }
+  if (!dbStat.isFile()) return { index_state: 'recovery_required' }
+
+  for (const folder of Object.values(folders)) {
+    const stat = lstatSync(join(root, folder), { throwIfNoEntry: false })
+    if (!stat || !stat.isDirectory()) return { index_state: 'stale' }
+  }
+
+  let reader: Project | undefined
+  try {
+    let state: IndexHealth
+    try {
+      const open = () => new Project(binding, true)
+      reader = trace ? trace.measure('open', open) : open()
+      const opened = reader
+      const probe = (): IndexHealth => {
+        opened.db.exec('PRAGMA busy_timeout=2000; BEGIN')
+        const version = opened.db.prepare('PRAGMA user_version').get()?.user_version
+        if (version === 0) return hasAnySourceFiles(root) ? 'recovery_required' : 'empty'
+        requireThat(version === 1, 'VERSION_CONFLICT', 3)
+
+        const coverage = opened.db
+          .prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable')
+          .get()!
+        if (coverage.docs !== coverage.searchable) return 'stale'
+
+        const hasTable = (name: string) =>
+          !!opened.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
+
+        if (hasTable('source_dirs')) {
+          if (changedFolders(opened.db, opened.root).length > 0) return 'stale'
+        } else if (Number(coverage.docs) > 0 || hasV1RecordFiles(root)) {
+          return 'stale'
+        }
+
+        const segCount = hasTable('session_segments')
+          ? Number(opened.db.prepare('SELECT count(*) n FROM session_segments').get()!.n)
+          : 0
+        if (segCount === 0 && hasSessionSegmentFiles(root)) return 'stale'
+
+        const epCount = hasTable('episodes')
+          ? Number(opened.db.prepare('SELECT count(*) n FROM episodes').get()!.n)
+          : 0
+        if (epCount === 0 && hasJsonFiles(join(root, 'episodes'))) return 'stale'
+
+        const rows = opened.db.prepare('SELECT id, relative_path, digest FROM docs').all()
+        for (const row of rows) {
+          const entry = verifySource(opened.root, binding.project_id, String(row.relative_path), String(row.digest))
+          if (entry.record.id !== String(row.id)) throw new RecallDrift()
+          opened.entries.set(entry.record.id, entry)
+          if (entry.record.kind === 'wiki') {
+            for (const ref of entry.record.refs) {
+              if (ref.relation === 'supersedes') opened.superseded.add(ref.dst)
+            }
+          }
+        }
+        return 'ready'
+      }
+      state = trace ? trace.measure('reconcile', probe) : probe()
+    } catch (error) {
+      if (error instanceof RecallDrift) return { index_state: 'stale' }
+      if (error instanceof Fault) throw error
+      if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
+      return { index_state: 'recovery_required' }
+    }
+    if (state !== 'ready') return { index_state: state }
+    const result = trace ? trace.measure('service', () => action(reader!)) : action(reader!)
+    return { index_state: 'ready', result }
+  } finally {
+    reader?.db.close()
+  }
+}
+
+export function withProjectFast<T>(binding: Binding, ids: Iterable<string> | undefined, action: (p: Project) => T,
+  trace?: import('../diagnostics/timing.js').Timing, busyTimeoutMs = 2000): T {
   let project: Project | undefined
   try {
     const open = () => new Project(binding)
     const opened = project = trace ? trace.measure('open', open) : open()
-    const sync = () => opened.sync(rebuild)
+    const sync = () => ids !== undefined ? opened.syncFast(ids, busyTimeoutMs) : opened.sync(false, busyTimeoutMs)
     if (trace) trace.measure('reconcile', sync)
     else sync()
     const result = trace ? trace.measure('service', () => action(opened)) : action(opened)
@@ -344,7 +531,31 @@ export function withProject<T>(binding: Binding, action: (p: Project) => T, rebu
   } catch (error) {
     if (project?.published) throw new Fault('INDEX_PENDING', 4, project.published)
     if (error instanceof Fault) throw error
-    if ((error as {errcode?: number}).errcode === 5) throw new Fault('BUSY', 4)
+    if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
+    throw new Fault('STORE_ERROR', 4)
+  } finally {
+    project?.db.close()
+  }
+}
+
+export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild = false,
+  trace?: import('../diagnostics/timing.js').Timing, busyTimeoutMs = 2000): T {
+  let project: Project | undefined
+  try {
+    const open = () => new Project(binding)
+    const opened = project = trace ? trace.measure('open', open) : open()
+    const sync = () => opened.sync(rebuild, busyTimeoutMs)
+    if (trace) trace.measure('reconcile', sync)
+    else sync()
+    const result = trace ? trace.measure('service', () => action(opened)) : action(opened)
+    const commit = () => opened.commit()
+    if (trace) trace.measure('commit', commit)
+    else commit()
+    return result
+  } catch (error) {
+    if (project?.published) throw new Fault('INDEX_PENDING', 4, project.published)
+    if (error instanceof Fault) throw error
+    if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
     throw new Fault('STORE_ERROR', 4)
   } finally {
     project?.db.close()

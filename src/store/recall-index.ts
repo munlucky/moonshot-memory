@@ -3,7 +3,8 @@ import type { Timing } from '../diagnostics/timing.js'
 import { type RecordV1 } from '../domain/records.js'
 import type { Binding } from './bindings.js'
 import { changedFolders, pathDelta, RecallDrift, saveMarks } from './recall-catalog.js'
-import { Project, verifySource, withProject, type Entry } from './project.js'
+import { Project, verifySource, withProject, withReadOnlyProject, type Entry, type IndexHealth, type ReadOnlyProjectResult } from './project.js'
+export { withReadOnlyProject, type IndexHealth, type ReadOnlyProjectResult }
 
 export type RecallView = {
   readonly binding: Binding

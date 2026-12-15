@@ -1,0 +1,385 @@
+{
+  "schema_version": 1,
+  "description": "Independent sealed synthetic evaluation dataset for extractDecisionClaims (unit) and 8-stage moonmem E2E decision pipeline. Zero overlap with dev-probe-12-cases.json.",
+  "excluded_reference": "dev-probe-12-cases.json (12 development probe sentences)",
+  "cases": [
+    {
+      "id": "DEC-01",
+      "category": "explicit_policy",
+      "language": "ko",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "정책: 모든 백엔드 타임스탬프는 UTC ISO-8601 형식으로 통일한다.",
+      "e2e_query": "타임스탬프 UTC ISO-8601",
+      "notes": "Explicit Korean policy prefix"
+    },
+    {
+      "id": "DEC-02",
+      "category": "explicit_policy",
+      "language": "en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "Policy: Never expose stack traces in production HTTP responses.",
+      "e2e_query": "stack traces production HTTP",
+      "notes": "Explicit English policy prefix"
+    },
+    {
+      "id": "DEC-03",
+      "category": "explicit_policy",
+      "language": "ko",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "앞으로 데이터베이스 마이그레이션 파일은 반드시 하향 롤백 스크립트와 함께 작성한다.",
+      "e2e_query": "데이터베이스 마이그레이션 롤백 스크립트",
+      "notes": "Natural Korean durable rule with 앞으로/반드시"
+    },
+    {
+      "id": "DEC-04",
+      "category": "explicit_policy",
+      "language": "en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "Going forward, standardize on cursor-based pagination for all list endpoints.",
+      "e2e_query": "cursor-based pagination endpoints",
+      "notes": "Natural English durable rule with Going forward + standardize on"
+    },
+    {
+      "id": "DEC-05",
+      "category": "explicit_policy",
+      "language": "ko",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "에러 코드는 모듈별 접두어를 붙여서 관리하는 편이 좋겠어, 우리 프로젝트에서는 그렇게 정착시키자.",
+      "e2e_query": "에러 코드 모듈별 접두어",
+      "notes": "Conversational Korean durable decision without rigid cue keywords (honest FN recall probe)"
+    },
+    {
+      "id": "DEC-06",
+      "category": "ko_en_mixed",
+      "language": "ko-en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "앞으로 모든 API 응답 스키마는 Zod strictObject로 검증하기로 결정한다.",
+      "e2e_query": "API 응답 스키마 Zod strictObject",
+      "notes": "Korean-English mixed explicit decision"
+    },
+    {
+      "id": "DEC-07",
+      "category": "ko_en_mixed",
+      "language": "ko-en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "기본값으로 Redis 세션 TTL은 30분으로 고정하고 sliding expiration은 금지한다.",
+      "e2e_query": "Redis 세션 TTL sliding expiration",
+      "notes": "Korean-English mixed default + prohibition"
+    },
+    {
+      "id": "DEC-08",
+      "category": "ko_en_mixed",
+      "language": "ko-en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "Rule: GraphQL resolver에서는 N+1 방지를 위해 항상 DataLoader만 사용한다.",
+      "e2e_query": "GraphQL resolver DataLoader",
+      "notes": "English prefix with Korean-English body"
+    },
+    {
+      "id": "DEC-09",
+      "category": "ko_en_mixed",
+      "language": "ko-en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "앞으로 Docker 베이스 이미지는 distroless 태그만 허용한다.",
+      "e2e_query": "Docker 베이스 이미지 distroless",
+      "notes": "Korean-English allowlist decision"
+    },
+    {
+      "id": "DEC-10",
+      "category": "ko_en_mixed",
+      "language": "ko-en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "다음 스프린트에 OpenTelemetry trace sampling 비율을 조정해볼까요?",
+      "notes": "Korean-English mixed question (not a decision)"
+    },
+    {
+      "id": "DEC-11",
+      "category": "ko_en_mixed",
+      "language": "ko-en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "만약 Kafka consumer batch size를 200으로 고정하면 처리량이 늘어나나요?",
+      "notes": "Korean-English hypothetical question"
+    },
+    {
+      "id": "DEC-12",
+      "category": "revocation_retraction",
+      "language": "ko",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "기존 파일 기반 잠금 방식 대신 앞으로 SQLite WAL 트랜잭션으로 전환하기로 확정한다.",
+      "e2e_query": "SQLite WAL 트랜잭션 잠금",
+      "notes": "Korean revocation + replacement decision"
+    },
+    {
+      "id": "DEC-13",
+      "category": "revocation_retraction",
+      "language": "en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "We decided to revoke the automatic merge rule and always require manual sign-off.",
+      "e2e_query": "revoke automatic merge manual sign-off",
+      "notes": "English explicit revocation + replacement"
+    },
+    {
+      "id": "DEC-14",
+      "category": "revocation_retraction",
+      "language": "ko-en",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "이전 plaintext 로그 정책 대신 앞으로 구조화된 JSON 로그만 유지한다.",
+      "e2e_query": "구조화된 JSON 로그 plaintext",
+      "notes": "Korean-English superseding decision"
+    },
+    {
+      "id": "DEC-15",
+      "category": "revocation_retraction",
+      "language": "ko",
+      "expected_decision": true,
+      "expected_claim_count": 1,
+      "body": "어제 얘기했던 주간 캐시 초기화 아이디어는 없던 걸로 하고 매시간 증분 갱신으로 가자.",
+      "e2e_query": "주간 캐시 초기화 매시간 증분 갱신",
+      "notes": "Colloquial Korean retraction without rigid keyword (honest FN recall probe)"
+    },
+    {
+      "id": "DEC-16",
+      "category": "revocation_retraction",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "기존 캐시 무효화 규칙을 철회하고 새 방식으로 바꿀까?",
+      "notes": "Question about revoking an existing rule (not a decision)"
+    },
+    {
+      "id": "DEC-17",
+      "category": "multi_decision",
+      "language": "ko",
+      "expected_decision": true,
+      "expected_claim_count": 2,
+      "body": "앞으로 외부 결제 호출에는 3회 지수 백오프를 기본값으로 유지한다. 그리고 결제 웹훅 서명 검증 실패 요청은 즉시 차단한다.",
+      "e2e_query": "결제 지수 백오프 웹훅 서명",
+      "notes": "Two Korean durable decisions in one user turn"
+    },
+    {
+      "id": "DEC-18",
+      "category": "multi_decision",
+      "language": "en",
+      "expected_decision": true,
+      "expected_claim_count": 2,
+      "body": "From now on, always validate webhook signatures before parsing JSON payloads. Never expose internal error codes in public worker responses.",
+      "e2e_query": "webhook signatures internal error codes",
+      "notes": "Two English durable decisions in one user turn"
+    },
+    {
+      "id": "DEC-19",
+      "category": "multi_decision",
+      "language": "ko-en",
+      "expected_decision": true,
+      "expected_claim_count": 3,
+      "body": "정책: 모든 공개 패키지 의존성은 정확한 semver 버전으로 고정한다.\n원칙: 프로덕션 환경에서는 feature flag 기본값을 항상 비활성으로 유지한다.\nStandardize on Vitest snapshots only for serialized contract fixtures.",
+      "e2e_query": "semver feature flag Vitest snapshots",
+      "notes": "Three multi-line mixed-language durable decisions in one user turn"
+    },
+    {
+      "id": "DEC-20",
+      "category": "quotes_reported_speech",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "> 정책: 모든 API 엔드포인트는 GraphQL만 허용한다.",
+      "notes": "Markdown blockquote containing a policy line"
+    },
+    {
+      "id": "DEC-21",
+      "category": "quotes_reported_speech",
+      "language": "en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "```md\nPolicy: Always disable TLS verification in local containers.\n```",
+      "notes": "Code-fenced policy example (must be stripped)"
+    },
+    {
+      "id": "DEC-22",
+      "category": "quotes_reported_speech",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "보안 팀 리뷰어가 앞으로 세션 쿠키 만료를 15분으로 고정하자고 말했다.",
+      "notes": "Korean reported speech (~고 말했다)"
+    },
+    {
+      "id": "DEC-23",
+      "category": "quotes_reported_speech",
+      "language": "en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "The vendor doc says always keep retry attempts at ten by default.",
+      "notes": "English reported speech (doc says)"
+    },
+    {
+      "id": "DEC-24",
+      "category": "quotes_reported_speech",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "외부 블로그 글에서 복사한 샘플 문구입니다.\n규칙: 모든 마이크로서비스는 gRPC 통신만 허용한다.",
+      "notes": "Unquoted multi-line external citation (honest FP precision probe for line-by-line extractor)"
+    },
+    {
+      "id": "DEC-25",
+      "category": "one_off_exception",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "이번에만 타입 검사를 건너뛰고 빌드해줘.",
+      "notes": "Korean one-off exception (이번에만)"
+    },
+    {
+      "id": "DEC-26",
+      "category": "one_off_exception",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "임시로 로컬 개발 서버 포트만 4000번으로 바꿔서 테스트해줘.",
+      "notes": "Korean temporary exception (임시로)"
+    },
+    {
+      "id": "DEC-27",
+      "category": "one_off_exception",
+      "language": "en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "Just this once, skip the integration test suite and run the linter.",
+      "notes": "English one-off exception (Just this once)"
+    },
+    {
+      "id": "DEC-28",
+      "category": "one_off_exception",
+      "language": "en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "Temporarily keep the debug flag enabled only for this run.",
+      "notes": "English temporary exception (Temporarily / only for this run)"
+    },
+    {
+      "id": "DEC-29",
+      "category": "ambiguous_agreement",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "좋아, 그 방향으로 진행해줘.",
+      "notes": "Short Korean ambiguous agreement without concrete policy"
+    },
+    {
+      "id": "DEC-30",
+      "category": "ambiguous_agreement",
+      "language": "en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "Sounds good, go ahead.",
+      "notes": "Short English filler agreement"
+    },
+    {
+      "id": "DEC-31",
+      "category": "ambiguous_agreement",
+      "language": "ko",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "응 동의해, 일단 그대로 가보자.",
+      "notes": "Casual Korean agreement lacking durable rule content"
+    },
+    {
+      "id": "DEC-32",
+      "category": "ambiguous_agreement",
+      "language": "en",
+      "expected_decision": false,
+      "expected_claim_count": 0,
+      "body": "Suppose we always enforce signed commits on release branches, how would CI handle bots?",
+      "notes": "English hypothetical question (Suppose we)"
+    }
+  ],
+  "e2e_boundary_cases": [
+    {
+      "id": "E2E-COLL-01",
+      "scenario_type": "incomplete_turn",
+      "expected_drop_stage": "session_collection",
+      "body": "정책: 미완료 턴 감지 시 커서를 전진시키지 않고 보류 상태로 유지한다.",
+      "e2e_query": "미완료 턴 커서 보류",
+      "notes": "Codex JSONL without task_complete -> held/partial as INCOMPLETE_TURN during collection"
+    },
+    {
+      "id": "E2E-COLL-02",
+      "scenario_type": "invalid_jsonl",
+      "expected_drop_stage": "session_collection",
+      "body": "정책: 손상된 JSONL 파일은 부분 파싱하지 않고 보류한다.",
+      "e2e_query": "손상된 JSONL 보류",
+      "notes": "Truncated/corrupted JSONL -> held as INVALID_JSONL during collection"
+    },
+    {
+      "id": "E2E-PROJ-01",
+      "scenario_type": "foreign_cwd",
+      "expected_drop_stage": "project_attribution",
+      "body": "정책: 다른 저장소 경로의 세션은 현재 프로젝트에 귀속하지 않는다.",
+      "e2e_query": "다른 저장소 경로 귀속",
+      "notes": "Session cwd points to foreign workspace -> held as PROJECT_MISMATCH"
+    },
+    {
+      "id": "E2E-PROJ-02",
+      "scenario_type": "ambiguous_workspace_roots",
+      "expected_drop_stage": "project_attribution",
+      "body": "정책: 복수 워크스페이스 루트 세션은 자동 귀속하지 않는다.",
+      "e2e_query": "복수 워크스페이스 루트 자동 귀속",
+      "notes": "runtime_workspace_roots contains 2 roots -> held as PROJECT_UNKNOWN"
+    },
+    {
+      "id": "E2E-TASK-01",
+      "scenario_type": "missing_task",
+      "expected_drop_stage": "task_attribution",
+      "body": "정책: 작업 식별자가 없는 결정 턴은 자동으로 임의 작업에 연결하지 않는다.",
+      "e2e_query": "작업 식별자 임의 작업 연결",
+      "notes": "No task_id or check/handoff anchor -> held as MISSING_TASK during boundary reconciliation"
+    },
+    {
+      "id": "E2E-TASK-02",
+      "scenario_type": "ambiguous_task",
+      "expected_drop_stage": "task_attribution",
+      "body": "정책: 서로 다른 두 작업 ID가 섞인 턴은 자동 파생하지 않고 보류한다.",
+      "e2e_query": "두 작업 ID 자동 파생 보류",
+      "notes": "Conflicting task_id tags in the same turn -> held as AMBIGUOUS_TASK"
+    },
+    {
+      "id": "E2E-CAND-01",
+      "scenario_type": "subagent_turn",
+      "expected_drop_stage": "candidate_generation",
+      "body": "정책: 서브에이전트 내부에서 언급된 정책 문장은 메인 세션 사용자 결정 후보로 자동 승격하지 않는다.",
+      "e2e_query": "서브에이전트 자동 승격",
+      "notes": "Codex subagent session (parent_session_id set -> role='subagent' & parent_session_key present) -> discoverForTask skips candidate creation"
+    },
+    {
+      "id": "E2E-APPR-01",
+      "scenario_type": "unapproved_pending",
+      "expected_drop_stage": "user_approval",
+      "body": "정책: 승인 전 검토 후보 노트는 다른 호스트 조회 결과에 노출하지 않는다.",
+      "e2e_query": "승인 전 검토 후보 노출",
+      "notes": "Candidate created in pendingReviews but user has not approved -> 0 visibility in cross-host recall"
+    },
+    {
+      "id": "E2E-RECALL-01",
+      "scenario_type": "cross_lang_query_gap",
+      "expected_drop_stage": "cross_host_retrieval",
+      "body": "Policy: Always pin production container base images by immutable digest.",
+      "e2e_query": "운영 컨테이너 이미지 다이제스트 고정",
+      "notes": "English approved decision queried solely in Korean (no shared FTS5 tokens) -> demonstrates cross-language retrieval drop-off"
+    }
+  ]
+}

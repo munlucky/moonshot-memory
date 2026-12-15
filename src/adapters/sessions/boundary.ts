@@ -27,12 +27,22 @@ export type SessionTerminalHint = {
   archived: boolean
 }
 
+export type BoundaryStage =
+  | 'before_boundary_pending'
+  | 'before_episode_commit'
+  | 'before_boundary_confirm'
+  | 'before_proposal_commit'
+
 export type BoundaryOptions = {
   idleMs?: number
   now?: number
   sessionKeys?: string[]
   terminalBySession?: Map<string, SessionTerminalHint>
   dryRun?: boolean
+  checkApproval?: () => void
+  busyTimeoutMs?: number
+  abortOnBusy?: boolean
+  onStage?: (stage: BoundaryStage) => void
 }
 
 export type RecoveredBoundaryEvent = {
@@ -444,25 +454,42 @@ function evidenceInRange(b: DetectedBoundary, firstSeq: number, lastSeq: number,
   return [...set].sort()
 }
 
+const APPROVAL_ABORT_CODES = new Set([
+  'SYNC_PAUSED',
+  'SYNC_DISABLED',
+  'SYNC_STATE_CHANGED',
+  'SCOPE_CHANGED',
+  'UNBOUND',
+  'SCHEDULE_DISABLED'
+])
+
+function shouldAbortBoundary(error: unknown, abortOnBusy: boolean): boolean {
+  if (!(error instanceof Fault)) return false
+  if (APPROVAL_ABORT_CODES.has(error.code)) return true
+  return abortOnBusy && error.code === 'BUSY'
+}
+
 function applyDeriveChunked(
   binding: Binding,
   taskId: string,
   ranges: Array<{ session_key: string, first_seq: number, last_seq: number }>,
-  evidenceIds: string[]
+  evidenceIds: string[],
+  options?: { checkApproval?: () => void, busyTimeoutMs?: number, beforeCommit?: () => void }
 ) {
   let totalProcessed = 0
   let episode_id: string | undefined
+  const readOpts = options?.busyTimeoutMs !== undefined ? { busyTimeoutMs: options.busyTimeoutMs } : undefined
   if (!ranges.length) {
-    const preview = derive(binding, taskId, {})
-    const res = derive(binding, taskId, {}, preview.digest)
+    const preview = derive(binding, taskId, {}, undefined, readOpts)
+    const res = derive(binding, taskId, {}, preview.digest, options)
     return { processed: res.processed, episode_id: res.episode_id }
   }
   const uniqueIds = [...new Set(evidenceIds)].sort()
   for (let i = 0; i < uniqueIds.length; i += 12) {
     const chunk = uniqueIds.slice(i, i + 12)
     const input = { ranges, evidence_ids: chunk }
-    const preview = derive(binding, taskId, input)
-    const res = derive(binding, taskId, input, preview.digest)
+    const preview = derive(binding, taskId, input, undefined, readOpts)
+    const res = derive(binding, taskId, input, preview.digest, options)
     totalProcessed += res.processed
     episode_id = res.episode_id
   }
@@ -476,6 +503,10 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
   requireThat(Number.isFinite(idleMs) && idleMs > 0)
   const now = options.now ?? Date.now()
   const dryRun = !!options.dryRun
+  const busyTimeoutMs = options.busyTimeoutMs ?? 2000
+  const abortOnBusy = !!options.abortOnBusy
+  const checkApproval = options.checkApproval
+  const onStage = options.onStage
 
   const report: BoundaryRecoveryReport = {
     recovered: 0,
@@ -491,13 +522,25 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
   const dbPath = join(home(), 'projects', binding.project_id, 'index.sqlite')
   if (!existsSync(dbPath)) return report
 
-  const scans: SessionScan[] = transaction(binding, false, p => {
+  const rawScans = transaction(binding, false, p => {
     const hasSessionTables = !!p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()
-    if (!hasSessionTables) return []
+    if (!hasSessionTables) return { catalog: undefined as ProjectLinkCatalog | undefined, items: [] as Array<{
+      session_key: string
+      events: SessionEvent[]
+      existingLinks: SessionLinkRecord[]
+      hint: SessionTerminalHint
+      pending: BoundaryEntry[]
+    }> }
 
     const catalog = loadLinkCatalog(p)
     const allIds = options.sessionKeys ? [...new Set(options.sessionKeys)] : [...sessionIds(p)].sort()
-    const out: SessionScan[] = []
+    const items: Array<{
+      session_key: string
+      events: SessionEvent[]
+      existingLinks: SessionLinkRecord[]
+      hint: SessionTerminalHint
+      pending: BoundaryEntry[]
+    }> = []
 
     for (const sk of allIds) {
       const s = state(p, sk)
@@ -509,12 +552,27 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
         terminal: s.host !== 'agy' && (s.parser?.finished ?? true),
         archived: s.cursor?.format === 'zstd'
       }
-      const { held, detected, skipped_no_evidence } = detectSessionBoundaries(events, sk, catalog, hint, idleMs, now)
       const pending = (s.boundaries ?? []).filter(b => b.status === 'pending')
-      out.push({ session_key: sk, pending, held, detected, skipped_no_evidence, existingLinks })
+      items.push({ session_key: sk, events, existingLinks, hint, pending })
     }
-    return out
-  })
+    return { catalog, items }
+  }, busyTimeoutMs)
+
+  const scans: SessionScan[] = rawScans.catalog
+    ? rawScans.items.map(item => {
+        const { held, detected, skipped_no_evidence } = detectSessionBoundaries(
+          item.events, item.session_key, rawScans.catalog!, item.hint, idleMs, now
+        )
+        return {
+          session_key: item.session_key,
+          pending: item.pending,
+          held,
+          detected,
+          skipped_no_evidence,
+          existingLinks: item.existingLinks
+        }
+      })
+    : []
 
   // Revisit committed links even if a previous process stopped after L2 publication.
   const linked = new Map<string, RecoveredBoundaryEvent>()
@@ -574,7 +632,11 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
         continue
       }
       try {
-        const res = applyDeriveChunked(binding, link.task_id, [], [])
+        const res = applyDeriveChunked(binding, link.task_id, [], [], {
+          checkApproval,
+          busyTimeoutMs,
+          beforeCommit: () => onStage?.('before_episode_commit')
+        })
         report.recovered++
         report.events.push({
           session_key: scan.session_key,
@@ -586,6 +648,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
           processed: res.processed
         })
       } catch (error) {
+        if (shouldAbortBoundary(error, abortOnBusy)) throw error
         report.failed.push({
           session_key: scan.session_key,
           task_id: link.task_id,
@@ -602,7 +665,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
       const currentLinks = transaction(binding, false, p => ({
         episodeId: episodeId(p, b.task_id),
         links: sessionLinksSummary(p, scan.session_key)
-      }))
+      }), busyTimeoutMs)
 
       // Cross-task overlap check: never overwrite or merge into another task's range.
       const foreignOverlap = currentLinks.links.some(
@@ -645,6 +708,10 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
             last_seq: b.last_seq,
             evidence_ids: b.evidence_ids,
             episode_id: currentLinks.episodeId
+          }, {
+            checkApproval,
+            busyTimeoutMs,
+            beforeCommit: () => onStage?.('before_boundary_confirm')
           })
         }
         continue
@@ -674,11 +741,20 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
         last_seq: b.fromPending ? b.last_seq : targetLast,
         evidence_ids: b.fromPending ? b.evidence_ids : evidenceInRange(b, targetFirst, targetLast, true)
       }
-      recordPendingBoundary(binding, scan.session_key, pendingEntry)
+      recordPendingBoundary(binding, scan.session_key, pendingEntry, {
+        checkApproval,
+        busyTimeoutMs,
+        beforeCommit: () => onStage?.('before_boundary_pending')
+      })
 
       try {
         let processed = 0
         let derivedEpisodeId: string | undefined = currentLinks.episodeId
+        const deriveOpts = {
+          checkApproval,
+          busyTimeoutMs,
+          beforeCommit: () => onStage?.('before_episode_commit')
+        }
         for (const r of uncovered) {
           const evIds = evidenceInRange(b, r.first_seq, r.last_seq, true)
           if (!evIds.length) continue
@@ -686,7 +762,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
             session_key: scan.session_key,
             first_seq: r.first_seq,
             last_seq: r.last_seq
-          }], evIds)
+          }], evIds, deriveOpts)
           processed += res.processed
           derivedEpisodeId = res.episode_id ?? derivedEpisodeId
         }
@@ -695,18 +771,22 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
             session_key: scan.session_key,
             first_seq: link.first_seq,
             last_seq: link.last_seq
-          }], missing)
+          }], missing, deriveOpts)
           processed += res.processed
           derivedEpisodeId = res.episode_id ?? derivedEpisodeId
         }
         if (!uncovered.length && !linkUpdates.length && needsEpisodeRepair) {
-          const res = applyDeriveChunked(binding, b.task_id, [], [])
+          const res = applyDeriveChunked(binding, b.task_id, [], [], deriveOpts)
           processed += res.processed
           derivedEpisodeId = res.episode_id ?? derivedEpisodeId
         }
         confirmBoundary(binding, scan.session_key, {
           ...pendingEntry,
           episode_id: derivedEpisodeId
+        }, {
+          checkApproval,
+          busyTimeoutMs,
+          beforeCommit: () => onStage?.('before_boundary_confirm')
         })
         report.recovered++
         report.events.push({
@@ -719,6 +799,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
           processed
         })
       } catch (error) {
+        if (shouldAbortBoundary(error, abortOnBusy)) throw error
         report.failed.push({
           session_key: scan.session_key,
           task_id: b.task_id,
@@ -739,11 +820,16 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     const ranges = linkedTask ? [] : [{ session_key, first_seq, last_seq }]
     const input = { discover: true, ranges }
     try {
-      const preview = derive(binding, task_id, input)
+      const preview = derive(binding, task_id, input, undefined, { busyTimeoutMs })
       if (!preview.proposal_ids?.length) return
-      const result = derive(binding, task_id, input, preview.digest)
+      const result = derive(binding, task_id, input, preview.digest, {
+        checkApproval,
+        busyTimeoutMs,
+        beforeCommit: () => onStage?.('before_proposal_commit')
+      })
       report.proposal_ids.push(...(result.proposal_ids ?? []))
     } catch (error) {
+      if (shouldAbortBoundary(error, abortOnBusy)) throw error
       report.failed.push({ session_key, task_id, first_seq, last_seq, boundary,
         code: error instanceof Fault ? error.code : 'DISCOVERY_FAILED' })
     }

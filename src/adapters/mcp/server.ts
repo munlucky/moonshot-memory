@@ -4,12 +4,12 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import { Ajv2020 } from 'ajv/dist/2020.js'
-import { catalog, Fault, requireThat } from '../../domain/records.js'
+import { catalog, Fault, requestId, requireThat } from '../../domain/records.js'
 import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
 import { read, recall } from '../../retrieval/query.js'
 import { forServer } from '../../store/bindings.js'
-import { withProject, type Project } from '../../store/project.js'
+import { withProject, withProjectFast, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
 import { withQuery, type RecallView } from '../../store/recall-index.js'
 
@@ -20,6 +20,18 @@ const queries = new Map<string, (p:RecallView,data:unknown) => Record<string,unk
   ['memory_resume',resume],
   ['memory_read',read], ['memory_recall',recall]
 ])
+
+function proposeFastIds(projectId: string, data: unknown): string[] | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined
+  const d = data as Record<string, unknown>
+  if (d.event !== undefined) return undefined
+  if (typeof d.request_id !== 'string' || !d.request_id) return undefined
+  if (d.target_id !== undefined && typeof d.target_id !== 'string') return undefined
+  if (!Array.isArray(d.evidence_ids) || !d.evidence_ids.every(x => typeof x === 'string')) return undefined
+  const ids = [requestId(projectId, 'memory_propose', d.request_id), ...d.evidence_ids]
+  if (typeof d.target_id === 'string') ids.push(d.target_id)
+  return ids
+}
 
 // Only the isolated research entry supplies an observer. Never serialize its inputs.
 type Observer = (name:string, input:unknown, result?:Record<string,unknown>)=>Observation
@@ -111,7 +123,9 @@ export async function serve(args: string[], observe?: Observer) {
       }
       const structuredContent = inspect ? validate(inspect(binding,data)) : query
         ? withQuery(binding,p=>validate(query(p,data)),trace)
-        : withProject(binding,p=>validate(service!(p,data)),false,trace)
+        : params.name === 'memory_propose'
+          ? withProjectFast(binding,proposeFastIds(binding.project_id,data),p=>validate(service!(p,data)),trace)
+          : withProject(binding,p=>validate(service!(p,data)),false,trace)
       const response = trace.measure('response', () => ({structuredContent,content:[{type:'text' as const,text:JSON.stringify(structuredContent)}]}))
       finish(structuredContent)
       return response
