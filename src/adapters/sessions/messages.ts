@@ -80,8 +80,10 @@ export class Messages {
           r.is_error===true||object(r.response).error?'failed':r.is_error===false?'passed':'unknown')
       } else if (!hasResult && row.type!=='tool_result' && piece.body) t.message(at,role,piece.body,origin)
     }
+    // Preserve Qwen main completion rule (text-only assistant reply without tool calls/results);
+    // qwen_subagents stays behind the NOT_OBSERVED conservative terminal-turn gate in decision.ts.
     t.finished=row.type==='assistant' && (message.stop_reason==='end_turn' ||
-      this.host==='qwen' && pieces.some(piece=>piece.body) && !pieces.some(piece=>piece.call))
+      this.host==='qwen' && !hasResult && pieces.some(piece=>piece.body) && !pieces.some(piece=>piece.call))
   }
 
   result(allowEmpty=false) {
@@ -93,6 +95,6 @@ export class Messages {
       ...(this.parentKey?{parent_session_key:this.parentKey}:{}),
       child:this.child,unknown_parent:this.unknownParent,finished:t.finished,...snap
     }:undefined
-    return {...result,unknownParent:this.unknownParent,parser}
+    return {...result,child:this.child,unknownParent:this.unknownParent,parser}
   }
 }

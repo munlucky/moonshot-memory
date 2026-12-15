@@ -7,6 +7,7 @@ import { importSession } from '../../store/sessions.js'
 import { discover, type Candidate } from './discover.js'
 import { readSource } from './read.js'
 import { agyCopyReason, agyPath, agyScopeBlocks } from './agy-scope.js'
+import { decideCollection } from './decision.js'
 import { localKey } from '../../domain/session.js'
 
 export const ROLLOUT_PROJECTS = [
@@ -69,12 +70,20 @@ async function inspect(binding:Binding,item:Candidate) {
   const data=await checked(binding,item)
   const {batch,report}=data
   const parents=new Set(batch.events.map(e=>e.parent_session_id))
-  if ((item.host==='qwen'||item.host==='claude') && batch.events.some(e=>e.parent_session_id))
+  if ((item.host==='qwen'||item.host==='claude') && (data.child || batch.events.some(e=>e.parent_session_id)))
     item.source=item.host+'_subagents'
   const copy:Copy={item,report,scope:origin(item,data),content:inputDigest('events',batch.events),
     session_key:data.session_key,digest:data.sourceDigest}
-  if (data.unknownParent || parents.size>1 || (batch.session_id && parents.has(batch.session_id))) copy.reason='PARENT_UNKNOWN'
-  else if (item.host!=='agy' && !report.terminal_turn) copy.reason='INCOMPLETE_TURN'
+  const unknownParent=data.unknownParent || parents.size>1 || Boolean(batch.session_id && parents.has(batch.session_id))
+  const decision=decideCollection({
+    host:item.host,
+    child:data.child || item.source===item.host+'_subagents',
+    unknownParent,
+    pendingBytes:report.pending_bytes,
+    terminalTurn:report.terminal_turn,
+    validEventCount:report.events
+  })
+  if (!decision.canStore) copy.reason=decision.reason??'INCOMPLETE_TURN'
   else {
     try {copy.plan=importSession(binding,batch,copy.scope)}
     catch (error) {
@@ -126,6 +135,11 @@ export async function batchSources(binding:Binding,manifest:string,ids?:string[]
   const sources=Object.fromEntries(RECONCILIATION_SOURCES.map(s=>[s,counts()]))
   const totals=counts()
   for (const item of candidates) {
+    if (item.sidecar) {
+      files.push({host:item.host,source:item.source,file_key:item.file_key,bytes:item.bytes,
+        reason:item.reason,sidecar:true as const})
+      continue
+    }
     let copy:Copy|undefined
     if (!item.reason) {
       try {copy=await inspect(binding,item)}
@@ -245,7 +259,7 @@ export function buildReconciliationRows(initial:BatchReport,rerun?:BatchReport) 
     const reasons=new Set<string>()
     if (initial.blocked[source]) reasons.add(initial.blocked[source])
     for (const f of initial.files) {
-      if (f.source===source && (!f.session_key || f.host==='agy') && f.reason) reasons.add(f.reason)
+      if (f.source===source && !('sidecar' in f && f.sidecar) && (!f.session_key || f.host==='agy') && f.reason) reasons.add(f.reason)
     }
     for (const s of initial.sessions) {
       if (s.source===source && (s.status==='partial'||s.status==='held'||s.status==='excluded') && s.reason) {

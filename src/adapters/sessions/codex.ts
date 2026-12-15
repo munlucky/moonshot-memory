@@ -1,7 +1,8 @@
+import { isAbsolute } from 'node:path'
 import { Fault, requireThat } from '../../domain/records.js'
 import { localKey, type ParserContext } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
-import { checkRoot, fields, identifier, object, text, Transcript, type Row } from './transcript.js'
+import { checkRoot, fields, identifier, matchesBindingRoot, object, text, Transcript, type Row } from './transcript.js'
 
 // The host repeats its question and internal routing ID alongside the user's reply.
 function replyBody(body:string) {
@@ -48,10 +49,21 @@ export class Codex {
     const t=this.transcript, p=object(row.payload), at=row.timestamp
     this.order++
     if (row.type==='session_meta' || row.type==='turn_context') {
-      checkRoot(t.binding,p.cwd)
-      if (p.runtime_workspace_roots!==undefined) {
-        requireThat(Array.isArray(p.runtime_workspace_roots) && p.runtime_workspace_roots.length===1,'PROJECT_UNKNOWN')
-        checkRoot(t.binding,p.runtime_workspace_roots[0])
+      const roots=p.runtime_workspace_roots
+      if (roots!==undefined) {
+        if (Array.isArray(roots) && roots.length>1 &&
+            (matchesBindingRoot(t.binding,p.cwd) || roots.some(r=>matchesBindingRoot(t.binding,r)))) {
+          throw new Fault('MULTI_WORKSPACE_ROOTS')
+        }
+        checkRoot(t.binding,p.cwd)
+        requireThat(Array.isArray(roots),'PROJECT_UNKNOWN')
+        requireThat(roots.length<=1,'MULTI_WORKSPACE_ROOTS')
+        requireThat(roots.length===1,'PROJECT_UNKNOWN')
+        const singleRoot=text(roots[0])
+        requireThat(singleRoot && isAbsolute(singleRoot),'PROJECT_UNKNOWN')
+        requireThat(matchesBindingRoot(t.binding,singleRoot),'PROJECT_CONFLICT')
+      } else {
+        checkRoot(t.binding,p.cwd)
       }
       if (row.type==='turn_context') {requireThat(this.meta,'PROJECT_UNKNOWN');return}
       requireThat(!this.meta,'MIXED_SESSION')

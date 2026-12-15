@@ -13,6 +13,8 @@ import {
 import { confirmBoundary, recordPendingBoundary, sameBoundaryKey } from './boundary-state.js'
 export { confirmBoundary, recordPendingBoundary } from './boundary-state.js'
 import { episodeId, sessionLinksSummary, type SessionLinkRecord } from '../../store/session-links.js'
+import { resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from './decision.js'
+import { loadSyncState, type SyncState } from './sync-state.js'
 
 export const DEFAULT_IDLE_MS = 30 * 60 * 1000
 
@@ -486,16 +488,39 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
       pending: BoundaryEntry[]
     }> = []
 
+    let syncStateLoaded = false
+    let syncState: SyncState | undefined
+    const readSyncedTerminalReason = (sk: string, s: State): string | undefined => {
+      if (!syncStateLoaded) {
+        syncStateLoaded = true
+        try { syncState = loadSyncState(binding) } catch { syncState = undefined }
+      }
+      if (!syncState) return undefined
+      for (const tf of Object.values(syncState.files)) {
+        if (tf.session_key !== sk || tf.status !== 'synced' || tf.reason !== TERMINAL_CONFIRMED_REASON) continue
+        if (tf.cursor && s.cursor &&
+            (tf.cursor.position !== s.cursor.position || tf.cursor.fingerprint !== s.cursor.fingerprint)) {
+          continue
+        }
+        return TERMINAL_CONFIRMED_REASON
+      }
+      return undefined
+    }
+
     for (const sk of allIds) {
       const s = state(p, sk)
       if (!s || s.excluded || s.dirty || !s.count) continue
       if (count(p, sk) !== s.count) continue
       const events = readAllSessionEvents(p, s)
       const existingLinks = sessionLinksSummary(p, sk)
-      const hint = options.terminalBySession?.get(sk) ?? {
-        terminal: s.host !== 'agy' && (s.parser?.finished ?? true),
-        archived: s.cursor?.format === 'zstd'
-      }
+      const child = s.parser?.child ?? events.some(e => Boolean(e.parent_session_key) || e.role === 'subagent')
+      const hint = options.terminalBySession?.get(sk) ?? resolveTerminalHint({
+        host: s.host,
+        child,
+        parser: s.parser,
+        archived: s.cursor?.format === 'zstd',
+        reason: s.host === 'claude' && child && !s.parser ? readSyncedTerminalReason(sk, s) : undefined
+      })
       const pending = (s.boundaries ?? []).filter(b => b.status === 'pending')
       items.push({ session_key: sk, events, existingLinks, hint, pending })
     }

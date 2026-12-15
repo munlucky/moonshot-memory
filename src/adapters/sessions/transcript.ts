@@ -2,7 +2,7 @@ import { isAbsolute, relative } from 'node:path'
 import { realpathSync } from 'node:fs'
 import { Fault, hash, inputDigest, requireThat } from '../../domain/records.js'
 import { localKey, safeMetadata, tool, type ParserContext, type SessionBatch } from '../../domain/session.js'
-import type { Binding } from '../../store/bindings.js'
+import { classifyPathAttribution, type Binding } from '../../store/bindings.js'
 
 export type Row=Record<string,unknown>
 export type Event=SessionBatch['events'][number]
@@ -20,12 +20,22 @@ export function identifier(value:unknown) {
   requireThat(id && id.length<=512,'MISSING_ID')
   return id
 }
-export function checkRoot(binding:Binding,cwd:unknown) {
+export function matchesBindingRoot(binding:Binding,cwd:unknown) {
   const path=text(cwd)
-  requireThat(path && isAbsolute(path),'PROJECT_UNKNOWN')
-  let canonical:string
-  try {canonical=realpathSync.native(path)} catch {throw new Fault('PROJECT_UNKNOWN')}
-  requireThat(!relative(binding.root,canonical),'PROJECT_MISMATCH')
+  if (!path || !isAbsolute(path)) return false
+  try {return !relative(binding.root,realpathSync.native(path))} catch {return false}
+}
+const faultPaths=new WeakMap<Fault,string>()
+export function faultPath(error:unknown):string|undefined {
+  return error instanceof Fault ? faultPaths.get(error) : undefined
+}
+export function checkRoot(binding:Binding,cwd:unknown) {
+  const reason=classifyPathAttribution(binding,cwd)
+  if (reason!=='MATCHED') {
+    const err=new Fault(reason)
+    if (typeof cwd==='string' && cwd.length) faultPaths.set(err,cwd)
+    throw err
+  }
 }
 
 export class Transcript {

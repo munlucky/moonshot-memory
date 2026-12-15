@@ -1,10 +1,12 @@
-import { resolve } from 'node:path'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { clearText, task, type ParserContext, type SessionBatch } from '../../domain/session.js'
-import { current, type Binding } from '../../store/bindings.js'
+import { current, home, listSiblingWorktrees, loadBindingHistory, normalizeAttributionPath, type Binding } from '../../store/bindings.js'
 import { derive, evidence } from '../../store/episodes.js'
+import { stage } from '../../store/files.js'
 import { RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { transaction } from '../../store/session-index.js'
 import { advanceCursor, checkpoint, checkStoredPrefix, importSession, previewSession, storeSession, type PreviewOverlay } from '../../store/sessions.js'
@@ -14,6 +16,8 @@ import { reconcileAgy } from './agy-sync.js'
 import { scheduledTarget } from './schedule.js'
 export { enableSync, syncStatus, pauseSync, disableSync } from './sync-state.js'
 import { readIncremental, readSource, type IncrementalCheckpoint } from './read.js'
+import { decideCollection, resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from './decision.js'
+import { faultPath } from './transcript.js'
 import {
   confirmBoundary, reconcileBoundaries, recordPendingBoundary,
   type BoundaryStage, type HeldRange, type BoundaryFailure, type RecoveredBoundaryEvent, type SessionTerminalHint
@@ -31,6 +35,7 @@ export type SyncStage =
 
 export type SyncHooks = {
   onStage?: (stage: SyncStage) => void
+  onFileRead?: (path: string, bytes: number) => void
 }
 
 const integer=z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative())
@@ -48,6 +53,122 @@ const runOptions=z.union([
   z.strictObject({source:z.string().min(1).optional(),dryRun:z.boolean().optional(),
     idleMs:z.number().int().positive().optional(),now:z.number().int().positive().optional()})
 ])
+
+const fastPathEntrySchema=z.strictObject({
+  reason:z.enum([
+    'CWD_DELETED_UNKNOWN',
+    'PROJECT_MISMATCH',
+    'CWD_SIBLING_WORKTREE_APPROVED',
+    'CWD_SIBLING_WORKTREE_UNAPPROVED'
+  ]),
+  mark:z.string(),
+  cwd:z.string().optional(),
+  canonical_cwd:z.string().optional(),
+  git_mark:z.string().optional(),
+  history_fingerprint:z.string().optional(),
+  worktree_fingerprint:z.string().optional(),
+  approval_stamp:z.string()
+})
+type FastPathEntry=z.infer<typeof fastPathEntrySchema>
+
+const fastPathCacheSchema=z.strictObject({
+  schema_version:z.literal(1),
+  project_id:uuid,
+  binding_id:uuid,
+  entries:z.record(z.string(),fastPathEntrySchema)
+})
+
+function fastPathCachePath(binding:Binding) {
+  return join(home(),'projects',binding.project_id,'fastpath-'+binding.binding_id+'.json')
+}
+
+function loadFastPathCache(binding:Binding):Record<string,FastPathEntry> {
+  const path=fastPathCachePath(binding)
+  const stat=lstatSync(path,{throwIfNoEntry:false})
+  if (!stat || !stat.isFile() || stat.nlink!==1) return {}
+  try {
+    const parsed=fastPathCacheSchema.parse(JSON.parse(readFileSync(path,'utf8')))
+    if (parsed.project_id!==binding.project_id || parsed.binding_id!==binding.binding_id) return {}
+    return parsed.entries
+  } catch {
+    return {}
+  }
+}
+
+function saveFastPathCache(binding:Binding,entries:Record<string,FastPathEntry>) {
+  const projectDir=join(home(),'projects',binding.project_id)
+  if (!lstatSync(projectDir,{throwIfNoEntry:false})) {
+    mkdirSync(projectDir,{recursive:true,mode:0o700})
+  }
+  const path=fastPathCachePath(binding)
+  const payload=JSON.stringify(fastPathCacheSchema.parse({
+    schema_version:1,
+    project_id:binding.project_id,
+    binding_id:binding.binding_id,
+    entries
+  }))+'\n'
+  renameSync(stage(path,payload),path)
+}
+
+function statMark(path:string):string {
+  const stat=lstatSync(path,{bigint:true,throwIfNoEntry:false})
+  if (!stat) return ''
+  const kind=stat.isSymbolicLink()?'L':stat.isDirectory()?'D':'F'
+  return `${kind}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
+}
+
+type AttributionContext={
+  approvalStamp:string
+  historyFingerprint:string
+  worktreeFingerprint:string
+}
+
+function computeAttributionContext(binding:Binding,saved:SyncState):AttributionContext {
+  const history=loadBindingHistory(binding)
+  const approvalStamp=inputDigest('fastpath approval',[
+    saved.manifest_path??null,
+    saved.manifest_digest??null,
+    saved.scope_digest??null,
+    saved.agy_support??null
+  ])
+  const rootGitMark=statMark(join(binding.root,'.git'))
+  const historyFingerprint=inputDigest('fastpath history',[
+    binding.binding_id,
+    binding.project_id,
+    normalizeAttributionPath(binding.root),
+    binding.git??null,
+    rootGitMark,
+    [...history.current_roots].sort(),
+    [...history.current_relay_paths].sort(),
+    [...history.other_roots].sort(),
+    [...history.other_relay_paths].sort(),
+    [...history.overlapping_paths].sort()
+  ])
+  const siblings=listSiblingWorktrees(binding).map(s=>({
+    root:normalizeAttributionPath(s.root),
+    binding_id:s.binding_id??null,
+    approved:s.approved,
+    conflict:s.conflict,
+    git_mark:statMark(join(s.root,'.git'))
+  }))
+  const worktreeFingerprint=inputDigest('fastpath worktrees',[
+    historyFingerprint,
+    siblings
+  ])
+  return {approvalStamp,historyFingerprint,worktreeFingerprint}
+}
+
+function isCachedExistingPathValid(cached:FastPathEntry):boolean {
+  if (!cached.cwd) return true
+  if (!cached.canonical_cwd) return false
+  try {
+    const liveCanonical=realpathSync.native(cached.cwd)
+    if (normalizeAttributionPath(liveCanonical)!==normalizeAttributionPath(cached.canonical_cwd)) return false
+    return statMark(join(liveCanonical,'.git'))===(cached.git_mark??'')
+  } catch {
+    return false
+  }
+}
 
 function candidatePriority(source:string) {
   if (source==='codex_jsonl' || source==='claude' || source==='qwen') return 0
@@ -106,6 +227,11 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
     const sources=emptySources(saved.entries,blocked,saved.sources)
     const syncedSessionsBySource=new Map<string,Set<string>>()
     const partialSessionsBySource=new Map<string,Set<string>>()
+    const observedTerminalByFile=new Map<string,boolean>()
+    const priorFastPath=loadFastPathCache(binding)
+    const nextFastPath:Record<string,FastPathEntry>={}
+    let attributionCtx:AttributionContext|undefined
+    const getAttributionCtx=()=>(attributionCtx??=computeAttributionContext(binding,saved))
     let cycleAdded=0,cycleDeferred=0,cycleHeld=0,cycleExcluded=0,cycleUnchanged=0
 
     const recordSourceSession=(bucket:Map<string,Set<string>>,source:string,sessionKey:string)=>{
@@ -204,6 +330,18 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       if (item.host==='agy') continue
       const prior=saved.files[item.file_key]
       const srcStats=sources[item.source]!
+      if (item.sidecar) {
+        if (prior && prior.status==='excluded' && prior.reason==='SIDECAR_META_JSON' && prior.mark===item.mark) {
+          nextFiles[item.file_key]=prior
+        } else {
+          nextFiles[item.file_key]={
+            file_key:item.file_key,host:item.host,source:item.source,mark:item.mark,
+            status:'excluded',reason:item.reason??'SIDECAR_META_JSON'
+          }
+        }
+        cycleExcluded++
+        continue
+      }
       if (!item.unavailable) srcStats.files++
 
       if (item.reason) {
@@ -246,6 +384,70 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         }
       }
 
+      // Fast path 1b: user-excluded session with unchanged mark -> verify still excluded, 0 bytes read.
+      if (prior && prior.status==='excluded' && prior.reason==='EXCLUDED' && prior.mark===item.mark && prior.session_key) {
+        let sessionState:ReturnType<typeof checkpoint>
+        try {
+          sessionState=checkpoint(binding,prior.session_key,busyTimeoutMs)
+        } catch (error) {
+          if (scheduled && error instanceof Fault && error.code==='BUSY') {
+            cycleDeferred++
+            srcStats.last_error='CONTENTION_YIELD'
+            nextFiles[item.file_key]={...prior,status:'partial',reason:'CONTENTION_YIELD'}
+            recordSourceSession(partialSessionsBySource,prior.source,prior.session_key)
+            collectionYielded=true
+            break
+          }
+          throw error
+        }
+        if (sessionState?.excluded) {
+          if (prior.source!==item.source && sources[prior.source]) {
+            srcStats.files--
+            sources[prior.source]!.files++
+          }
+          nextFiles[item.file_key]=prior
+          cycleExcluded++
+          continue
+        }
+      }
+
+      // Fast path 1c: CWD_DELETED_UNKNOWN quarantine skip under verified safe conditions -> 0 bytes read.
+      if (prior && prior.status==='held' && prior.reason==='CWD_DELETED_UNKNOWN' && prior.mark===item.mark) {
+        const cached=priorFastPath[item.file_key]
+        if (cached && cached.reason==='CWD_DELETED_UNKNOWN' && cached.mark===item.mark && cached.cwd) {
+          const ctx=getAttributionCtx()
+          if (cached.history_fingerprint===ctx.historyFingerprint &&
+              cached.approval_stamp===ctx.approvalStamp &&
+              !lstatSync(cached.cwd,{throwIfNoEntry:false})) {
+            nextFiles[item.file_key]=prior
+            nextFastPath[item.file_key]=cached
+            cycleHeld++
+            srcStats.held_files++
+            srcStats.last_error=prior.reason
+            continue
+          }
+        }
+      }
+
+      // Fast path 1d: PROJECT_MISMATCH / CWD_SIBLING_WORKTREE_* skip only when live worktree/approval fingerprint matches -> 0 bytes read.
+      if (prior && prior.status==='excluded' &&
+          (prior.reason==='PROJECT_MISMATCH' || prior.reason==='CWD_SIBLING_WORKTREE_APPROVED' ||
+           prior.reason==='CWD_SIBLING_WORKTREE_UNAPPROVED') &&
+          prior.mark===item.mark) {
+        const cached=priorFastPath[item.file_key]
+        if (cached && cached.reason===prior.reason && cached.mark===item.mark) {
+          const ctx=getAttributionCtx()
+          if (cached.worktree_fingerprint===ctx.worktreeFingerprint &&
+              cached.approval_stamp===ctx.approvalStamp &&
+              isCachedExistingPathValid(cached)) {
+            nextFiles[item.file_key]=prior
+            nextFastPath[item.file_key]=cached
+            cycleExcluded++
+            continue
+          }
+        }
+      }
+
       // Fast path 2: plain JSONL with verified persisted checkpoint + parser context.
       let incCheckpoint:IncrementalCheckpoint|undefined
       const isCompressed=/\.jsonl\.zst$/i.test(item.path)
@@ -281,7 +483,8 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       let readError:Fault|undefined
       for (let attempt=0;attempt<2;attempt++) {
         try {
-          result=await readIncremental(binding,item.host,item.path,incCheckpoint)
+          result=await readIncremental(binding,item.host,item.path,incCheckpoint,
+            hooks?.onFileRead ? bytes=>hooks.onFileRead!(item.path,bytes) : undefined)
           readError=undefined
           break
         } catch (error) {
@@ -299,11 +502,36 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
 
       if (readError || !result) {
         const code=readError?.code??'SOURCE_READ_FAILED'
-        // Shared host roots routinely contain sessions from other projects.
-        if (code==='PROJECT_MISMATCH') {
+        const observedCwd=faultPath(readError)
+        // Shared host roots routinely contain sessions from other projects or sibling checkouts.
+        // Sibling checkouts are excluded without propagating consent across bindings.
+        if (code==='PROJECT_MISMATCH' || code==='CWD_SIBLING_WORKTREE_APPROVED' ||
+            code==='CWD_SIBLING_WORKTREE_UNAPPROVED') {
           cycleExcluded++
           nextFiles[item.file_key]={file_key:item.file_key,host:item.host,source:item.source,
             mark:item.mark,status:'excluded',reason:code}
+          const ctx=getAttributionCtx()
+          if (observedCwd) {
+            try {
+              const canonicalCwd=realpathSync.native(observedCwd)
+              nextFastPath[item.file_key]={
+                reason:code,
+                mark:item.mark,
+                cwd:observedCwd,
+                canonical_cwd:canonicalCwd,
+                git_mark:statMark(join(canonicalCwd,'.git')),
+                worktree_fingerprint:ctx.worktreeFingerprint,
+                approval_stamp:ctx.approvalStamp
+              }
+            } catch { /* do not cache if path vanished mid-read */ }
+          } else if (code==='PROJECT_MISMATCH') {
+            nextFastPath[item.file_key]={
+              reason:code,
+              mark:item.mark,
+              worktree_fingerprint:ctx.worktreeFingerprint,
+              approval_stamp:ctx.approvalStamp
+            }
+          }
           continue
         }
         if (code==='SOURCE_CHANGED' && readError?.exit===2) {
@@ -322,6 +550,16 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
           ...(prior??{}),file_key:item.file_key,host:item.host,source:item.source,
           mark:item.mark,status:'held',reason:code
         }
+        if (code==='CWD_DELETED_UNKNOWN' && observedCwd && !lstatSync(observedCwd,{throwIfNoEntry:false})) {
+          const ctx=getAttributionCtx()
+          nextFastPath[item.file_key]={
+            reason:'CWD_DELETED_UNKNOWN',
+            mark:item.mark,
+            cwd:observedCwd,
+            history_fingerprint:ctx.historyFingerprint,
+            approval_stamp:ctx.approvalStamp
+          }
+        }
         continue
       }
 
@@ -336,7 +574,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       // Subagent classification refinement (same rule as batch.ts).
       let sourceCategory=item.source
       if ((item.host==='claude'||item.host==='qwen') &&
-          (result.parser?.child || result.batch?.events.some(e=>e.parent_session_id||e.parent_session_key))) {
+          (result.child || result.parser?.child || result.batch?.events.some(e=>e.parent_session_id||e.parent_session_key))) {
         sourceCategory=item.host+'_subagents'
         if (sourceCategory!==item.source) {
           srcStats.files--
@@ -345,18 +583,29 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       }
       const catStats=sources[sourceCategory]!
 
-      if (result.unknownParent) {
-        cycleHeld++
-        catStats.held_files++
-        catStats.last_error='PARENT_UNKNOWN'
-        nextFiles[item.file_key]={
-          ...(prior??{}),file_key:item.file_key,host:item.host,source:sourceCategory,
-          mark:item.mark,session_key:result.session_key,status:'held',reason:'PARENT_UNKNOWN'
-        }
-        continue
-      }
+      const isChild=result.child || sourceCategory===item.host+'_subagents'
+      const hasPriorCursor=Boolean(prior?.cursor && result.cursor.format==='jsonl')
+      const decision=decideCollection({
+        host:item.host,
+        child:isChild,
+        unknownParent:result.unknownParent,
+        pendingBytes:result.report.pending_bytes,
+        terminalTurn:result.report.terminal_turn,
+        validEventCount:result.report.events,
+        hasPriorCursor
+      })
 
-      if (!result.report.terminal_turn) {
+      if (!decision.canStore && !decision.canAdvanceCursor) {
+        if (decision.reason==='PARENT_UNKNOWN' || decision.reason==='NO_PUBLIC_EVENTS') {
+          cycleHeld++
+          catStats.held_files++
+          catStats.last_error=decision.reason
+          nextFiles[item.file_key]={
+            ...(prior??{}),file_key:item.file_key,host:item.host,source:sourceCategory,
+            mark:item.mark,session_key:result.session_key,status:'held',reason:decision.reason
+          }
+          continue
+        }
         cycleDeferred++
         recordSourceSession(partialSessionsBySource,sourceCategory,result.session_key)
         nextFiles[item.file_key]={
@@ -364,7 +613,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
           mark:prior?.mark??item.mark,
           ...(prior?.file_id_hash?{file_id_hash:prior.file_id_hash}:{}),
           session_key:result.session_key,
-          status:'partial',reason:'INCOMPLETE_TURN',
+          status:'partial',reason:decision.reason??'INCOMPLETE_TURN',
           ...(prior?.cursor?{cursor:prior.cursor}:{}),
           ...(prior?.next!==undefined?{next:prior.next}:{}),
           ...(prior?.parser?{parser:prior.parser}:{}),
@@ -377,8 +626,11 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         busyTimeoutMs,
         beforeCommit:()=>hooks?.onStage?.('before_session_commit')
       }
+      const terminalReason=!result.parser && sourceCategory==='claude_subagents' && decision.terminal
+        ? TERMINAL_CONFIRMED_REASON
+        : undefined
       try {
-        if (result.batch) {
+        if (decision.canStore && result.batch) {
           const savedResult=dryRun
             ? previewSession(binding,result.batch,dryRunOverlay)
             : storeSession(binding,result.batch,result.parser,guard,writeOpts)
@@ -395,29 +647,36 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
             if (!dryRun) storedSessions.add(result.session_key)
           }
           const confirmed=dryRun?undefined:checkpoint(binding,result.session_key,busyTimeoutMs)
+          observedTerminalByFile.set(item.file_key,decision.terminal)
           nextFiles[item.file_key]=dryRun
             ? {file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
-                session_key:result.session_key,status:'synced'}
+                session_key:result.session_key,status:'synced',...(terminalReason?{reason:terminalReason}:{})}
             : {
                 file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
                 file_id_hash:result.fileIdHash,session_key:result.session_key,status:'synced',
+                ...(terminalReason?{reason:terminalReason}:{}),
                 cursor:result.cursor,next:confirmed?.next??(result.batch.start+result.batch.events.length),
                 ...(result.cursor.format==='jsonl' && result.parser?{parser:result.parser}:{}),
                 last_synced_at:now
               }
           recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
           if (!dryRun) catStats.last_success_at=now
-        } else if (prior?.cursor && result.cursor.format==='jsonl') {
+        } else if (decision.canAdvanceCursor && prior?.cursor && result.cursor.format==='jsonl') {
           if (!dryRun && result.cursor.position>prior.cursor.position) {
             advanceCursor(binding,result.session_key,prior.cursor.fingerprint,result.cursor,result.parser,guard,writeOpts)
           }
+          observedTerminalByFile.set(item.file_key,decision.terminal)
           nextFiles[item.file_key]=dryRun
             ? {file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
-                session_key:result.session_key,status:'synced'}
+                session_key:result.session_key,status:'synced',...(terminalReason?{reason:terminalReason}:{})}
             : {
-                ...prior,source:sourceCategory,mark:result.mark,file_id_hash:result.fileIdHash,
-                status:'synced',reason:undefined,cursor:result.cursor,
-                ...(result.parser?{parser:result.parser}:{}),last_synced_at:now
+                file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
+                file_id_hash:result.fileIdHash,session_key:result.session_key,status:'synced',
+                ...(terminalReason?{reason:terminalReason}:{}),
+                cursor:result.cursor,
+                ...(prior.next!==undefined?{next:prior.next}:{}),
+                ...(result.parser?{parser:result.parser}:{}),
+                last_synced_at:now
               }
           recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
           if (!dryRun) catStats.last_success_at=now
@@ -468,9 +727,11 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         }
         if (!shrunkSameFile && error.code==='SOURCE_CHANGED' && result.batch && result.batch.start===0 &&
             prefixStatus==='match') {
+          observedTerminalByFile.set(item.file_key,decision.terminal)
           nextFiles[item.file_key]={
             file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
             ...(dryRun?{}:{file_id_hash:result.fileIdHash,last_synced_at:now}),
+            ...(terminalReason?{reason:terminalReason}:{}),
             session_key:result.session_key,status:'synced'
           }
           recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
@@ -516,6 +777,9 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
           manifestProof,
           beforeCommit:()=>hooks?.onStage?.('before_collection_state_save')
         })
+        if (Object.keys(nextFastPath).length>0 || Object.keys(priorFastPath).length>0) {
+          try { saveFastPathCache(binding,nextFastPath) } catch { /* non-critical optimization cache */ }
+        }
       } catch (error) {
         if (scheduled && error instanceof Fault && error.code==='BUSY') {
           finalizeYield(false)
@@ -528,12 +792,27 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
     const terminalBySession=new Map<string,SessionTerminalHint>()
     for (const tf of Object.values(nextFiles)) {
       if (!tf.session_key) continue
-      const archived=tf.source.includes('archive') || tf.source.endsWith('_zst')
       const prev=terminalBySession.get(tf.session_key)
       if (tf.status==='synced') {
-        terminalBySession.set(tf.session_key,{terminal:tf.host!=='agy',archived:archived || !!prev?.archived})
+        const hint=resolveTerminalHint({
+          host:tf.host,
+          source:tf.source,
+          status:tf.status,
+          parser:tf.parser,
+          reason:tf.reason,
+          observedTerminal:observedTerminalByFile.get(tf.file_key)
+        })
+        terminalBySession.set(tf.session_key,{
+          terminal:hint.terminal || Boolean(prev?.terminal),
+          archived:hint.archived || Boolean(prev?.archived)
+        })
       } else if (tf.status==='partial' && !prev) {
-        terminalBySession.set(tf.session_key,{terminal:false,archived:false})
+        terminalBySession.set(tf.session_key,resolveTerminalHint({
+          host:tf.host,
+          source:tf.source,
+          status:tf.status,
+          parser:tf.parser
+        }))
       }
     }
     const derivationGuard=collected?createActiveGuard(binding,collected,manifestProof):undefined
@@ -646,7 +925,15 @@ export async function syncSource(binding:Binding,host:SessionBatch['host'],sourc
   const path=resolve(source)
   const first=await readSource(binding,host,source)
   requireThat(first.batch.cursor.format==='jsonl','UNSUPPORTED_FORMAT')
-  requireThat(first.report.terminal_turn,'INCOMPLETE_TURN',3)
+  const firstDecision=decideCollection({
+    host,
+    child:first.child,
+    unknownParent:first.unknownParent,
+    pendingBytes:first.report.pending_bytes,
+    terminalTurn:first.report.terminal_turn,
+    validEventCount:first.report.events
+  })
+  requireThat(firstDecision.canStore,firstDecision.reason??'INCOMPLETE_TURN',3)
   const checks='boundary' in config ?
     transaction(binding,false,p=>config.ids.map(id=>evidence(p,config.task,id))) : []
   const scope=inputDigest('session sync',[config,path,first.mark,first.sourceDigest,checks])
@@ -704,13 +991,26 @@ export async function syncSource(binding:Binding,host:SessionBatch['host'],sourc
       throw new Fault('SOURCE_CHANGED',3)
     }
     observed=next.mark
-    if (!next.report.terminal_turn) {deferred++;continue}
-    if (next.batch) {
+    const nextDecision=decideCollection({
+      host,
+      child:next.child,
+      unknownParent:next.unknownParent,
+      pendingBytes:next.report.pending_bytes,
+      terminalTurn:next.report.terminal_turn,
+      validEventCount:next.report.events,
+      hasPriorCursor:true
+    })
+    if (!nextDecision.canStore && !nextDecision.canAdvanceCursor) {
+      if (nextDecision.reason==='PARENT_UNKNOWN') throw new Fault('PARENT_UNKNOWN',3)
+      deferred++
+      continue
+    }
+    if (nextDecision.canStore && next.batch) {
       const saved=storeSession(binding,next.batch,next.parser)
       requireThat(saved.status==='stored','EXCLUDED',3)
       added+=saved.added
       prevNext=next.batch.start+next.batch.events.length
-    } else if (next.cursor.position>prevCursor.position) {
+    } else if (nextDecision.canAdvanceCursor && next.cursor.position>prevCursor.position) {
       advanceCursor(binding,plan.session_key,prevCursor.fingerprint,next.cursor,next.parser)
     }
     prevCursor=next.cursor

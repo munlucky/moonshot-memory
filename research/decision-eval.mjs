@@ -561,8 +561,18 @@ export async function evaluateE2EPipeline(dataset) {
       let recalledWikiIds = []
       let readVerified = false
 
+      const PROJECT_REJECTION_REASONS = new Set([
+        'PROJECT_MISMATCH',
+        'PROJECT_UNKNOWN',
+        'MULTI_WORKSPACE_ROOTS',
+        'PROJECT_CONFLICT',
+        'CWD_DELETED_UNKNOWN',
+        'CWD_DELETED_IN_BINDING_HISTORY',
+        'CWD_SIBLING_WORKTREE_APPROVED',
+        'CWD_SIBLING_WORKTREE_UNAPPROVED'
+      ])
       const isProjectRejection = (fileRecord?.status === 'held' || fileRecord?.status === 'excluded') &&
-        (fileRecord.reason === 'PROJECT_MISMATCH' || fileRecord.reason === 'PROJECT_UNKNOWN')
+        PROJECT_REJECTION_REASONS.has(fileRecord.reason)
 
       // Stage 2: Session collection
       if (!fileRecord || (!isProjectRejection && fileRecord.status !== 'synced')) {

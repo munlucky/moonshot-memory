@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, inside } from '../../store/bindings.js'
@@ -16,7 +16,24 @@ export type ScopeEntry=z.infer<typeof scopeSchema>[number]
 type Source=ScopeEntry['source']
 export type Candidate={
   path:string, file_key:string, host:'codex'|'claude'|'qwen'|'agy', source:string,
-  bytes:number, mark:string, reason?:string, unavailable?:boolean, agy?:AgyAccess
+  bytes:number, mark:string, reason?:string, unavailable?:boolean, sidecar?:boolean, agy?:AgyAccess
+}
+
+export function hasPairedClaudeSubagentJsonl(path:string):boolean {
+  const match=/^(.+)\.meta\.json$/i.exec(basename(path))
+  if (!match) return false
+  const pairPath=join(dirname(path),match[1]!+'.jsonl')
+  const stat=lstatSync(pairPath,{bigint:true,throwIfNoEntry:false})
+  if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.nlink!==1n) return false
+  try {
+    return !relative(pairPath,realpathSync.native(pairPath))
+  } catch {
+    return false
+  }
+}
+
+export function isPairedClaudeSubagentMeta(host:Candidate['host'],source:string,path:string):boolean {
+  return host==='claude' && source==='claude_subagents' && hasPairedClaudeSubagentJsonl(path)
 }
 
 function category(kind:Source,path:string) {
@@ -86,6 +103,10 @@ export function discoverEntries(entries:ScopeEntry[]) {
         return
       } else if (!s.isFile() || s.nlink!==1n) item.reason='UNSAFE_SOURCE'
       else if (host==='agy' && !item.agy) item.reason=source==='agy_cli'?agyReasons.cli:agyReasons.app
+      else if (isPairedClaudeSubagentMeta(host,source,path)) {
+        item.sidecar=true
+        item.reason='SIDECAR_META_JSON'
+      }
       else if (!(host==='codex'?/\.jsonl(\.zst)?$/i:/\.jsonl$/i).test(path)) item.reason='UNSUPPORTED_FORMAT'
       else if (!item.bytes) item.reason='EMPTY_SOURCE'
       else if (item.bytes>maxDecoded && !/\.zst$/i.test(path)) item.reason='SOURCE_TOO_LARGE'
