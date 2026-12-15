@@ -31,21 +31,14 @@ function extractDecisionSection(sourceText) {
   return normalized.slice(start, end)
 }
 
-function gitShow(spec) {
-  const res = spawnSync('git', ['show', spec], { encoding: 'utf8', timeout: 10000 })
-  assert.equal(res.status, 0, `git show ${spec} failed: ${res.stderr}`)
-  return res.stdout
-}
-
+// Pin the LF-normalized a891831 bytes so release archives need no Git history.
 test('extractDecisionClaims and its decision regex patterns in episode discovery are unchanged from a891831', () => {
-  const baselineSrc = gitShow(`${BASELINE_COMMIT}:src/store/episodes.ts`)
   const currentSrc = readFileSync(resolve('src/store/episode-discovery.ts'), 'utf8')
 
-  const baselineDecisionBlock = extractDecisionSection(baselineSrc)
   const currentDecisionBlock = extractDecisionSection(currentSrc)
   assert.equal(
-    currentDecisionBlock,
-    baselineDecisionBlock,
+    sha256(currentDecisionBlock),
+    '0ab5e63a1e269ef235ab7335fe1c6f134c4586c3cf885a54cc63111e713157f0',
     `extractDecisionClaims and decision regex patterns must remain byte-for-byte identical to ${BASELINE_COMMIT}`
   )
 
