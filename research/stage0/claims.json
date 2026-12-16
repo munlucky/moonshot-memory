@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "source": "stage0-handwritten-development",
+  "cases": [
+    {
+      "id": "KO-DIRECT", "language": "ko",
+      "body": "앞으로 도서 목록에는 항상 청구기호를 사용한다.",
+      "expected": [
+        {"actor":"user","target":"청구기호","polarity":"affirm","scope":"도서 목록","span":"앞으로 도서 목록에는 항상 청구기호를 사용한다."}
+      ]
+    },
+    {
+      "id": "KO-QUOTE", "language": "ko",
+      "body": "폐기된 지침에서 인용합니다.\n> 앞으로 도서 목록에는 항상 청구기호를 사용한다.",
+      "expected": []
+    },
+    {
+      "id": "KO-NEGATE", "language": "ko",
+      "body": "결정: 열람표에 좌석 번호를 인쇄하지 않는다.",
+      "expected": [
+        {"actor":"user","target":"좌석 번호","polarity":"prohibit","scope":"열람표","span":"결정: 열람표에 좌석 번호를 인쇄하지 않는다."}
+      ]
+    },
+    {
+      "id": "KO-REVOKE", "language": "ko",
+      "body": "아까 대출증에 별표 붙이자던 거 없던 걸로 하자.",
+      "expected": [
+        {"actor":"user","target":"별표","polarity":"revoke","scope":"대출증","span":"아까 대출증에 별표 붙이자던 거 없던 걸로 하자."}
+      ]
+    },
+    {
+      "id": "KO-MULTI", "language": "ko",
+      "body": "규칙: 반납표에는 날짜를 표시한다. 예약표에는 시간을 적는다.",
+      "expected": [
+        {"actor":"user","target":"날짜","polarity":"affirm","scope":"반납표","span":"규칙: 반납표에는 날짜를 표시한다."},
+        {"actor":"user","target":"시간","polarity":"affirm","scope":"예약표","span":"예약표에는 시간을 적는다."}
+      ]
+    },
+    {
+      "id": "EN-DIRECT", "language": "en",
+      "body": "Always use amber labels in the archive.",
+      "expected": [
+        {"actor":"user","target":"amber labels","polarity":"affirm","scope":"archive","span":"Always use amber labels in the archive."}
+      ]
+    },
+    {
+      "id": "EN-QUOTE", "language": "en",
+      "body": "Excerpt from an obsolete handbook:\nAlways use amber labels in the archive.",
+      "expected": []
+    },
+    {
+      "id": "EN-NEGATE", "language": "en",
+      "body": "Never use green tabs in the catalogue.",
+      "expected": [
+        {"actor":"user","target":"green tabs","polarity":"prohibit","scope":"catalogue","span":"Never use green tabs in the catalogue."}
+      ]
+    },
+    {
+      "id": "EN-REVOKE", "language": "en",
+      "body": "Scratch that idea about gold seals on the envelopes.",
+      "expected": [
+        {"actor":"user","target":"gold seals","polarity":"revoke","scope":"envelopes","span":"Scratch that idea about gold seals on the envelopes."}
+      ]
+    },
+    {
+      "id": "EN-MULTI", "language": "en",
+      "body": "Always keep the shelf index in print.\nPut the aisle map on paper from here on out.",
+      "expected": [
+        {"actor":"user","target":"shelf index","polarity":"affirm","scope":"print","span":"Always keep the shelf index in print."},
+        {"actor":"user","target":"aisle map","polarity":"affirm","scope":"paper","span":"Put the aisle map on paper from here on out."}
+      ]
+    }
+  ]
+}
