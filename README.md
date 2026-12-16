@@ -42,7 +42,18 @@ moonmem check --task T1 --watch fee.cjs --watch-imports -- node test.cjs
 moonmem check --task T1 --watch src/fee.cjs --watch-imports -- node src/fee.cjs
 ```
 
-- JS/JSX/MJS/CJS와 TS/TSX/MTS/CTS에서 상대 문자열 import, re-export, require(), import()를 따라간다. JSON과 직접 지정한 다른 종류의 파일은 내용만 해시한다. 확장자 생략 시 지원하는 파일과 디렉터리 index 중 후보가 하나여야 한다. 소스나 설정을 분석 목적으로 실행하지 않는다.
+Python에서는 신뢰하는 프로젝트 외부 Python 3.10 이상 실행 파일의 절대경로를 지정한다. 아래 PowerShell 예시에서 설치 경로는 자신의 환경에 맞게 바꾼다.
+
+```powershell
+$python = 'C:\Python314\python.exe'
+moonmem check --task T1 --watch main.py --watch-imports --python-executable $python -- $python -B main.py
+```
+
+`main.py`가 `fee.py`를 가져오고 그 안에서 `config.py`를 가져오면 세 파일을 비교한다. `--python-executable`은 .py를 지정한 `check --watch-imports`에서만 쓴다. 실행 파일을 자동으로 찾지 않는다. 상대경로, cmd/bat, 프로젝트 내부 실행 파일과 그곳을 가리키는 링크는 거부한다. 분석기는 `-I -S -B`로 UTF-8 스냅샷의 AST만 읽는다. `--` 뒤의 검사 명령은 별도로 실행하며 그 종료 코드를 반환한다.
+
+- 프로젝트 루트와 명시한 스크립트 디렉터리의 .py 모듈, `__init__.py`가 있는 패키지와 패키지 안의 상대 import를 추적한다. 외부 패키지와 표준 라이브러리 본문은 제외한다. 동적·조건부·star import, namespace 패키지, 모호한 후보는 불완전 처리한다. 실행 중 변경한 검색 경로나 사용자 정의 로더는 정확히 재현할 수 없다.
+- .py 분석 시 경로 누락은 `python_required`, 분석기 실패는 `python_error`, 분석 비용 초과는 `python_limit`으로 표시한다. 탐색당 최대 64회, 호출당 2초, 누적 10초다. 일반 `--watch`와 JS 전용 검사에는 Python이 필요 없다. 같은 이벤트에서 경로 지정 여부나 값이 달라지면 충돌한다. 같은 요청은 분석과 명령을 다시 실행하지 않는다.
+- JS/JSX/MJS/CJS와 TS/TSX/MTS/CTS에서 상대 문자열 import, re-export, require(), import()를 따라간다. JSON과 분석 대상이 아닌 명시 파일은 내용만 해시한다. 확장자 생략 시 지원하는 파일과 디렉터리 index 중 후보가 하나여야 한다. 소스나 설정을 분석 목적으로 실행하지 않는다.
 - `fs`·`node:fs`의 `readFileSync`는 검사 작업 디렉터리 기준의 상대 문자열 리터럴로 지정한 일반 `.json` 파일만 추가한다. 동적 경로, `new URL(...)`, 보호 파일은 불완전 처리한다. 작업 디렉터리를 바꾸거나 래퍼로 읽는 입력은 놓칠 수 있다. 알고 있는 입력은 기본 모드에서 `--watch src/fee.cjs --watch rate.json`처럼 직접 지정할 수 있다. `matched`는 저장한 범위가 일치한다는 뜻이며 현재 성공 여부는 다시 실행해 확인한다.
 - 결과의 `watch_imports.explicit`과 `added`는 실행 전 읽은 명시 파일과 추가 파일이다. `stored`는 실제 SHA-256을 저장한 파일 목록이다. 경로는 프로젝트 루트 기준이다. 같은 이벤트를 재시도하면 `replayed: true`와 저장 목록만 제공하며 명령을 다시 실행하지 않는다.
 - `issues`는 사유별 실행 전후 최대 발생 횟수다. 예를 들어 `missing`은 누락, `ambiguous`는 후보 충돌, `dynamic`은 동적 참조, `blocked`는 보호 경로, `unstable`은 읽기나 실행 전후 상태 불일치를 뜻한다. 링크·중첩 checkout·프로젝트 밖 경로, 조건부 호출, 파싱 실패나 탐색 한도 초과도 불완전한 범위다. 한도는 256파일, 깊이 32, 파일당 1 MiB, 총 8 MiB, 참조 4096개다. 불완전하면 파일 해시를 저장하지 않고 파일 비교는 `unknown`이다.

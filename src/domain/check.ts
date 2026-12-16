@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
-import { relative, resolve, sep, basename } from 'node:path'
+import { relative, resolve, sep, basename, extname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { discoverImports } from './watch-imports.js'
-import { context, inputDigest, requestId, type Context, base, hash, requireThat, type Check, type RelayCheck } from './records.js'
+import { context, inputDigest, requestId, type Context, base, hash, requireThat, Fault, type Check, type RelayCheck } from './records.js'
 import { inside, type Binding } from '../store/bindings.js'
 import { withProject } from '../store/project.js'
 
@@ -45,18 +45,24 @@ export function compare(check: Check | RelayCheck, root: string, environment?: s
 }
 
 export function check(binding: Binding, task: string, paths: string[], command: string[],
-  environment?: string, label = basename(command[0] ?? ''), origin:Context = {}, watchImports = false) {
+  environment?: string, label = basename(command[0] ?? ''), origin:Context = {}, watchImports = false,
+  pythonExecutable?:string) {
   requireThat(command[0] && label && [...label].length <= 1593 && task && [...task].length <= 128)
   requireThat(!environment || /^[a-f0-9]{64}$/.test(environment))
   requireThat(context.safeParse(origin).success)
   requireThat(!watchImports || (paths.length && paths.every(p=>p.length > 0)))
+  requireThat(pythonExecutable === undefined || (watchImports && paths.some(p=>extname(p)==='.py')))
   const root = binding.root
   const id = origin.event ? requestId(binding.project_id,'check',inputDigest('event',origin.event)) : undefined
   const command_digest = id ? inputDigest('check',{task,paths,command,environment,label,origin,cwd:process.cwd(),
-    ...(watchImports ? {watch_imports:true} : {})}) : undefined
+    ...(watchImports ? {watch_imports:true} : {}),
+    ...(pythonExecutable !== undefined ? {python_executable:pythonExecutable} : {})}) : undefined
   function result(record:Check, discovery?:ReturnType<typeof discoverImports>) {
     return {evidence_id:record.id,observed:record.observed,exit_code:record.exit_code,
       ...compare(record,root,environment),
+      ...(discovery?.issues.python_required && {reason:'Python 의존성 분석에 --python-executable 절대경로 필요'}),
+      ...(discovery?.issues.python_error && {reason:'Python 분석기 실행 실패'}),
+      ...(discovery?.issues.python_limit && {reason:'Python 분석 한도 초과'}),
       ...(watchImports ? {watch_imports:{
         replayed:!discovery, stored:record.watched.map(w=>w.path),
         ...(discovery && {explicit:discovery.explicit, added:discovery.added,
@@ -75,7 +81,7 @@ export function check(binding: Binding, task: string, paths: string[], command: 
     if (prior) return prior
   }
   // Use the exact bytes that produced the AST. Never resolve a retry against a new graph.
-  const discovery = watchImports ? discoverImports(root,paths) : undefined
+  const discovery = watchImports ? discoverImports(root,paths,pythonExecutable) : undefined
   const before = discovery?.snapshots ?? paths.map(p => {
     const file = resolve(p)
     requireThat(inside(root, file))
@@ -91,7 +97,13 @@ export function check(binding: Binding, task: string, paths: string[], command: 
   const observed = exit_code === 0 ? 'passed' : 'failed'
   let stable:boolean
   if (discovery) {
-    const after = discoverImports(root,paths)
+    let after
+    try { after = discoverImports(root,paths,pythonExecutable) }
+    catch (error) {
+      // The interpreter could disappear during the check. Preserve the command's exit code.
+      if (pythonExecutable === undefined || !(error instanceof Fault) || error.code !== 'INVALID_INPUT') throw error
+      after = {...discovery,complete:false,issues:{...discovery.issues,python_error:1}}
+    }
     const unchanged = isDeepStrictEqual(discovery,after)
     stable = discovery.complete && unchanged
     if (!unchanged) {

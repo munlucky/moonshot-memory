@@ -103,6 +103,32 @@ test('versioned installation, reversible activation, installed stdio and six iso
     assert.equal(readFileSync(join(sample,'runs'),'utf8'),'x')
   }
   t.diagnostic('offline readFileSync: cwd JSON matched -> changed -> matched, one execution')
+  assert.ok(release.files['dist/domain/watch-python.js'])
+  assert.ok(!existsSync(join(pkg,'src')))
+  const windows=process.platform==='win32'
+  const python=execFileSync(windows?'py':'python3',
+    [...(windows?['-3']:[]),'-I','-S','-B','-c','import sys; print(sys.executable)'],
+    {encoding:'utf8',timeout:10000}).trim()
+  writeFileSync(join(sample,'main.py'),[
+    'from fee import total',
+    'with open("py-runs","a") as out: out.write("x")',
+    'raise SystemExit(0 if total(5)==10 else 7)'
+  ].join('\n'))
+  writeFileSync(join(sample,'fee.py'),'import config\ndef total(n): return n * config.rate')
+  writeFileSync(join(sample,'config.py'),'rate=2')
+  const pyArgs=['check','--task','fee','--host','codex','--session','offline','--event','python',
+    '--watch','main.py','--watch-imports','--python-executable',python,'--',python,'-S','-B','main.py']
+  const pyCheck=await cli(sample,...pyArgs)
+  assert.equal(pyCheck.observed,'passed')
+  assert.equal(pyCheck.comparison,'matched')
+  assert.deepEqual(pyCheck.watch_imports.stored,['main.py','fee.py','config.py'])
+  writeFileSync(join(sample,'config.py'),'rate=3')
+  const pyRetry=await cli(sample,...pyArgs)
+  assert.equal(pyRetry.evidence_id,pyCheck.evidence_id)
+  assert.equal(pyRetry.watch_imports.replayed,true)
+  assert.equal(pyRetry.comparison,'changed')
+  assert.equal(readFileSync(join(sample,'py-runs'),'utf8'),'x')
+  t.diagnostic('offline Python: main.py + fee.py + config.py matched -> changed, one execution')
   const config=join(env.CODEX_HOME,'config.toml')
   mkdirSync(env.CODEX_HOME)
   writeFileSync(config,'# preserve')

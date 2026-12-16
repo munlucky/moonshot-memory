@@ -4,12 +4,14 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { inside } from '../store/bindings.js'
 import { hash, requireThat } from './records.js'
 import { fileReads, stringLiteral, type Ast } from './watch-files.js'
+import { pythonExecutable, pythonScanner } from './watch-python.js'
 
 const extensions = ['.js','.jsx','.mjs','.cjs','.ts','.tsx','.mts','.cts','.json']
 const maxFile = 1024 * 1024
 const maxTotal = 8 * maxFile
 const load = createRequire(import.meta.url)
 type Reason = 'blocked' | 'missing' | 'ambiguous' | 'unsupported' | 'dynamic' | 'conditional'
+  | 'python_required' | 'python_error' | 'python_limit'
   | 'parse' | 'unstable' | 'unreadable' | 'files' | 'depth' | 'bytes' | 'references'
 type Snapshot = {path:string, sha256:string, stamp:string}
 type Issues = Partial<Record<Reason,number>>
@@ -174,7 +176,7 @@ function references(data:Buffer, ext:string, visit:(spec:string|undefined, condi
   fileReads(nodes,indirectRequire,visit)
 }
 
-export function discoverImports(root:string, paths:string[]) {
+export function discoverImports(root:string, paths:string[], python?:string) {
   requireThat(paths.length > 0)
   const snapshots:Snapshot[] = []
   const issues:Issues = {}
@@ -198,6 +200,9 @@ export function discoverImports(root:string, paths:string[]) {
   }
   const explicit:string[] = []
   const added:string[] = []
+  function count() { if (++refs > 4096) reject('references') }
+  const scanPython = pythonScanner(root,queue.map(q=>q.file).filter(f=>extname(f)==='.py'),
+    python === undefined ? undefined : pythonExecutable(root,python),inspect,issue,outside,count)
   // Breadth first so a shared dependency always gets its shortest depth.
   for (const {file,depth} of queue) {
     let input
@@ -212,10 +217,14 @@ export function discoverImports(root:string, paths:string[]) {
     bytes += input.data.length
     snapshots.push({path,sha256:hash(input.data),stamp:input.stamp})
     const ext = extname(file)
-    if (!extensions.includes(ext) || ext === '.json') continue
     try {
+      if (ext === '.py') {
+        scanPython(file,input.data,dependency=>enqueue(dependency,depth+1))
+        continue
+      }
+      if (!extensions.includes(ext) || ext === '.json') continue
       references(input.data,ext,(spec,conditional,direct)=>{
-        if (++refs > 4096) reject('references')
+        count()
         if (spec === undefined) return issue('dynamic')
         if (!direct && isBuiltin(spec)) { outside.builtin++; return }
         if (!direct && /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_][a-z0-9_.-]*(?:\/[a-z0-9_.-]+)*$/i.test(spec)) {
