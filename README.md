@@ -28,6 +28,19 @@ moonmem resume --task T1
 
 검사 예시는 cache.cjs와 test.cjs가 있는 프로젝트용이다. check는 명령 종료 코드를 반환한다. 인계는 별도로 memory_handoff로 작성한다. 과거 실행 결과는 observed, 현재 감시 파일과의 비교는 comparison이다. matched는 재실행 결과를 뜻하지 않는다.
 
+### 로컬 의존 파일도 감시하기
+
+```text
+moonmem check --task T1 --watch fee.cjs --watch-imports -- node test.cjs
+```
+
+`fee.cjs`에서 `require('./rate.json')`을 사용하면 요율 파일까지 함께 기록한다. 이후 요율만 바뀌어도 비교 결과가 `changed`가 된다. 기본 모드에서는 명시한 파일만 비교한다. `--watch-imports`는 check 전용이며 현재 디렉터리 기준 `--watch`가 하나 이상 필요하다. 예시의 `test.cjs`도 감시하려면 `--watch test.cjs`를 추가한다.
+
+- JS/JSX/MJS/CJS와 TS/TSX/MTS/CTS에서 상대 문자열 import, re-export, require(), import()를 따라간다. JSON과 직접 지정한 다른 종류의 파일은 내용만 해시한다. 확장자 생략 시 지원하는 파일과 디렉터리 index 중 후보가 하나여야 한다. 소스나 설정을 분석 목적으로 실행하지 않는다.
+- 결과의 `watch_imports.explicit`과 `added`는 실행 전 읽은 명시 파일과 추가 파일이다. `stored`는 실제 SHA-256을 저장한 파일 목록이다. 경로는 프로젝트 루트 기준이다. 같은 이벤트를 재시도하면 `replayed: true`와 저장 목록만 제공하며 명령을 다시 실행하지 않는다.
+- `issues`는 사유별 실행 전후 최대 발생 횟수다. 예를 들어 `missing`은 누락, `ambiguous`는 후보 충돌, `dynamic`은 동적 참조, `blocked`는 보호 경로, `unstable`은 읽기나 실행 전후 상태 불일치를 뜻한다. 링크·중첩 checkout·프로젝트 밖 경로, 조건부 호출, 파싱 실패나 탐색 한도 초과도 불완전한 범위다. 한도는 256파일, 깊이 32, 파일당 1 MiB, 총 8 MiB, 참조 4096개다. 불완전하면 파일 해시를 저장하지 않고 파일 비교는 `unknown`이다.
+- `outside`는 탐색에서 제외한 내장 모듈과 외부 패키지 참조 수다. 패키지처럼 보이는 별칭, tsconfig 경로 매핑, 실행 중 읽는 임의 파일은 놓칠 수 있다. 이후 비교는 저장된 파일만 해시하므로 주석 변경도 감지하지만 새로 생긴 우선순위 후보는 감지하지 못한다.
+
 `moonmem setup`은 네 호스트의 설정을 읽고 각각 다음 명령을 보여 준다(비대화형·`--json` 계약 유지). 처음 설정할 때는 프로젝트 루트에서 `moonmem setup --interactive` 대화형 마법사를 사용할 수 있다. 대화형 설정은 감지된 호스트(Codex, Claude Code, Qwen Code, AGY) 상태를 확인하고 선택적 MCP·지침 설정 적용, 프로젝트 바인딩(`bind`), 감지된 Codex·Claude Code·Qwen Code의 수집 가능 경로 읽기 전용 탐색 및 미리보기(수집할 호스트, 대상 프로젝트, 프로젝트 필터링 전 파일 수·용량, 수집 제외 대상·사유, 저장 위치, MCP 전달 범위)를 순서대로 진행한다. 사용자가 명시적으로 동의하면 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/scope-<binding_id>.json`에 범위 파일을 생성하고 기존 `session sync start`로 최초 1회 실행을 연계한다(Windows에서는 자정 예약 등록을 선택적으로 안내). AGY(Antigravity)는 대화별 명시 승인 경계를 유지하기 위해 자동 수집 범위에 포함하지 않는다. 범위·거절·메모리 상태 파일은 모두 `<MOONSHOT_MEMORY_HOME>` 아래에만 기록하며 사용자 Git 저장소 루트(`binding.root`)에는 어떤 파일도 생성하지 않는다.
 
 적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree에서도 같은 명령을 한 번 실행한다. 같은 프로젝트의 기억을 사용하되 수집은 각 checkout에서 따로 동의한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.

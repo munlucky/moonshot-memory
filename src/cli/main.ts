@@ -27,7 +27,7 @@ const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
     session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','target','root','dry-run','diagnose','summary','quiet'],
     history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run','interactive'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
-    check:['host','event','session','topic','task','watch','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
+    check:['host','event','session','topic','task','watch','watch-imports','environment','label'], resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
@@ -210,7 +210,7 @@ function main() {
     remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
     run:{type:'string'}, confirm:{type:'string'},
     json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
-    watch:{type:'string',multiple:true}, head:{type:'string'}, environment:{type:'string'},
+    watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
     summary:{type:'boolean'}, quiet:{type:'boolean'},
     undo:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}
   }}))
@@ -406,7 +406,8 @@ function main() {
       topics:topic
     })
     requireThat(origin.success)
-    const result = trace.measure('service', () => check(binding, task, values.watch ?? [], args.slice(split+1), environment, values.label,origin.data))
+    const result = trace.measure('service', () => check(binding, task, values.watch ?? [],
+      args.slice(split+1), environment, values.label, origin.data, values['watch-imports']))
     process.exitCode = result.exit_code
     return result
   }

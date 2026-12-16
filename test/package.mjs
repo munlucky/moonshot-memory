@@ -36,7 +36,7 @@ test('versioned installation, reversible activation, installed stdio and six iso
   const bin = join(cwd,'node_modules','.bin',process.platform==='win32'?'moonmem.cmd':'moonmem')
   assert.ok(existsSync(bin))
   const local = createRequire(join(pkg,'package.json'))
-  for (const name of ['@modelcontextprotocol/sdk/server/index.js','ajv/dist/2020.js','zod']) {
+  for (const name of ['@babel/parser','@modelcontextprotocol/sdk/server/index.js','ajv/dist/2020.js','zod']) {
     assert.ok(local.resolve(name).startsWith(join(pkg,'node_modules') + (process.platform==='win32'?'\\':'/')))
   }
   for (const path of ['docs/sot/index.sql','docs/sot/mcp-tools.v1.json'])
@@ -61,6 +61,23 @@ test('versioned installation, reversible activation, installed stdio and six iso
     const {stdout}=await promisify(execFile)(process.execPath,[entry,...args],{cwd,env,timeout:20000})
     return JSON.parse(stdout)
   }
+  assert.equal(local('@babel/parser/package.json').version,'7.28.5')
+  const sample=join(root,'offline-imports')
+  mkdirSync(sample)
+  await cli(sample,'bind','--root','.')
+  writeFileSync(join(sample,'fee.cjs'),"require('node:assert/strict').equal(require('./rate.json').rate,2)")
+  writeFileSync(join(sample,'rate.json'),'{"rate":2}')
+  const checkArgs=['check','--task','fee','--host','codex','--session','offline','--event','rate',
+    '--watch','fee.cjs','--watch-imports','--',process.execPath,'fee.cjs']
+  const checked=await cli(sample,...checkArgs)
+  assert.equal(checked.observed,'passed')
+  assert.equal(checked.comparison,'matched')
+  assert.deepEqual(checked.watch_imports.stored,['fee.cjs','rate.json'])
+  writeFileSync(join(sample,'rate.json'),'{"rate":3}')
+  const replay=await cli(sample,...checkArgs)
+  assert.equal(replay.evidence_id,checked.evidence_id)
+  assert.equal(replay.comparison,'changed')
+  t.diagnostic('offline @babel/parser 7.28.5: fee.cjs + rate.json matched -> changed')
   const config=join(env.CODEX_HOME,'config.toml')
   mkdirSync(env.CODEX_HOME)
   writeFileSync(config,'# preserve')

@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { relative, resolve, sep, basename } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { discoverImports } from './watch-imports.js'
 import { context, inputDigest, requestId, type Context, base, hash, requireThat, type Check, type RelayCheck } from './records.js'
 import { inside, type Binding } from '../store/bindings.js'
 import { withProject } from '../store/project.js'
@@ -43,16 +45,23 @@ export function compare(check: Check | RelayCheck, root: string, environment?: s
 }
 
 export function check(binding: Binding, task: string, paths: string[], command: string[],
-  environment?: string, label = basename(command[0] ?? ''), origin:Context = {}) {
+  environment?: string, label = basename(command[0] ?? ''), origin:Context = {}, watchImports = false) {
   requireThat(command[0] && label && [...label].length <= 1593 && task && [...task].length <= 128)
   requireThat(!environment || /^[a-f0-9]{64}$/.test(environment))
   requireThat(context.safeParse(origin).success)
+  requireThat(!watchImports || (paths.length && paths.every(p=>p.length > 0)))
   const root = binding.root
   const id = origin.event ? requestId(binding.project_id,'check',inputDigest('event',origin.event)) : undefined
-  const command_digest = id ? inputDigest('check',{task,paths,command,environment,label,origin,cwd:process.cwd()}) : undefined
-  function result(record:Check) {
+  const command_digest = id ? inputDigest('check',{task,paths,command,environment,label,origin,cwd:process.cwd(),
+    ...(watchImports ? {watch_imports:true} : {})}) : undefined
+  function result(record:Check, discovery?:ReturnType<typeof discoverImports>) {
     return {evidence_id:record.id,observed:record.observed,exit_code:record.exit_code,
-      ...compare(record,root,environment)}
+      ...compare(record,root,environment),
+      ...(watchImports ? {watch_imports:{
+        replayed:!discovery, stored:record.watched.map(w=>w.path),
+        ...(discovery && {explicit:discovery.explicit, added:discovery.added,
+          issues:discovery.issues, outside:discovery.outside})
+      }} : {})}
   }
   if (id) {
     const prior = withProject(binding,p=>{
@@ -65,7 +74,9 @@ export function check(binding: Binding, task: string, paths: string[], command: 
     })
     if (prior) return prior
   }
-  const before = paths.map(p => {
+  // Use the exact bytes that produced the AST. Never resolve a retry against a new graph.
+  const discovery = watchImports ? discoverImports(root,paths) : undefined
+  const before = discovery?.snapshots ?? paths.map(p => {
     const file = resolve(p)
     requireThat(inside(root, file))
     const path = relative(root, file).split(sep).join('/')
@@ -78,8 +89,21 @@ export function check(binding: Binding, task: string, paths: string[], command: 
   requireThat(!run.error && run.status !== null, 'EXEC_FAILED', 4)
   const exit_code = run.status
   const observed = exit_code === 0 ? 'passed' : 'failed'
-  const stable = before.every(w => w.stamp && read(root, w.path) === w.sha256 &&
-    revision(root, w.path) === w.stamp)
+  let stable:boolean
+  if (discovery) {
+    const after = discoverImports(root,paths)
+    const unchanged = isDeepStrictEqual(discovery,after)
+    stable = discovery.complete && unchanged
+    if (!unchanged) {
+      for (const key of Object.keys(after.issues) as (keyof typeof after.issues)[]) {
+        discovery.issues[key] = Math.max(discovery.issues[key] ?? 0,after.issues[key]!)
+      }
+      discovery.issues.unstable ??= 1
+    }
+  } else {
+    stable = before.every(w => w.stamp && read(root, w.path) === w.sha256 &&
+      revision(root, w.path) === w.stamp)
+  }
   const record: Check = {
     ...base(binding.project_id, task, label + ' ' + observed,id), ...origin, command_digest, kind:'evidence', source:'check',
     label, observed, exit_code, watched: stable ? before.map(({path,sha256}) => ({path,sha256})) : [], refs: [],
@@ -87,6 +111,6 @@ export function check(binding: Binding, task: string, paths: string[], command: 
   }
   return withProject(binding, p => {
     p.save(record)
-    return result(record)
+    return result(record,discovery)
   })
 }
