@@ -22,7 +22,7 @@ const cases = [
   {name:'cycle', initial:{'multiply.cjs':"require('./fee.cjs'); "+multiply}, edit:rate, exit:7, expected:'changed'},
   {name:'failed', initial:rate, edit:{'rate.json':'2'}, exit:0, expected:'changed'},
   {name:'filesystem', initial:{'multiply.cjs':"const rate = Number(require('node:fs').readFileSync('rate.json','utf8')); module.exports = n => n * rate"},
-    edit:rate, exit:7, expected:'matched'}
+    edit:rate, exit:7, expected:'changed'}
 ]
 
 test('paired CLI checks against independent Node exits and fresh retrieval processes', t=>{
@@ -62,8 +62,7 @@ test('paired CLI checks against independent Node exits and fresh retrieval proce
         assert.deepEqual(result.watch_imports.issues,{dynamic:1})
         assert.deepEqual(result.watch_imports.stored,[])
       } else {
-        const paths = Object.keys(files).filter(p=>c.name !== 'filesystem' || p !== 'rate.json')
-        assert.deepEqual(result.watch_imports.stored,paths)
+        assert.deepEqual(result.watch_imports.stored,Object.keys(files))
       }
       ids[mode] = result.evidence_id
     }
@@ -92,10 +91,17 @@ test('paired CLI checks against independent Node exits and fresh retrieval proce
     const count = (group,state)=>group.filter(r=>r.pair[mode] === state).length+'/'+group.length
     const flips = rows.filter(r=>r.flip)
     const stable = rows.filter(r=>!r.flip)
+    assert.equal(rows.length,10)
+    assert.equal(count(flips,'matched'),mode?'0/7':'7/7')
+    assert.equal(count(flips,'changed'),mode?'6/7':'0/7')
+    assert.equal(count(flips,'unknown'),mode?'1/7':'0/7')
+    assert.equal(count(stable,'changed'),mode?'1/3':'0/3')
+    assert.equal(count(rows.filter(r=>r.name==='unrelated'),'changed'),'0/1')
     samples.sort((a,b)=>a-b)
     const middle = Math.floor(samples.length/2)
     const median = samples.length%2 ? samples[middle] : (samples[middle-1]+samples[middle])/2
     t.diagnostic(JSON.stringify({mode:mode?'imports':'explicit',miss:count(flips,'matched'),
+      changedFlips:count(flips,'changed'),unknownFlips:count(flips,'unknown'),
       warning:count(stable,'changed'),unknown:count(rows,'unknown'),
       checkMs:{min:samples[0],median,max:samples.at(-1)}}))
   }

@@ -3,6 +3,7 @@ import { createRequire, isBuiltin } from 'node:module'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { inside } from '../store/bindings.js'
 import { hash, requireThat } from './records.js'
+import { fileReads, stringLiteral, type Ast } from './watch-files.js'
 
 const extensions = ['.js','.jsx','.mjs','.cjs','.ts','.tsx','.mts','.cts','.json']
 const maxFile = 1024 * 1024
@@ -18,6 +19,8 @@ function stamp(s:BigIntStats) {
   return [s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].join('/')
 }
 function protectedPart(part:string) {
+  if ((!extname(part) || extname(part).toLowerCase() === '.json') &&
+    /(?:^|[._ -])(?:credentials?|secrets?|tokens?|passwords?|keys?|(?:private|public|api|service|access)[._ -]?keys?|service[._ -]?account|auth)(?:[._ -]|$)/i.test(part)) return true
   return /^(?:\.git|node_modules|\.ssh|\.aws|\.codex|\.moonshot-memory|\.moonshot-relay|\.env.*|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?)$/i.test(part)
     || /(?:^|\.)(?:key|pem|crt|cer|pfx|p12|der|jks|p7b|p7c|keystore)(?:\.|$)/i.test(part)
     || /[:\\\x00-\x1f]|[. ]$/.test(part)
@@ -67,9 +70,13 @@ function read(root:string, file:string, remaining:number) {
   }
 }
 
-function localFile(root:string, from:string, spec:string) {
+function localFile(root:string, from:string, spec:string, direct=false) {
   if (/[\\%?#:]/.test(spec) || spec.length > 1600) reject('unsupported')
-  let base = dirname(from)
+  let base = direct ? process.cwd() : dirname(from)
+  if (direct) {
+    if (spec.startsWith('/') || extname(spec) !== '.json') reject('unsupported')
+    if (relative(root,base) && !inspect(root,base)?.isDirectory()) reject('blocked')
+  }
   const parts = spec.split('/')
   for (const [i,part] of parts.entries()) {
     if (part === '.' || !part) continue
@@ -105,11 +112,10 @@ function localFile(root:string, from:string, spec:string) {
   return found[0]!
 }
 
-type Ast = {type:string, source?:Ast, callee?:Ast, arguments?:Ast[], expression?:Ast, name?:string, value?:string}
 const branch = new Set(['IfStatement','ConditionalExpression','LogicalExpression','SwitchCase','TryStatement',
   'ForStatement','ForInStatement','ForOfStatement','WhileStatement','DoWhileStatement','OptionalCallExpression'])
 
-function references(data:Buffer, ext:string, visit:(spec:string|undefined, conditional:boolean)=>void) {
+function references(data:Buffer, ext:string, visit:(spec:string|undefined, conditional:boolean, file?:boolean)=>void) {
   // Loading failures are installation errors. Never turn them into source syntax errors.
   const {parse} = load('@babel/parser')
   const plugins = ['deprecatedImportAssert']
@@ -121,12 +127,14 @@ function references(data:Buffer, ext:string, visit:(spec:string|undefined, condi
       sourceType:'unambiguous',createImportExpressions:true,attachComment:false,plugins
     })
   } catch { reject('parse') }
-  const stack = [{node:tree, conditional:false}]
+  const nodes = new Map<Ast,{parent?:Ast,conditional:boolean}>()
+  const stack:{node:Ast,parent?:Ast,conditional:boolean}[] = [{node:tree, conditional:false}]
   const calls:{literal:Ast|undefined, conditional:boolean}[] = []
   let indirectRequire = false
   while (stack.length) {
-    const {node,conditional} = stack.pop()!
+    const {node,parent,conditional} = stack.pop()!
     const uncertain = conditional || branch.has(node.type)
+    nodes.set(node,{parent,conditional:uncertain})
     let literal:Ast|undefined
     switch (node.type) {
       case 'ImportDeclaration':
@@ -149,20 +157,21 @@ function references(data:Buffer, ext:string, visit:(spec:string|undefined, condi
         if (node.name === 'require') indirectRequire = true
         break
     }
-    if (literal) visit(literal.type === 'StringLiteral' ? literal.value : undefined,uncertain)
+    if (literal) visit(stringLiteral(literal),uncertain)
     for (const child of Object.values(node)) {
       if (child === node.callee && node.callee?.type === 'Identifier' && node.callee.name === 'require') continue
       if (Array.isArray(child)) {
-        for (const entry of child) if (entry?.type) stack.push({node:entry,conditional:uncertain})
+        for (const entry of child) if (entry?.type) stack.push({node:entry,parent:node,conditional:uncertain})
       } else if (child && typeof child === 'object' && 'type' in child) {
-        stack.push({node:child as Ast,conditional:uncertain})
+        stack.push({node:child as Ast,parent:node,conditional:uncertain})
       }
     }
   }
   if (indirectRequire) visit(undefined,false)
   else for (const {literal,conditional} of calls) {
-    visit(literal?.type === 'StringLiteral' ? literal.value : undefined,conditional)
+    visit(stringLiteral(literal),conditional)
   }
+  fileReads(nodes,indirectRequire,visit)
 }
 
 export function discoverImports(root:string, paths:string[]) {
@@ -205,17 +214,17 @@ export function discoverImports(root:string, paths:string[]) {
     const ext = extname(file)
     if (!extensions.includes(ext) || ext === '.json') continue
     try {
-      references(input.data,ext,(spec,conditional)=>{
+      references(input.data,ext,(spec,conditional,direct)=>{
         if (++refs > 4096) reject('references')
         if (spec === undefined) return issue('dynamic')
-        if (isBuiltin(spec)) { outside.builtin++; return }
-        if (/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_][a-z0-9_.-]*(?:\/[a-z0-9_.-]+)*$/i.test(spec)) {
+        if (!direct && isBuiltin(spec)) { outside.builtin++; return }
+        if (!direct && /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_][a-z0-9_.-]*(?:\/[a-z0-9_.-]+)*$/i.test(spec)) {
           outside.packages++
           return
         }
-        if (!/^\.\.?\//.test(spec)) return issue('unsupported')
+        if (!direct && !/^\.\.?\//.test(spec)) return issue('unsupported')
         if (conditional) issue('conditional')
-        try { enqueue(localFile(root,file,spec),depth+1) }
+        try { enqueue(localFile(root,file,spec,direct),depth+1) }
         catch (error) { issue(typeof error === 'string' ? error as Reason : 'unreadable') }
       })
     } catch (error) {

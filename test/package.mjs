@@ -78,6 +78,31 @@ test('versioned installation, reversible activation, installed stdio and six iso
   assert.equal(replay.evidence_id,checked.evidence_id)
   assert.equal(replay.comparison,'changed')
   t.diagnostic('offline @babel/parser 7.28.5: fee.cjs + rate.json matched -> changed')
+  mkdirSync(join(sample,'src'))
+  writeFileSync(join(sample,'src','fee.cjs'),[
+    "const fs=require('node:fs')",
+    "fs.appendFileSync('runs','x')",
+    "const rate=Number(fs.readFileSync('rate.json','utf8'))",
+    "if(rate!==2) process.exit(7)"
+  ].join('\n'))
+  writeFileSync(join(sample,'src','rate.json'),'9')
+  writeFileSync(join(sample,'rate.json'),'2')
+  const directArgs=['check','--task','fee','--host','codex','--session','offline','--event','direct',
+    '--watch','src/fee.cjs','--watch-imports','--',process.execPath,'src/fee.cjs']
+  const direct=await cli(sample,...directArgs)
+  assert.equal(direct.observed,'passed')
+  assert.equal(direct.comparison,'matched')
+  assert.deepEqual(direct.watch_imports.added,['rate.json'])
+  assert.deepEqual(direct.watch_imports.stored,['src/fee.cjs','rate.json'])
+  for (const [value,state] of [['3','changed'],['2','matched']]) {
+    writeFileSync(join(sample,'rate.json'),value)
+    const retry=await cli(sample,...directArgs)
+    assert.equal(retry.evidence_id,direct.evidence_id)
+    assert.equal(retry.watch_imports.replayed,true)
+    assert.equal(retry.comparison,state)
+    assert.equal(readFileSync(join(sample,'runs'),'utf8'),'x')
+  }
+  t.diagnostic('offline readFileSync: cwd JSON matched -> changed -> matched, one execution')
   const config=join(env.CODEX_HOME,'config.toml')
   mkdirSync(env.CODEX_HOME)
   writeFileSync(config,'# preserve')

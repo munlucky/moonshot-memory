@@ -36,7 +36,14 @@ moonmem check --task T1 --watch fee.cjs --watch-imports -- node test.cjs
 
 `fee.cjs`에서 `require('./rate.json')`을 사용하면 요율 파일까지 함께 기록한다. 이후 요율만 바뀌어도 비교 결과가 `changed`가 된다. 기본 모드에서는 명시한 파일만 비교한다. `--watch-imports`는 check 전용이며 현재 디렉터리 기준 `--watch`가 하나 이상 필요하다. 예시의 `test.cjs`도 감시하려면 `--watch test.cjs`를 추가한다.
 
+프로젝트 루트에서 다음 명령을 실행하면 `src/fee.cjs`의 `require('node:fs').readFileSync('rate.json','utf8')`가 읽는 루트의 `rate.json`도 감시한다.
+
+```text
+moonmem check --task T1 --watch src/fee.cjs --watch-imports -- node src/fee.cjs
+```
+
 - JS/JSX/MJS/CJS와 TS/TSX/MTS/CTS에서 상대 문자열 import, re-export, require(), import()를 따라간다. JSON과 직접 지정한 다른 종류의 파일은 내용만 해시한다. 확장자 생략 시 지원하는 파일과 디렉터리 index 중 후보가 하나여야 한다. 소스나 설정을 분석 목적으로 실행하지 않는다.
+- `fs`·`node:fs`의 `readFileSync`는 검사 작업 디렉터리 기준의 상대 문자열 리터럴로 지정한 일반 `.json` 파일만 추가한다. 동적 경로, `new URL(...)`, 보호 파일은 불완전 처리한다. 작업 디렉터리를 바꾸거나 래퍼로 읽는 입력은 놓칠 수 있다. 알고 있는 입력은 기본 모드에서 `--watch src/fee.cjs --watch rate.json`처럼 직접 지정할 수 있다. `matched`는 저장한 범위가 일치한다는 뜻이며 현재 성공 여부는 다시 실행해 확인한다.
 - 결과의 `watch_imports.explicit`과 `added`는 실행 전 읽은 명시 파일과 추가 파일이다. `stored`는 실제 SHA-256을 저장한 파일 목록이다. 경로는 프로젝트 루트 기준이다. 같은 이벤트를 재시도하면 `replayed: true`와 저장 목록만 제공하며 명령을 다시 실행하지 않는다.
 - `issues`는 사유별 실행 전후 최대 발생 횟수다. 예를 들어 `missing`은 누락, `ambiguous`는 후보 충돌, `dynamic`은 동적 참조, `blocked`는 보호 경로, `unstable`은 읽기나 실행 전후 상태 불일치를 뜻한다. 링크·중첩 checkout·프로젝트 밖 경로, 조건부 호출, 파싱 실패나 탐색 한도 초과도 불완전한 범위다. 한도는 256파일, 깊이 32, 파일당 1 MiB, 총 8 MiB, 참조 4096개다. 불완전하면 파일 해시를 저장하지 않고 파일 비교는 `unknown`이다.
 - `outside`는 탐색에서 제외한 내장 모듈과 외부 패키지 참조 수다. 패키지처럼 보이는 별칭, tsconfig 경로 매핑, 실행 중 읽는 임의 파일은 놓칠 수 있다. 이후 비교는 저장된 파일만 해시하므로 주석 변경도 감지하지만 새로 생긴 우선순위 후보는 감지하지 못한다.
