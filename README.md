@@ -94,6 +94,29 @@ env_vars = ["MOONSHOT_MEMORY_BINDING", "MOONSHOT_MEMORY_HOME"]
 
 `moonmem review`는 작업 ID 없이 전체 검토 대기 목록과 근거, 본문 차이를 보여 준다. 정확히 같은 제안은 한 번 검토하며 `proposal_ids`에 원본 ID가 남는다. 과거 문안을 다시 채택할 때도 현재 위키 ID를 대상으로 정정을 제안한다. `memory_propose`는 검토 후보를 만든다. `moonmem review <proposal-id>`에서 본문 차이와 근거를 확인한 뒤 동의할 때만 `moonmem approve <proposal-id> --digest <검토값>`을 실행한다. Relay 사본의 `as_of`는 가져온 시각이다. 현재 실행 상태와 복구 여부는 Relay에서 확인한다.
 
+### 현재 구현에 필요한 기억 조회
+
+PowerShell에서 같은 검색어로 현재 구현용 요약과 과거 기록을 대조할 수 있다.
+
+~~~powershell
+$query = '{"query":"cache","limit":3}'
+$view = $query | moonmem recall --current | ConvertFrom-Json
+$view.wiki
+$view.evidence
+$view.selection
+$view.withheld
+$query | moonmem recall
+if ($view.withheld) {
+  @{ ids = @($view.withheld.id | Select-Object -First 5) } | ConvertTo-Json -Compress | moonmem read
+}
+~~~
+
+`--current`는 기본 조회의 순위와 계층별 한도를 적용한 뒤 감시 범위가 바뀐 성공 검사(`changed_check`)와 그런 검사만 근거로 삼은 승인된 관찰 결정(`changed_observation`)의 요약을 분리한다. 같은 검사에 연결된 사용자 규칙, 실패 기록, 교훈, 정정과 혼합 근거는 유지한다. 변경만으로 사용자 규칙이 철회되거나 과거 관찰이 거짓이 되지는 않는다.
+
+`selection`이 `applied`이면 선별을 마친 것이다. `withheld`에는 분리한 결과의 `id`, `kind`, `reason`만 남는다. 빈자리를 채우지 않으므로 요약이 비어도 이 목록에 기록이 있을 수 있다. 기본 조회로 요약을 다시 보고 `read`에 ID를 한 번에 최대 5개씩 보내 상세를 확인한다. 부분 검색(`partial_search`), 충돌(`conflict`), 불완전한 출처(`incomplete_source`)이면 선별을 보류하고 기존 결과와 경고를 반환한다.
+
+이 옵션은 CLI `recall` 전용이다. JSON 입력이나 MCP에 `current`를 넣거나 `--current`와 `"include_superseded":true`를 함께 쓰면 `INVALID_INPUT`이다. 대체된 기록은 기본 조회에서 `include_superseded`로 확인한다.
+
 ### 보존형 거절과 일괄 검토
 
 승인하지 않을 후보는 `moonmem reject <proposal-id> --digest <검토값>`(선택 `--reason <사유>`)으로 보존형 거절(soft-reject)할 수 있다. 원본 세션과 `notes/` 후보 파일은 물리 삭제하지 않고 유지하며, 거절 기록은 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/rejected-proposals.json`에 저장한다(사용자 Git 저장소 루트에는 파일을 생성하지 않는다).

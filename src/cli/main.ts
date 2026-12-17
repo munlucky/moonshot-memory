@@ -11,7 +11,7 @@ import {
   pendingIds, pendingReviews, projectStatus, reviewTask, review, approve, reject, unreject,
   applyBatchReview, parseBatchChoice, propose, type BatchReviewAction
 } from '../domain/knowledge.js'
-import { read, recall } from '../retrieval/query.js'
+import { read, recall, recallCurrent } from '../retrieval/query.js'
 import { importRun } from '../adapters/relay/import.js'
 import { history } from './history.js'
 import { setup, interactiveSetup } from './setup.js'
@@ -33,7 +33,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment']
+    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current']
 }
 
 async function writeAlert(line: string) {
@@ -213,7 +213,7 @@ function main() {
     json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
     watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
     'python-executable':{type:'string',multiple:true},
-    summary:{type:'boolean'}, quiet:{type:'boolean'},
+    summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'},
     undo:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}
   }}))
   requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
@@ -416,7 +416,10 @@ function main() {
     return result
   }
   const input = ['handoff','propose','read','recall'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
-  if (cmd === 'recall') return withQuery(binding,p=>recall(p,input,environment),trace)
+  if (cmd === 'recall') {
+    const lookup = values.current ? recallCurrent : recall
+    return withQuery(binding,p=>lookup(p,input,environment),trace)
+  }
   if (cmd === 'read') return withQuery(binding,p=>read(p,input,environment),trace)
   if (cmd === 'resume') return withQuery(binding,p=>resume(p, {...(task !== undefined && {task_id:task}),
         ...(values.run !== undefined && {run_id:values.run}),
@@ -485,10 +488,13 @@ function main() {
 
 try {
   if (process.argv[2] === 'serve') {
+    requireThat(!args.includes('--current'))
     const { serve } = await import('../adapters/mcp/server.js')
     await trace.measureAsync('startup', () => serve(process.argv.slice(3)))
-  } else if (process.argv[2] === 'launch') trace.measure('service', () => launch(process.argv.slice(3)))
-  else {
+  } else if (process.argv[2] === 'launch') {
+    requireThat(args[1] === '--' || !args.includes('--current'))
+    trace.measure('service', () => launch(args))
+  } else {
     const out = await main()
     if (out !== undefined) console.log(typeof out === 'string' ? out : JSON.stringify(out))
   }

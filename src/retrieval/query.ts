@@ -1,4 +1,5 @@
-import { sessionKey, validator, type RecordV1 } from '../domain/records.js'
+import { requireThat, sessionKey, validator, type RecordV1 } from '../domain/records.js'
+import { projectCurrent } from './current.js'
 import { compare } from '../domain/check.js'
 import type { RecallView } from '../store/recall-index.js'
 
@@ -6,8 +7,7 @@ type Query = {query:string, task_id?:string, run_id?:string, limit?:number, incl
 const query = validator<Query>('memory_recall')
 const selection = validator<{ids:string[], window?:number}>('memory_read')
 
-function inspector(p: RecallView, environment?:string) {
-  const comparisons = new Map<string,ReturnType<typeof compare>>()
+function inspector(p: RecallView, environment?:string, comparisons = new Map<string,ReturnType<typeof compare>>()) {
   function checked(record: Extract<RecordV1,{kind:'evidence'}>) {
     const prior = comparisons.get(record.id)
     if (prior) return prior
@@ -58,9 +58,20 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence') {
 }
 
 export function recall(p: RecallView, data: unknown, environment?:string) {
+  return runRecall(p,query(data),environment)
+}
+
+export function recallCurrent(p: RecallView, data: unknown, environment?:string) {
   const input = query(data)
+  requireThat(!input.include_superseded)
+  const comparisons = new Map<string,ReturnType<typeof compare>>()
+  const result = runRecall(p,input,environment,comparisons)
+  return projectCurrent(p,result,comparisons)
+}
+
+function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>) {
   p.checkSearch?.()
-  const inspect = inspector(p,environment)
+  const inspect = inspector(p,environment,comparisons)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
   function layer(kind:'wiki'|'evidence') {
