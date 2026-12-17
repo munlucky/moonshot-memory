@@ -30,6 +30,7 @@ export class Codex {
   private meta=false
   private order=0
   private turn=0
+  private pendingTurn?:{id?:string}|'gap'
   private baseTurn?:number
   private baseTurnRanks={user:0,assistant:0}
   private readonly positions:number[]=[]
@@ -77,9 +78,24 @@ export class Codex {
     }
     requireThat(this.meta,'PROJECT_UNKNOWN')
     if (row.type==='event_msg' && (p.type==='task_complete'||p.type==='task_started')) {
-      if (p.type==='task_started') this.turn++
+      const raw=p.turn_id??row.turn_id
+      const id=raw===undefined?undefined:identifier(raw)
+      if (p.turn_id!==undefined && row.turn_id!==undefined)
+        requireThat(p.turn_id===row.turn_id,'INVALID_ROW')
+      if (p.type==='task_started') {
+        this.turn++
+        // Continue validating later rows, but never certify past an unclosed
+        // start. An anonymous start is still distinct from no pending turn.
+        this.pendingTurn=this.pendingTurn?'gap':{id}
+      } else if (this.pendingTurn==='gap' || id!==this.pendingTurn?.id) {
+        // A delayed completion belongs to its own turn. Leave the current
+        // turn open until its matching signal, even during incremental replay.
+        t.ignored++
+        return
+      }
       t.finished=p.type==='task_complete'
-      return
+      if (t.finished) this.pendingTurn=undefined
+      return t.finished
     }
     if (row.type==='event_msg' && (p.type==='user_message'||p.type==='agent_message')) {
       t.finished=false

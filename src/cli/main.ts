@@ -364,6 +364,13 @@ function main() {
         migrateSource(binding,host.data,values.source!,values.apply,values.scope))
     }
     requireThat(values.apply===undefined)
+    if (action==='checkpoint') {
+      const {host,source}=values
+      requireThat(positionals.length===1 && source && (host==='codex'||host==='claude') &&
+        !values['dry-run'] && from===undefined && limit===undefined && digest===undefined)
+      return import('../adapters/sessions/checkpoint.js').then(({checkpointSource})=>
+        checkpointSource(binding,host,source))
+    }
     if (action==='scan') {
       requireThat(positionals.length===1 && values.source && values['dry-run'] &&
         from===undefined && limit===undefined && digest===undefined)

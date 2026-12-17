@@ -71,6 +71,7 @@ export class Messages {
       return
     }
     const hasResult=pieces.some(piece=>piece.result) || row.provenance==='tool_result'
+    const before=t.events.length
     for (const [i,piece] of pieces.entries()) {
       const origin=i && id?{...links,event_id:id+':'+i}:links
       if (piece.call) t.tool(at,origin,piece.call.name,piece.call.id,'started')
@@ -80,10 +81,17 @@ export class Messages {
           r.is_error===true||object(r.response).error?'failed':r.is_error===false?'passed':'unknown')
       } else if (!hasResult && row.type!=='tool_result' && piece.body) t.message(at,role,piece.body,origin)
     }
-    // Preserve Qwen main completion rule (text-only assistant reply without tool calls/results);
-    // qwen_subagents stays behind the NOT_OBSERVED conservative terminal-turn gate in decision.ts.
-    t.finished=row.type==='assistant' && (message.stop_reason==='end_turn' ||
-      this.host==='qwen' && !hasResult && pieces.some(piece=>piece.body) && !pieces.some(piece=>piece.call))
+    const end=row.type==='assistant' && message.stop_reason==='end_turn'
+    const noTools=!hasResult && !pieces.some(piece=>piece.call)
+    if (this.host==='claude' && !this.child) {
+      // Replayed replies cannot close a new turn or reopen an already closed one.
+      const reply=end && role==='assistant' && noTools
+      if (reply && t.events.length===before) return
+      t.finished=reply && t.events.length>before
+      return t.finished
+    }
+    // Keep Claude subagent and Qwen collection semantics independent.
+    t.finished=end || this.host==='qwen' && row.type==='assistant' && noTools && pieces.some(piece=>piece.body)
   }
 
   result(allowEmpty=false) {

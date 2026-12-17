@@ -18,6 +18,7 @@ export { enableSync, syncStatus, pauseSync, disableSync } from './sync-state.js'
 import { readIncremental, readSource, type IncrementalCheckpoint } from './read.js'
 import { decideCollection, resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from './decision.js'
 import { faultPath } from './transcript.js'
+import { checkSyncReplay } from './checkpoint.js'
 import {
   confirmBoundary, reconcileBoundaries, recordPendingBoundary,
   type BoundaryStage, type HeldRange, type BoundaryFailure, type RecoveredBoundaryEvent, type SessionTerminalHint
@@ -622,10 +623,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         continue
       }
 
-      const writeOpts={
-        busyTimeoutMs,
-        beforeCommit:()=>hooks?.onStage?.('before_session_commit')
-      }
+      const writeOpts={busyTimeoutMs,beforeCommit:()=>hooks?.onStage?.('before_session_commit')}
       const terminalReason=!result.parser && sourceCategory==='claude_subagents' && decision.terminal
         ? TERMINAL_CONFIRMED_REASON
         : undefined
@@ -633,7 +631,8 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         if (decision.canStore && result.batch) {
           const savedResult=dryRun
             ? previewSession(binding,result.batch,dryRunOverlay)
-            : storeSession(binding,result.batch,result.parser,guard,writeOpts)
+            : storeSession(binding,result.batch,result.parser,guard,
+                {...writeOpts,checkBase:base=>checkSyncReplay(base,result.batch!)})
           if (savedResult.status==='excluded') {
             cycleExcluded++
             nextFiles[item.file_key]={

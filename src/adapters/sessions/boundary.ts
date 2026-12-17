@@ -470,23 +470,11 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
 
   const rawScans = transaction(binding, false, p => {
     const hasSessionTables = !!p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()
-    if (!hasSessionTables) return { catalog: undefined as ProjectLinkCatalog | undefined, items: [] as Array<{
-      session_key: string
-      events: SessionEvent[]
-      existingLinks: SessionLinkRecord[]
-      hint: SessionTerminalHint
-      pending: BoundaryEntry[]
-    }> }
-
+    const items: (Pick<SessionScan,'session_key'|'existingLinks'|'pending'> &
+      {events:SessionEvent[],hint:SessionTerminalHint})[] = []
+    if (!hasSessionTables) return { catalog: undefined, items }
     const catalog = loadLinkCatalog(p)
     const allIds = options.sessionKeys ? [...new Set(options.sessionKeys)] : [...sessionIds(p)].sort()
-    const items: Array<{
-      session_key: string
-      events: SessionEvent[]
-      existingLinks: SessionLinkRecord[]
-      hint: SessionTerminalHint
-      pending: BoundaryEntry[]
-    }> = []
 
     let syncStateLoaded = false
     let syncState: SyncState | undefined
@@ -514,7 +502,10 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
       const events = readAllSessionEvents(p, s)
       const existingLinks = sessionLinksSummary(p, sk)
       const child = s.parser?.child ?? events.some(e => Boolean(e.parent_session_key) || e.role === 'subagent')
-      const hint = options.terminalBySession?.get(sk) ?? resolveTerminalHint({
+      // An older synced copy (including a zero-read archive) cannot close an open prefix.
+      const open = !child && (s.host==='codex'||s.host==='claude') &&
+        (s.parser?.finished===false || (!s.parser && !s.last_batch))
+      const hint = open ? {terminal:false,archived:false} : options.terminalBySession?.get(sk) ?? resolveTerminalHint({
         host: s.host,
         child,
         parser: s.parser,

@@ -243,6 +243,7 @@ export type SaveSyncStateOptions={
   busyTimeoutMs?:number
   manifestProof?:VerifiedManifest
   beforeCommit?:()=>void
+  checkCurrent?:(project:import('../../store/project.js').Project)=>void
 }
 
 export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState|undefined,active=false,options?:SaveSyncStateOptions) {
@@ -263,6 +264,7 @@ export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState
         verifyBinding(binding)
         checkSnapshot(active?activeSync(binding):loadSyncState(binding),expected)
       }
+      options?.checkCurrent?.(p)
       const dir=join(p.root,'collection')
       if (!lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{mode:0o700})
       requireThat(lstatSync(dir).isDirectory(),'RECOVERY_REQUIRED',4)

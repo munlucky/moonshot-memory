@@ -45,6 +45,13 @@ async function readExact(file:FileHandle,buf:Buffer,position:number) {
 // Explicit local file only. No discovery by cwd, directory slug or git remote.
 export async function readSource(binding:Binding,host:SessionBatch['host'],source:string,
   prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void) {
+  return readValidated(binding,host,source,prior,access,onRead)
+}
+
+type TurnWindow={completed:(position:number)=>void} | {position:number,mark:string}
+
+async function readValidated(binding:Binding,host:SessionBatch['host'],source:string,
+  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void,window?:TurnWindow) {
   const startedAt=performance.now()
   if (host==='agy' && !access) {
     requireThat(source==='cli'||source==='app','UNSUPPORTED_SOURCE')
@@ -67,7 +74,9 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
     const stat=await file.stat({bigint:true})
     requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
     const parser=host==='agy'?agy!:host==='codex'?new Codex(binding):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
-    const input=file.createReadStream({autoClose:false})
+    const limit=window && 'position' in window ? window : undefined
+    if (limit) requireThat(mark===limit.mark,'SOURCE_CHANGED')
+    const input=file.createReadStream({autoClose:false,...(limit?{end:limit.position-1}:{})})
     const digest=createHash('sha256')
     const prefix=prior && createHash('sha256')
     if (prior) requireThat(!compressed && stat.size>=prior.bytes,'SOURCE_CHANGED')
@@ -90,7 +99,7 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
           const row=object(JSON.parse(line))
           requireThat(typeof row.type==='string','INVALID_ROW')
           if (row.project_id!==undefined) requireThat(row.project_id===binding.project_id,'PROJECT_MISMATCH')
-          parser.accept(row)
+          if (parser.accept(row) && window && 'completed' in window) window.completed(bytes-data.length+start)
           lines++
         }
         if (start) tail=Buffer.concat([tail,data.subarray(Math.max(0,start-4096),start)]).subarray(-4096)
@@ -100,6 +109,7 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
     }
     if (compressed) await pipeline(input,createZstdDecompress(),consume)
     else await pipeline(input,consume)
+    if (limit) requireThat(bytes===limit.position && !pending.length,'SOURCE_CHANGED')
     requireThat(fingerprint(await file.stat({bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
     if (prior) requireThat(prefix!.digest('hex')===prior.digest,'SOURCE_CHANGED')
     if (agy) verifyAgyAccess(binding,path,access!)
@@ -139,6 +149,19 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
   } finally {await file?.close()}
 }
 
+// Validate every complete row first. Replay at most once to recover the exact
+// ranking, deduplication and tool state without copying snapshots at every turn.
+export async function readTurnWindow(binding:Binding,host:'codex'|'claude',source:string,onRead?:(bytes:number)=>void) {
+  requireThat((host==='codex'||host==='claude') && /\.jsonl$/i.test(source),'UNSUPPORTED_FORMAT')
+  let position=0
+  const full=await readValidated(binding,host,source,undefined,undefined,onRead,{completed:end=>{position=end}})
+  requireThat(!full.child && !full.unknownParent,'PARENT_UNKNOWN')
+  requireThat(position>0,'INCOMPLETE_TURN')
+  const prefix=position===full.report.decoded_bytes ? full :
+    await readValidated(binding,host,source,undefined,undefined,onRead,{position,mark:full.mark})
+  return {full,prefix}
+}
+
 // Verify confirmed byte offset + trailing 4 KiB window hash + parser context before
 // reading only newly appended JSONL bytes. Never applies byte offsets to zstd/db/agy.
 export async function readIncremental(
@@ -165,6 +188,9 @@ export async function readIncremental(
   if (compressed || !checkpoint || checkpoint.cursor.format!=='jsonl' || checkpoint.parser.host!==host) {
     return fallback(compressed?'NON_JSONL':!checkpoint?'NO_CHECKPOINT':'INCOMPATIBLE_CHECKPOINT')
   }
+  // Without the complete ID set a replay can look like a new Claude end_turn.
+  if (host==='claude' && !checkpoint.parser.child && !checkpoint.parser.seen_complete)
+    return fallback('PARSER_RECONCILE')
   let file:FileHandle|undefined
   let fallbackReason:string|undefined
   try {

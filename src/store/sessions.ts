@@ -211,6 +211,7 @@ export function importSession(binding:Binding,input:SessionBatch,source:string,a
 export type SessionWriteOptions={
   busyTimeoutMs?:number
   beforeCommit?:()=>void
+  checkBase?:(base:State|undefined)=>void
 }
 
 type PreparedSessionWrite={
@@ -333,6 +334,7 @@ export function storeSession(binding:Binding,input:SessionBatch,parser?:ParserCo
       checkApproval?.()
       let s=state(p,id)
       if (s?.excluded) return {status:'excluded',session_key:id,added:0} as const
+      options?.checkBase?.(s)
       if (prepared && !s?.dirty && (s || !hasFolder(p,id)) && count(p,id)===(s?.count??0) &&
           JSON.stringify(s??null)===prepared.baseJson &&
           prepared.evidenceChecks.every(ev=>String(p.db.prepare("SELECT digest FROM docs WHERE kind='evidence' AND id=?").get(ev.id)?.digest??'')===ev.digest)) {

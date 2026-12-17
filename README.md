@@ -80,6 +80,15 @@ Moonmem은 세션 수집과 후보 생성을 로컬에서 처리한다. MCP 조�
 
 첫 수집은 `moonmem session sync start --source <범위 파일> --dry-run`으로 범위를 확인한 뒤 같은 명령의 `--dry-run`을 `--apply <digest>`로 바꿔 실행한다. `moonmem session sync status`에서 수집과 파생 결과를 따로 확인한다. [Windows 자정 예약과 중지·복구](docs/sot/ROLLOUT.md)는 별도로 선택한다.
 
+다음 턴이 진행 중일 때는 원본이 회전하거나 사라지기 전에 등록된 프로젝트에서 아래 명령을 직접 실행할 수 있다.
+
+```sh
+moonmem session checkpoint --host codex --source "<승인된 JSONL 파일>"
+moonmem session checkpoint --host claude --source "<승인된 JSONL 파일>"
+```
+
+활성 동기화 범위에 속하는 최상위 일반 JSONL만 읽는다. 경로 지정으로 수집 권한을 얻을 수 없다. 전체 파일의 완결 행을 검증한 뒤 마지막 완료 턴까지 기존 마스킹 정책으로 로컬에 저장한다. `partial`이면 진행 중인 턴이나 미완성 줄을 제외했다. 세션 종료나 전체 동기화 성공을 뜻하지 않는다. 반복 실행 시 기존 사건을 대조하고 이후 완료분은 다음 `session sync run`에서 이어 받는다. 저장 전에 사라진 발화는 복구할 수 없다. 이 명령은 제안 생성, 훅 설치, 예약 변경을 실행하지 않는다.
+
 설치본에서 `moonmem setup codex --dry-run`으로 사용자 MCP 설정과 작업 지침의 변경 대상을 확인한다. `moonmem setup codex --apply <digest>`로 적용한다. `--diagnose`로 파일을 대조하고 새 세션에서 memory_resume을 호출해 확인한다. 원복은 같은 digest로 `moonmem setup codex --restore <digest>`를 실행한다. claude, agy, qwen도 같은 절차를 사용한다. [호스트별 경로와 제한](docs/sot/CLIENTS.md)을 확인한다. 호스트가 등록한 단일 checkout 루트를 MCP roots로 제공하면 직접 연결한다. roots를 제공하지 않으면 launch를 사용한다.
 
 수동 설정 시 호스트에 stdio 명령으로 node와 설치한 moonshot-memory/dist/cli/main.js의 절대 경로, serve를 각각 등록한다. 기존 동명 등록과 차이를 먼저 확인한다. 작업 루트에서 `moonmem launch codex`처럼 시작한다. 지원 대상 이름은 codex, claude, agy, qwen이다. 프로젝트 전환 시 세션을 다시 연다.
