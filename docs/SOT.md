@@ -86,6 +86,7 @@ moonmem session derive --task <같은 작업 ID> --apply <검토한 digest>
 moonmem session episode --task <작업 ID>
 moonmem session status
 moonmem session show <session_key 또는 segment_id> [--from <순번>] [--limit <건수>]
+moonmem session source <wiki_id> [--json]
 moonmem session reindex
 moonmem session delete <session_key> [--digest <검토값>]
 moonmem export --ids <ids> --dry-run
@@ -167,6 +168,8 @@ doctor는 실제 바인딩, Node 버전, FTS5, 파일 접근, 색인 상태를 �
 - import 미리보기는 저장소와 수집 위치를 만들거나 변경하지 않는다. project_id, 로컬 키, 기존·신규 사건 수와 신규 JSONL 예상 바이트를 반환한다. ignored는 어댑터 제외 수, source_duplicates는 입력 내부 중복, duplicates는 저장 대상에서 제외된 중복이다. source_held와 source_masked는 전체 선별 사건 중 본문 보류와 마스킹 수다. 적용 결과의 held와 masked는 신규분이다. 보류한 입력은 사유 코드만 제공하며 적용값을 발급하지 않는다.
 - 적용은 경로·파일 정보·해독한 내용·선별 결과와 대상 홈·바인딩·해당 세션 상태를 다시 대조한다. 쓰기 잠금 안에서 대상 상태를 재확인한다. 입력 전체를 다시 검사하고 기존 순서가 일치하는 경우만 새 사건을 추가한다. 적용 뒤 다시 실행하려면 새 미리보기를 사용한다. 복원 시험은 별도 홈에서 동일 project_id로 바인딩하고 sessions와 collection을 복사한 뒤 session reindex와 show로 대조한다.
 - status는 로컬 키와 호스트·구간 수·사건 수를 제공한다. show는 기본 20건, 최대 100건이다. 묶음 ID를 주면 해당 묶음 안에서만 읽는다. from은 세션 전체 기준 0부터 시작한다. RECOVERY_REQUIRED 또는 INDEX_PENDING이면 원본 보존 상태를 확인하고 session reindex로 L0 위치를 복구한다. reindex는 기존 기록과 L0를 함께 대조한다.
+- source는 사용자가 로컬에서 현재 승인된 세션 유래 결정의 위키 ID를 명시할 때만 동작한다. 현재 바인딩에서 유일한 제안과 승인 digest, 기각·대체 여부, 요청 지문과 연결 범위, 확정 상태와 묶음 해시, 색인 위치를 대조한다. v1 수동 제안과 자동 발견이 연결한 주 세션의 마스킹 없는 공개 사용자 발화 한 건만 반환한다. 본문 상한은 UTF-8 64 KiB다. 승인 문장은 발화 일부이거나 별도 문안일 수 있어 원문과의 일치 여부를 구분한다.
+- 누락·삭제·제외·손상·모호한 연결 또는 한도 초과 시 본문을 전혀 반환하지 않는다. 인접 발화나 같은 작업의 다른 사건으로 확장하지 않는다. 호스트 파일 재탐색, 재수집, 절단, 요약 대체 및 자동 복구를 하지 않는다. 저장 전 사라진 내용은 복원할 수 없다. 일반 조회, MCP, 공유 및 미리보기의 공개 범위는 그대로 둔다.
 - delete는 구간·색인·참조 영향과 재수집 제외를 먼저 제시한다. 동일 digest 확인 후 해당 세션의 재수집 제외와 검토한 구간 해시를 먼저 남긴다. 중단 복구도 이 해시와 일치하는 파일에만 적용한다. 연결된 기록은 참조를 유지한다.
 
 ### 선택한 파일과 승인 범위의 증분 동기화

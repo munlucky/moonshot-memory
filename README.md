@@ -117,6 +117,20 @@ if ($view.withheld) {
 
 이 옵션은 CLI `recall` 전용이다. JSON 입력이나 MCP에 `current`를 넣거나 `--current`와 `"include_superseded":true`를 함께 쓰면 `INVALID_INPUT`이다. 대체된 기록은 기본 조회에서 `include_superseded`로 확인한다.
 
+### 승인한 결정의 사용자 발화 확인
+
+바인딩한 프로젝트에서 `moonmem recall` 결과의 `wiki` 목록을 확인한다. 사용자가 원문 확인을 요청한 경우에만 해당 결정의 `id` 한 개를 넣는다. 승인 직후에는 `approve` 결과의 `wiki_id`를 써도 된다.
+
+~~~text
+moonmem session source <wiki_id> [--json]
+~~~
+
+기본 출력과 `--json`은 같은 JSON 객체다. `decision`은 승인한 문안이며 `events[0].body`는 저장된 사용자 발화 전체다. 문장 일부만 추출했거나 검토 문안이 다르면 `matches_decision`은 `false`다. `seq`는 세션에서 0부터 센 순번이다. 출력에 대화 내용이 포함되므로 공유 로그에 남기지 않는다.
+
+현재 승인된 세션 유래 결정에 직접 연결된 주 세션의 공개 사용자 발화 한 건만 읽는다. 본문은 UTF-8 기준 최대 64 KiB다. 미승인·기각·대체된 결정, 삭제·제외·마스킹된 발화, 연결이나 해시를 확인할 수 없는 경우와 한도 초과 시 본문 없이 오류를 반환한다. 세션 키나 순번 범위는 받지 않는다.
+
+호스트 파일이 사라져도 로컬에 확정된 발화와 검증 자료가 남아 있으면 확인할 수 있다. 저장 전 유실된 내용은 복원하지 않으며 호스트의 압축을 막거나 다시 수집하지 않는다. 이 조회는 로컬 CLI 전용이다. 일반 검색·읽기, MCP 및 공유 패킷에는 원문을 추가하지 않는다.
+
 ### 보존형 거절과 일괄 검토
 
 승인하지 않을 후보는 `moonmem reject <proposal-id> --digest <검토값>`(선택 `--reason <사유>`)으로 보존형 거절(soft-reject)할 수 있다. 원본 세션과 `notes/` 후보 파일은 물리 삭제하지 않고 유지하며, 거절 기록은 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/rejected-proposals.json`에 저장한다(사용자 Git 저장소 루트에는 파일을 생성하지 않는다).

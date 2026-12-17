@@ -379,6 +379,10 @@ function main() {
       return showSession(binding,id!,from===undefined?undefined:Number(from),Number(limit??20))
     }
     requireThat(from===undefined && limit===undefined)
+    if (action==='source') {
+      requireThat(positionals.length===2 && id && flags.length===(values.json ? 3 : 2))
+      return import('../store/decision-source.js').then(({decisionSource})=>decisionSource(binding,id))
+    }
     if (action==='delete') {
       requireThat(positionals.length===2)
       return deleteSession(binding,id!,digest)

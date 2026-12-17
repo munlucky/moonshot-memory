@@ -1,7 +1,7 @@
 import { localKey, hostEventKey } from './session.js'
 import { compare } from './check.js'
 import { heads } from './handoffs.js'
-import { episodeId, noteRequest, readLinks } from '../store/session-links.js'
+import { episodeId, noteRequest, readLinks, type Part } from '../store/session-links.js'
 import { load, state } from '../store/session-index.js'
 import {
   addRejectedEntry, loadRejectedIds, normalizeSourceKeys, removeRejectedEntry
@@ -141,12 +141,32 @@ export function findClaimConflicts(
     .map(({ _score, ...item }) => item)
 }
 
-function origins(p:Project,note:Note) {
+function origins(p:Project,note:Note,unique=false) {
   if (note.producer!=='moonmem-session') return
   try {
     const links=readLinks(p,episodeId(p,note.task_id))?.links.filter(r=>r.notes.includes(note.id))??[]
+    if (unique && (links.length!==1 || links[0]!.notes.filter(id=>id===note.id).length!==1)) return []
     return links.map(({notes,evidence,...part})=>part)
   } catch { return [] }
+}
+
+function verifyRequest(p:Project,note:Note,sources:Part[]) {
+  requireThat(sources.length && note.request_id===noteRequest(episodeId(p,note.task_id),sources,
+    note.claim,note.category,note.target_id,note.refs.map(ref=>ref.dst)),'INVALID_REFERENCE')
+}
+
+function verifiedRange(p:Project,note:Note,r:Part) {
+  const s=state(p,r.session_key)
+  requireThat(s && !s.dirty && !s.excluded && r.first_seq<=r.last_seq && r.last_seq<s.count,'INVALID_REFERENCE')
+  const segment=load(p,r.session_key,r.segment_id,r.expected_digest)
+  const rows=segment.rows.filter(({event:e})=>e.seq>=r.first_seq && e.seq<=r.last_seq)
+  requireThat(rows.length===r.last_seq-r.first_seq+1,'INVALID_REFERENCE')
+  for (const {event:e} of rows) {
+    requireThat(!e.task_id || e.task_id===note.task_id,'INVALID_REFERENCE')
+    if (note.category==='decision')
+      requireThat(e.role==='user' && e.masking==='clear' && !e.parent_session_key,'INVALID_REFERENCE')
+  }
+  return {s,segment,rows}
 }
 
 function provenance(p:Project,note:Note) {
@@ -157,22 +177,8 @@ function provenance(p:Project,note:Note) {
     return [hostEventKey(localKey(note.project_id,host,session_id),event_id)]
   }
   try {
-    if (!sources.length || note.request_id!==noteRequest(episodeId(p,note.task_id),sources,
-      note.claim,note.category,note.target_id,note.refs.map(ref=>ref.dst))) return
-    const events:string[]=[]
-    for (const r of sources) {
-      const s=state(p,r.session_key)
-      if (!s || s.dirty || s.excluded || r.first_seq>r.last_seq || r.last_seq>=s.count) return
-      const rows=load(p,r.session_key,r.segment_id,r.expected_digest).rows
-        .filter(({event:e})=>e.seq>=r.first_seq && e.seq<=r.last_seq)
-      if (rows.length!==r.last_seq-r.first_seq+1) return
-      for (const {event:e} of rows) {
-        if (e.task_id && e.task_id!==note.task_id) return
-        if (note.category==='decision' && (e.role!=='user' || e.masking!=='clear' || e.parent_session_key)) return
-        events.push(e.event_key)
-      }
-    }
-    return events.sort()
+    verifyRequest(p,note,sources)
+    return sources.flatMap(r=>verifiedRange(p,note,r).rows.map(row=>row.event.event_key)).sort()
   } catch { return }
 }
 
@@ -214,8 +220,10 @@ function groups(p:Project,task?:string) {
 }
 
 function missing(p: Project, note: Note) {
-  const gaps: string[] = []
-  if (!provenance(p,note)) gaps.push('세션 출처')
+  return missingEvidence(p,note,provenance(p,note) ? [] : ['세션 출처'])
+}
+
+function missingEvidence(p:Project,note:Note,gaps:string[]) {
   if (note.basis === 'hypothesis') gaps.push('가설 검증')
   const observed = new Set<string>()
   for (const ref of note.refs) {
@@ -230,6 +238,35 @@ function missing(p: Project, note: Note) {
     gaps.push('정정 또는 결정 근거')
   }
   return gaps
+}
+
+// Resolve only the actual approved proposal. Review groups may include other sessions.
+export function approvedDecisionRange(p:Project,id:string) {
+  const wiki=p.entries.get(id)?.record
+  requireThat(wiki?.kind==='wiki' && wiki.project_id===p.binding.project_id && p.review(wiki)==='approved' &&
+    wiki.type==='decision' && wiki.producer==='moonmem-session' && !wiki.event && !wiki.session_id &&
+    wiki.basis===undefined && !wiki.topics && wiki.verified.length===1 && wiki.verified[0]!.by==='user' &&
+    wiki.verified[0]!.at===wiki.recorded_at,'INVALID_REFERENCE')
+  const proposal=wiki.refs[0]
+  requireThat(proposal?.relation==='proposal','INVALID_REFERENCE')
+  const entry=p.entries.get(proposal.dst)
+  const note=entry?.record
+  requireThat(entry && entry.digest===proposal.expected_digest && note?.kind==='note' &&
+    note.project_id===wiki.project_id && note.task_id===wiki.task_id && note.producer===wiki.producer &&
+    note.category===wiki.type && note.basis==='user_statement' && !note.target_id &&
+    !note.event && !note.session_id && !note.topics && wiki.body===note.claim.replace(/\r\n?/g,'\n') &&
+    !loadRejectedIds(p.root,wiki.project_id).has(note.id),'INVALID_REFERENCE')
+  for (const {record:r} of p.entries.values()) {
+    if (r.kind==='wiki' && r.id!==id)
+      requireThat(!r.refs.some(ref=>ref.relation==='proposal' && ref.dst===note.id),'INVALID_REFERENCE')
+  }
+  requireThat(!missingEvidence(p,note,[]).length && note.refs.every(ref=>ref.relation==='evidence') &&
+    wiki.review_digest===reviewDigest([proposal,...note.refs],wiki.body,note),'INVALID_REFERENCE')
+  const sources=origins(p,note,true)
+  const part=sources?.[0]
+  requireThat(sources && part && part.first_seq===part.last_seq,'INVALID_REFERENCE')
+  verifyRequest(p,note,sources)
+  return {wiki,note,part,...verifiedRange(p,note,part)}
 }
 
 export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-session'='moonmem') {
