@@ -126,6 +126,34 @@ if ($view.withheld) {
 
 이 옵션은 CLI `recall` 전용이다. JSON 입력이나 MCP에 `current`를 넣거나 `--current`와 `"include_superseded":true`를 함께 쓰면 `INVALID_INPUT`이다. 대체된 기록은 기본 조회에서 `include_superseded`로 확인한다.
 
+### 지금 보여 줄 기억 판정
+
+바인딩한 프로젝트에서 `moonmem context`에 JSON을 표준 입력으로 보낸다. 명시적으로 호출할 때만 `recall --current`를 한 번 실행한다. `query`는 필수이며 `task_id`를 지정하면 해당 과제에 한정한다.
+
+| trigger | 제시 조건 |
+| --- | --- |
+| `explicit` | 요청한 주제의 승인 위키와 검사 |
+| `session_start` | 세션을 시작할 때 확인할 현재 승인 위키 |
+| `before_edit` | `path`가 검사 또는 승인 위키의 직접 근거 검사가 감시하는 파일과 일치할 때. 바인딩 루트 기준 상대 경로나 루트 내부 절대 경로를 사용한다. 상위 이동과 링크는 제외한다. |
+| `after_failure` | `task_id`와 `failure`가 필수다. 같은 과제에서 검사 라벨이 정확히 일치한 실패와 그 실패를 직접 근거로 삼은 위키만 제시한다. |
+
+~~~powershell
+'{"trigger":"before_edit","query":"fee","task_id":"T","path":"src/fee.js"}' | moonmem context
+$request = @{trigger='after_failure'; query='fee'; task_id='T'; failure='fee rate'}
+$first = $request | ConvertTo-Json -Compress | moonmem context | ConvertFrom-Json
+$request.shown = @($first.items | Select-Object id, comparison)
+# 같은 라벨의 두 번째 실패에서만 실행한다.
+$request.repeated = 1
+$second = $request | ConvertTo-Json -Depth 5 -Compress | moonmem context | ConvertFrom-Json
+$second.items
+~~~
+
+호출자가 같은 세션의 표시 이력을 `shown`에 시간순으로 보낸다(최대 64개). 각 항목에 `id`, `comparison`, 상세 참조를 받았는지를 나타내는 불리언 `detail`을 기록한다. 기본값은 false다. 같은 상태의 최소 표시는 반복하지 않는다. 같은 과제·라벨의 이전 실패 횟수 `repeated`가 1 이상이면 아직 제공하지 않은 참조를 한 번 추가한다. 사용자가 직접 상세를 요청하면 `detail:true`로 다시 받을 수 있다. 위키는 `memory_read`의 ids, 검사는 `memory_episode_v1`의 record_ids를 안내하며 자동으로 조회하지 않는다.
+
+위키 요약은 본문과 같아 직접 검사 ID만 덧붙인다. 검사는 경로가 없는 짧은 한 줄 요약만 허용한다. 분리된 과거 관찰은 ID·종류·changed·withheld만 표시한다. `present:false`이면 `reason`에서 감시 범위 밖(`outside_watch_scope`), 실패 근거 없음(`no_matching_failure`), 이미 표시함(`already_shown`), 선별 보류(`selection_*`)를 구분한다. `limit`은 기본 3개, 최대 6개다. 항목 수나 JSON 4096바이트 한도에 도달하면 `item_limit` 또는 `byte_limit`과 함께 이번 선별에서 더 제시할 수 있었던 수를 `omitted`로 반환한다.
+
+세션 이력을 저장하거나 훅을 설치하지 않는다. MCP 도구는 그대로다. 실제 호스트의 자동 호출과 모델 해결률은 NOT_RUN이다.
+
 ### 승인한 결정의 사용자 발화 확인
 
 바인딩한 프로젝트에서 `moonmem recall` 결과의 `wiki` 목록을 확인한다. 사용자가 원문 확인을 요청한 경우에만 해당 결정의 `id` 한 개를 넣는다. 승인 직후에는 `approve` 결과의 `wiki_id`를 써도 된다.

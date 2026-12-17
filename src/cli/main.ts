@@ -12,6 +12,7 @@ import {
   applyBatchReview, parseBatchChoice, propose, type BatchReviewAction
 } from '../domain/knowledge.js'
 import { read, recall, recallCurrent } from '../retrieval/query.js'
+import { interventionContext } from '../retrieval/intervention.js'
 import { importRun } from '../adapters/relay/import.js'
 import { history } from './history.js'
 import { setup, interactiveSetup } from './setup.js'
@@ -33,7 +34,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current']
+    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -426,11 +427,12 @@ function main() {
     process.exitCode = result.exit_code
     return result
   }
-  const input = ['handoff','propose','read','recall'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
+  const input = ['handoff','propose','read','recall','context'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
   if (cmd === 'recall') {
     const lookup = values.current ? recallCurrent : recall
     return withQuery(binding,p=>lookup(p,input,environment),trace)
   }
+  if (cmd === 'context') return withQuery(binding,p=>interventionContext(p,input,environment),trace)
   if (cmd === 'read') return withQuery(binding,p=>read(p,input,environment),trace)
   if (cmd === 'resume') return withQuery(binding,p=>resume(p, {...(task !== undefined && {task_id:task}),
         ...(values.run !== undefined && {run_id:values.run}),
