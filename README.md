@@ -126,6 +126,17 @@ if ($view.withheld) {
 
 이 옵션은 CLI `recall` 전용이다. JSON 입력이나 MCP에 `current`를 넣거나 `--current`와 `"include_superseded":true`를 함께 쓰면 `INVALID_INPUT`이다. 대체된 기록은 기본 조회에서 `include_superseded`로 확인한다.
 
+### 코드 기호와 공백을 그대로 찾기
+
+~~~powershell
+'{"query":"=>"}' | moonmem recall --current --literal
+'{"query":"C++","task_id":"build","limit":6}' | moonmem recall --current --literal
+~~~
+
+`C++`로 찾으면 `C#`만 있는 기록은 제외한다. 질의를 NFC로 정규화하고 대소문자, 공백, 기호를 그대로 비교한다. 제목 또는 요약과 주제를 공백으로 이은 본문에 질의 전체가 연속으로 있으면 일치한다. 단어 경계나 의미는 판단하지 않는다.
+
+지정한 범위의 행을 선형으로 읽으므로 기록이 많으면 `task_id`나 `run_id`로 범위를 좁힌다. 제목 전체가 같은 기록을 먼저 두고 최신순, 같은 시각에는 ID 오름차순으로 정렬한다. 위키와 근거에서 각각 기본 3건, 최대 6건을 고른 뒤 보류한 자리는 채우지 않는다. 로컬 CLI `recall --current` 전용이며 `--korean`과 함께 쓸 수 없다. JSON이나 MCP 입력에는 `literal`을 추가하지 않는다.
+
 ### 한국어 조사·어미로 놓친 승인 위키 찾기
 
 바인딩한 프로젝트에서 다음처럼 실행하면 이번 조회에만 `저장소에서는`의 접두어 후보로 `저장소`도 검색한다. 근거 목록은 기존 검색을 유지한다.

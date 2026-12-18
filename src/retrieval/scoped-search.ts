@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-type Scope = {task_id?:string, run_id?:string, include_superseded?:boolean}
+type Scope = {task_id?:string, run_id?:string, include_superseded?:boolean, limit?:number}
 type Hit = {id:string, exact:number, recorded_at:string, score:number}
 
 const K1 = 1.2
@@ -65,7 +65,7 @@ function frequency(native:number, globalIdf:number, globalPenalty:number) {
   return Math.round(scale * globalPenalty * ratio / (1 - ratio))
 }
 
-export function scopedSearch(db:DatabaseSync, kind:'wiki'|'evidence', input:Scope, title:string, terms:string[]) {
+export function scopedSearch(db:DatabaseSync, kind:'wiki'|'evidence', input:Scope, title:string, terms:string[]|'literal') {
   const filters = ['docs.kind=?']
   const params:string[] = [kind]
   if (kind === 'wiki') filters.push(input.include_superseded
@@ -77,6 +77,12 @@ export function scopedSearch(db:DatabaseSync, kind:'wiki'|'evidence', input:Scop
     }
   }
   const where = filters.join(' AND ')
+  if (terms === 'literal') {
+    return db.prepare(`SELECT docs.id FROM docs CROSS JOIN search ON search.rowid=docs.rid
+      WHERE ${where} AND (instr(search.title,?)>0 OR instr(search.body,?)>0)
+      ORDER BY (search.title=?) DESC, docs.recorded_at DESC, docs.id ASC LIMIT ?`)
+      .all(...params,title,title,title,input.limit ?? 3).map(row=>({id:String(row.id)}))
+  }
   // A missing size must reach native bm25 and raise a SQLite error, not hide the match.
   const hits = db.prepare(`SELECT docs.id, docs.recorded_at, title=? AS exact, sz,
       bm25(search,?,?) AS native

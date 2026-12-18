@@ -24,7 +24,7 @@ import { withQuery } from '../store/recall-index.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
 
-const isKoreanFlag = (arg:string) => arg === '--korean' || arg.startsWith('--korean=')
+const isRecallMode = (arg:string) => ['--korean','--literal'].includes(arg.split('=',1)[0]!)
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
     session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','target','root','dry-run','diagnose','summary','quiet'],
@@ -35,7 +35,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean'], context:['environment']
+    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -215,13 +215,13 @@ function main() {
     json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
     watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
     'python-executable':{type:'string',multiple:true},
-    summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'},
+    summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
     undo:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}
   }}))
   requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
-  requireThat(!values.korean || values.current)
+  if (values.korean || values.literal) requireThat(values.current && !(values.korean && values.literal))
   requireThat(!values.quiet || values.summary)
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
@@ -432,7 +432,7 @@ function main() {
   const input = ['handoff','propose','read','recall','context'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
   if (cmd === 'recall') {
     return withQuery(binding,p=>values.current
-      ? recallCurrent(p,input,environment,values.korean)
+      ? recallCurrent(p,input,environment,values.literal ? 'literal' : values.korean ? 'korean' : 'lexical')
       : recall(p,input,environment),trace)
   }
   if (cmd === 'context') return withQuery(binding,p=>interventionContext(p,input,environment),trace)
@@ -504,12 +504,12 @@ function main() {
 
 try {
   if (process.argv[2] === 'serve') {
-    requireThat(!args.some(isKoreanFlag))
+    requireThat(!args.some(isRecallMode))
     requireThat(!args.includes('--current'))
     const { serve } = await import('../adapters/mcp/server.js')
     await trace.measureAsync('startup', () => serve(process.argv.slice(3)))
   } else if (process.argv[2] === 'launch') {
-    requireThat(args[1] === '--' || (!args.includes('--current') && !args.some(isKoreanFlag)))
+    requireThat(args[1] === '--' || (!args.includes('--current') && !args.some(isRecallMode)))
     trace.measure('service', () => launch(args))
   } else {
     const out = await main()

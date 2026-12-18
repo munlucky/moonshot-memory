@@ -10,6 +10,7 @@ const query = validator<Query>('memory_recall')
 const selection = validator<{ids:string[], window?:number}>('memory_read')
 
 type CheckScope = (check:Check)=>boolean
+type SearchMode = 'lexical'|'korean'|'literal'
 
 function evidence(p:RecallView, ref:RecordV1['refs'][number], missing:Set<string>, conflicts:Set<string>) {
   const source = p.lookup(ref.dst)
@@ -51,11 +52,12 @@ function inspector(p: RecallView, environment?:string, comparisons = new Map<str
   }
 }
 
-function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', korean:boolean,
+function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', mode:SearchMode,
     missing:Set<string>, conflicts:Set<string>, scope?:CheckScope) {
   const title = input.query.normalize()
-  const terms = title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
-  if (!terms.length) return []
+  if (!title.trim()) return []
+  const terms = mode === 'literal' ? mode :
+    title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
   const limit = input.limit ?? 3
   const lexical = scopedSearch(p.db,kind,input,title,terms)
   if (scope) {
@@ -86,7 +88,7 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', korean:boo
     }
     return records
   }
-  const extra = korean && kind === 'wiki' && (limit > 3 || lexical.length < limit) && expansion(title)
+  const extra = mode === 'korean' && kind === 'wiki' && (limit > 3 || lexical.length < limit) && expansion(title)
   if (!extra) return lexical.slice(0,limit).map(row => p.lookup(row.id)!.record)
 
   const expanded = scopedSearch(p.db,kind,input,extra.title,extra.terms)
@@ -99,19 +101,20 @@ export function recall(p: RecallView, data: unknown, environment?:string) {
   return runRecall(p,query(data),environment)
 }
 
-export function recallCurrent(p: RecallView, data: unknown, environment?:string, korean=false) {
-  return currentPage(p,data,environment,korean).page
+export function recallCurrent(p: RecallView, data: unknown, environment?:string, mode:SearchMode|boolean='lexical') {
+  const selected = typeof mode === 'boolean' ? (mode ? 'korean' : 'lexical') : mode
+  return currentPage(p,data,environment,selected).page
 }
 
 export function recallScopedChecks(p:RecallView, data:unknown, scope:CheckScope, environment?:string) {
-  return currentPage(p,data,environment,false,scope).page
+  return currentPage(p,data,environment,'lexical',scope).page
 }
 
-function currentPage(p: RecallView, data: unknown, environment?:string, korean=false, scope?:CheckScope) {
+function currentPage(p: RecallView, data: unknown, environment?:string, mode:SearchMode='lexical', scope?:CheckScope) {
   const input = query(data)
   requireThat(!input.include_superseded)
   const comparisons = new Map<string,ReturnType<typeof compare>>()
-  const result = runRecall(p,input,environment,comparisons,korean,scope)
+  const result = runRecall(p,input,environment,comparisons,mode,scope)
   return {input,result,comparisons,page:projectCurrent(p,result,comparisons)}
 }
 
@@ -134,14 +137,14 @@ export function inspectCurrentScope(p: RecallView, data: unknown, scope: Extract
 }
 
 function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>,
-    korean=false, scope?:CheckScope) {
+    mode:SearchMode='lexical', scope?:CheckScope) {
   p.checkSearch?.()
   const inspect = inspector(p,environment,comparisons)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
   function layer(kind:'wiki'|'evidence') {
     try {
-      return search(p,input,kind,korean,missing,conflicts,scope).map(r => inspect(r,missing,conflicts))
+      return search(p,input,kind,mode,missing,conflicts,scope).map(r => inspect(r,missing,conflicts))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') throw error
       return undefined
