@@ -1,4 +1,4 @@
-import { requireThat, sessionKey, validator, type RecordV1 } from '../domain/records.js'
+import { requireThat, sessionKey, validator, type Check, type RecordV1 } from '../domain/records.js'
 import { projectCurrent } from './current.js'
 import { expansion, supplement } from './korean.js'
 import { scopedSearch } from './scoped-search.js'
@@ -8,6 +8,21 @@ import type { RecallView } from '../store/recall-index.js'
 type Query = {query:string, task_id?:string, run_id?:string, limit?:number, include_superseded?:boolean}
 const query = validator<Query>('memory_recall')
 const selection = validator<{ids:string[], window?:number}>('memory_read')
+
+type CheckScope = (check:Check)=>boolean
+
+function evidence(p:RecallView, ref:RecordV1['refs'][number], missing:Set<string>, conflicts:Set<string>) {
+  const source = p.lookup(ref.dst)
+  if (source?.record.kind !== 'evidence') {
+    missing.add(ref.dst)
+    return
+  }
+  if (ref.expected_digest && ref.expected_digest !== source.digest) {
+    conflicts.add('근거 해시 불일치 ' + ref.dst)
+    return
+  }
+  return source.record
+}
 
 function inspector(p: RecallView, environment?:string, comparisons = new Map<string,ReturnType<typeof compare>>()) {
   function checked(record: Extract<RecordV1,{kind:'evidence'}>) {
@@ -25,16 +40,8 @@ function inspector(p: RecallView, environment?:string, comparisons = new Map<str
       return {...base,observed:r.observed,...checked(r)}
     }
     const states = refs.map(ref => {
-      const source = p.lookup(ref.dst)
-      if (source?.record.kind !== 'evidence') {
-        missing.add(ref.dst)
-        return 'unknown'
-      }
-      if (ref.expected_digest && ref.expected_digest !== source.digest) {
-        conflicts.add('근거 해시 불일치 ' + ref.dst)
-        return 'unknown'
-      }
-      return checked(source.record).comparison
+      const source = evidence(p,ref,missing,conflicts)
+      return source ? checked(source).comparison : 'unknown'
     })
     if (r.kind !== 'wiki' || !refs.length)
       return {...base,comparison:'not_applicable',reason:'파일 비교 대상 아님'}
@@ -44,12 +51,41 @@ function inspector(p: RecallView, environment?:string, comparisons = new Map<str
   }
 }
 
-function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', korean:boolean) {
+function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', korean:boolean,
+    missing:Set<string>, conflicts:Set<string>, scope?:CheckScope) {
   const title = input.query.normalize()
   const terms = title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
   if (!terms.length) return []
   const limit = input.limit ?? 3
   const lexical = scopedSearch(p.db,kind,input,title,terms)
+  if (scope) {
+    // Inspect the original page even when irrelevant. Beyond it, validate
+    // every direct link but reserve file comparisons for qualifying hits.
+    const records:RecordV1[] = []
+    let matches = 0
+    for (const [index,hit] of lexical.entries()) {
+      const r = p.lookup(hit.id)?.record
+      if (!r || r.id!==hit.id || r.kind!==kind || r.project_id!==p.binding.project_id ||
+          (input.task_id && r.task_id!==input.task_id)) {
+        missing.add(hit.id)
+        continue
+      }
+      let eligible = r.kind==='evidence' && r.source==='check' && scope(r)
+      if (r.kind==='wiki') {
+        for (const ref of r.refs) {
+          if (ref.relation!=='evidence') continue
+          const source = evidence(p,ref,missing,conflicts)
+          if (!source) continue
+          if (source.id!==ref.dst || source.project_id!==r.project_id || !ref.expected_digest)
+            missing.add(ref.dst)
+          else if (source.source==='check' && scope(source)) eligible = true
+        }
+      }
+      if (index<limit || eligible) records.push(r)
+      if (eligible && ++matches===limit) break
+    }
+    return records
+  }
   const extra = korean && kind === 'wiki' && (limit > 3 || lexical.length < limit) && expansion(title)
   if (!extra) return lexical.slice(0,limit).map(row => p.lookup(row.id)!.record)
 
@@ -67,11 +103,15 @@ export function recallCurrent(p: RecallView, data: unknown, environment?:string,
   return currentPage(p,data,environment,korean).page
 }
 
-function currentPage(p: RecallView, data: unknown, environment?:string, korean=false) {
+export function recallScopedChecks(p:RecallView, data:unknown, scope:CheckScope, environment?:string) {
+  return currentPage(p,data,environment,false,scope).page
+}
+
+function currentPage(p: RecallView, data: unknown, environment?:string, korean=false, scope?:CheckScope) {
   const input = query(data)
   requireThat(!input.include_superseded)
   const comparisons = new Map<string,ReturnType<typeof compare>>()
-  const result = runRecall(p,input,environment,comparisons,korean)
+  const result = runRecall(p,input,environment,comparisons,korean,scope)
   return {input,result,comparisons,page:projectCurrent(p,result,comparisons)}
 }
 
@@ -93,14 +133,15 @@ export function inspectCurrentScope(p: RecallView, data: unknown, scope: Extract
   return {lexical,current,comparisons}
 }
 
-function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>, korean=false) {
+function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>,
+    korean=false, scope?:CheckScope) {
   p.checkSearch?.()
   const inspect = inspector(p,environment,comparisons)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
   function layer(kind:'wiki'|'evidence') {
     try {
-      return search(p,input,kind,korean).map(r => inspect(r,missing,conflicts))
+      return search(p,input,kind,korean,missing,conflicts,scope).map(r => inspect(r,missing,conflicts))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') throw error
       return undefined

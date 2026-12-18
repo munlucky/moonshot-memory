@@ -54,7 +54,11 @@ export function editPath(root:string, path:string) {
   } catch { return }
 }
 
-function inScope(input:InterventionInput, path:string|undefined, s:Source) {
+export function interventionPath(input:InterventionInput, root:string) {
+  return input.trigger==='before_edit' && input.path ? editPath(root,input.path) : undefined
+}
+
+export function inScope(input:InterventionInput, path:string|undefined, s:Source) {
   if (input.trigger==='before_edit') return path!==undefined && s.watched.some(w=>w.path===path)
   if (input.trigger==='after_failure') return !!input.task_id && s.task_id===input.task_id &&
     s.observed==='failed' && s.label===input.failure
@@ -130,7 +134,6 @@ export function selectIntervention(input:InterventionInput, project:string, path
 
 export function decideIntervention(input:InterventionInput, binding:Pick<Binding,'project_id'|'root'>,
     candidates:Candidate[], selection:string):Decision {
-  const path = selection==='applied' && input.trigger==='before_edit' && input.path
-    ? editPath(binding.root,input.path) : undefined
+  const path = selection==='applied' ? interventionPath(input,binding.root) : undefined
   return selectIntervention(input,binding.project_id,path,candidates,selection)
 }
