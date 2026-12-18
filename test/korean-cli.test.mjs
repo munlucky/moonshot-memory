@@ -53,6 +53,20 @@ function fixture(t) {
   return {save,cli,binding,cwd,home}
 }
 
+function measuredRecall(p,input,korean,environment,failAt) {
+  let searches = 0
+  const db = new Proxy(p.db,{get(target,key){
+    if (key==='prepare') return sql=>{
+      if (sql.includes('AS native') && ++searches===failAt)
+        throw Object.assign(new Error('search'),{code:'ERR_SQLITE_ERROR'})
+      return target.prepare(sql)
+    }
+    return Reflect.get(target,key,target)
+  }})
+  const page = recallCurrent({...p,db},input,environment,korean)
+  return {page,searches}
+}
+
 test('preserve lexical prefix, replace ranks four and five, scope both rankings and cap expansion',t=>{
   const {save,cli,binding} = fixture(t)
   const extras = save(add=>{
@@ -66,6 +80,17 @@ test('preserve lexical prefix, replace ranks four and five, scope both rankings 
   for (let limit=1;limit<=6;limit++)
     assert.deepEqual(ids(cli(korean,{...input,limit})),expected.slice(0,limit))
   assert.deepEqual(cli(korean,{query:input.query}),{...original,wiki:original.wiki.slice(0,3)})
+  withQuery(binding,p=>{
+    for (const limit of [undefined,1,2,3,4,5,6]) {
+      const request = limit===undefined ? {query:input.query} : {...input,limit}
+      const base = measuredRecall(p,request,false)
+      const ko = measuredRecall(p,request,true)
+      assert.equal(base.searches,2)
+      assert.equal(ko.searches-base.searches,limit>3 ? 1 : 0)
+      assert.deepEqual(ids(ko.page),expected.slice(0,limit ?? 3))
+      if (!(limit>3)) assert.deepEqual(ko.page,base.page)
+    }
+  })
   save(add=>{
     for (let i=0;i<8;i++) add('검색 '+i,{task_id:'other'})
     add('검색 미승인',{},'pending')
@@ -89,27 +114,24 @@ test('preserve lexical prefix, replace ranks four and five, scope both rankings 
 
 test('literal terms, NFC exact title, no extra search without new terms, expansion failure',t=>{
   const {save,cli,binding} = fixture(t)
-  const [exact,extra] = save(add=>['저장소에서는','저장소'].map(s=>add(s)))
+  const [exact,extra,only] = save(add=>['저장소에서는','저장소','자료집'].map(s=>add(s)))
   assert.deepEqual(ids(cli(korean,{query:'저장소에서는'.normalize('NFD')})),[exact,extra])
   assert.deepEqual(ids(cli(korean,{query:'" OR 1=1 -- 저장소에서는 저장소에서는'})),[exact,extra])
   const plain = {query:'저장소 저장소에서는 v2에서는 v1-을 foo'}
   assert.deepEqual(cli(korean,plain),cli(current,plain))
   withQuery(binding,p=>{
-    let searches = 0
-    const db = new Proxy(p.db,{get(target,key){
-      if (key==='prepare') return sql=>{
-        if (sql.includes('AS native') && ++searches===2)
-          throw Object.assign(new Error('search'),{code:'ERR_SQLITE_ERROR'})
-        return target.prepare(sql)
-      }
-      return Reflect.get(target,key,target)
-    }})
-    const partial = recallCurrent({...p,db},{query:'저장소에서는'},undefined,true)
+    for (const input of [{query:'자료집을',limit:1},{query:'저장소에서는',limit:2},{query:'저장소에서는'}]) {
+      const base = measuredRecall(p,input,false)
+      const ko = measuredRecall(p,input,true)
+      assert.equal(ko.searches-base.searches,1)
+      assert.deepEqual(ids(ko.page),input.limit===1 ? [only] : [exact,extra])
+    }
+    const {page:partial} = measuredRecall(p,{query:'저장소에서는'},true,undefined,2)
     assert.equal(partial.coverage,'evidence_only')
     assert.equal(partial.selection,'partial_search')
     assert.deepEqual(partial.wiki,[])
-    searches = 0
-    assert.equal(recallCurrent({...p,db},plain,undefined,true).coverage,'wiki_only')
+    const {page,searches} = measuredRecall(p,plain,true,undefined,2)
+    assert.equal(page.coverage,'wiki_only')
     assert.equal(searches,2)
   })
 })
@@ -143,7 +165,16 @@ test('same check shared by both layers, no backfill, no expansion of evidence, i
   assert.deepEqual(after.withheld,[{id:observed,kind:'wiki',reason:'changed_observation'},
     {id,kind:'evidence',reason:'changed_check'}])
   assert.deepEqual(ids(cli(args,{...input,limit:1})),[])
+  const held = save(add=>{
+    add('변경')
+    return add('변경을',{basis:'observed',evidence_ids})
+  })
   withQuery(binding,p=>{
+    const request = {query:'변경을',limit:1}
+    const base = measuredRecall(p,request,false,environment)
+    assert.deepEqual(base.page.withheld,[{id:held,kind:'wiki',reason:'changed_observation'}])
+    assert.deepEqual(base.page.wiki,[])
+    assert.deepEqual(measuredRecall(p,request,true,environment),base)
     for (const [source,reason] of [[undefined,'incomplete_source'],[{...p.lookup(id),digest:'0'.repeat(64)},'conflict']]) {
       const page = recallCurrent({...p,lookup:key=>key===id?source:p.lookup(key)},
         {query:'색인을'},environment,true)

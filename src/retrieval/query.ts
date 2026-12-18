@@ -50,7 +50,7 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', korean:boo
   if (!terms.length) return []
   const limit = input.limit ?? 3
   const lexical = scopedSearch(p.db,kind,input,title,terms)
-  const extra = korean && kind === 'wiki' && expansion(title)
+  const extra = korean && kind === 'wiki' && (limit > 3 || lexical.length < limit) && expansion(title)
   if (!extra) return lexical.slice(0,limit).map(row => p.lookup(row.id)!.record)
 
   const expanded = scopedSearch(p.db,kind,input,extra.title,extra.terms)
