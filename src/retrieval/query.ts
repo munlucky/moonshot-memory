@@ -57,11 +57,33 @@ export function recall(p: RecallView, data: unknown, environment?:string) {
 }
 
 export function recallCurrent(p: RecallView, data: unknown, environment?:string) {
+  return currentPage(p,data,environment).page
+}
+
+function currentPage(p: RecallView, data: unknown, environment?:string) {
   const input = query(data)
   requireThat(!input.include_superseded)
   const comparisons = new Map<string,ReturnType<typeof compare>>()
   const result = runRecall(p,input,environment,comparisons)
-  return projectCurrent(p,result,comparisons)
+  return {input,result,comparisons,page:projectCurrent(p,result,comparisons)}
+}
+
+// Internal research caller supplies a verified wiki scope. Share the search,
+// comparisons and current projection without treating lexical hits as coverage
+// of the entire scope or widening the product's result page.
+export function inspectCurrentScope(p: RecallView, data: unknown, scope: Extract<RecordV1,{kind:'wiki'}>[]) {
+  const {input,result,comparisons,page:lexical} = currentPage(p,data)
+  requireThat(!input.run_id)
+  const inspect = inspector(p,undefined,comparisons)
+  const missing = new Set(result.missing_source_ids)
+  const conflicts = new Set(result.conflicts)
+  const wiki = scope.map(record=>{
+    requireThat(record.project_id===p.binding.project_id && p.review(record)==='approved' &&
+      (!input.task_id || record.task_id===input.task_id))
+    return inspect(record,missing,conflicts)
+  })
+  const current = projectCurrent(p,{...result,wiki,missing_source_ids:[...missing],conflicts:[...conflicts]},comparisons)
+  return {lexical,current,comparisons}
 }
 
 function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>) {
