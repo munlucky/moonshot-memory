@@ -9,6 +9,8 @@ import { withReadOnlyProject } from '../../dist/store/project.js'
 import { extension, fingerprint, folders } from '../../dist/store/recall-catalog.js'
 import { loadRejectedIds } from '../../dist/store/rejected.js'
 import { inspectCurrentScope } from '../../dist/retrieval/query.js'
+import { scopedSearch } from '../../dist/retrieval/scoped-search.js'
+import { expansion, supplement } from '../korean/terms.mjs'
 import { checkQuery, limits, rank } from './rank.mjs'
 
 const validate = validator('memory_recall')
@@ -106,7 +108,7 @@ function watched(p, comparisons) {
   return marks
 }
 
-function snapshot(request) {
+function snapshot(request, korean) {
   const bound = binding()
   const read = withReadOnlyProject(bound, p => {
     audit(p)
@@ -123,7 +125,7 @@ function snapshot(request) {
         excluded++
         continue
       }
-      ensure(scope.length < limits.summaries, 'scope_too_large')
+      ensure(scope.length < (korean ? 1024 : limits.summaries), 'scope_too_large')
       publication(p, record, rejected, used)
       scope.push(record)
     }
@@ -132,7 +134,10 @@ function snapshot(request) {
     for (const page of [lexical, current]) ensure(page.selection === 'applied', page.selection)
     const documents = current.wiki.map(({ id, summary }) => ({ id, summary }))
     const states = new Map(current.wiki.map(({ id, comparison }) => [id, comparison]))
-    return { bound, digests, rejected, documents, states, comparisons, marks: watched(p, comparisons),
+    const extra = korean && expansion(request.query)
+    const expanded = extra ? scopedSearch(p.db, 'wiki', request, extra.title, extra.terms)
+      .slice(0, limits.fusionDepth).map(row => row.id).filter(id => states.has(id)) : undefined
+    return { expanded, bound, digests, rejected, documents, states, comparisons, marks: watched(p, comparisons),
       lexical: lexical.wiki.map(row => row.id).filter(id => states.has(id)),
       withheld: scope.length - documents.length, excluded }
   })
@@ -145,8 +150,17 @@ const modelErrors = new Set(['invalid_resources', 'resource_unavailable', 'resou
   'invalid_embedding_output', 'embedding_output_too_large', 'invalid_summary'])
 
 export function semanticRecall(data, resources) {
+  return recall(data, resources, false)
+}
+
+export function koreanRecall(data) {
+  return recall(data, undefined, true)
+}
+
+function recall(data, resources, korean) {
   try {
     validate(data)
+    if (korean) ensure(!Object.hasOwn(data, 'limit'), 'invalid_input')
     checkQuery(data.query)
     ensure(Object.keys(data).every(key => ['query', 'task_id', 'limit'].includes(key))
       && (data.limit ?? 3) <= limits.results && !data.query.includes('\0')
@@ -156,7 +170,7 @@ export function semanticRecall(data, resources) {
   }
   let before
   try {
-    before = snapshot(data)
+    before = snapshot(data, korean)
   } catch (error) {
     const reason = error instanceof Hold ? error.message : error.code === 'UNBOUND' ? 'unbound' : 'store_unverified'
     return { status: 'withheld', reason }
@@ -164,18 +178,23 @@ export function semanticRecall(data, resources) {
   const { documents, lexical, bound, states, withheld, excluded } = before
   let result
   try {
-    result = rank({ query: data.query, documents, lexical, limit: data.limit }, resources, bound.root)
+    if (korean) result = { rankings: supplement(lexical, before.expanded ?? lexical) }
+    else result = rank({ query: data.query, documents, lexical, limit: data.limit }, resources, bound.root)
   } catch (error) {
     return { status: 'withheld', reason: modelErrors.has(error.message) ? error.message : 'embedding_failed' }
   }
   try {
-    ensure(isDeepStrictEqual(before, snapshot(data)))
+    ensure(isDeepStrictEqual(before, snapshot(data, korean)))
   } catch {
     return { status: 'withheld', reason: 'scope_changed' }
   }
   const rankings = {}
   for (const [mode, ids] of Object.entries(result.rankings))
     rankings[mode] = ids.map((id, i) => ({ rank: i + 1, id, comparison: states.get(id) }))
+  if (korean) return {
+    status: rankings.supplemented.length ? 'candidates' : 'no_candidates',
+    answer: 'not_assessed', evidence: 'requires_separate_read', ...rankings
+  }
   return { status: documents.length ? 'candidates' : 'no_candidates', answer: 'not_assessed',
     evidence: 'requires_separate_read',
     scope: { kind: 'approved_local_wiki', taskRestricted: !!data.task_id, candidates: documents.length,
