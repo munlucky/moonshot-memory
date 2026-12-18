@@ -17,6 +17,7 @@ import { localKey } from '../../dist/domain/session.js'
 import { enableSync, runSync } from '../../dist/adapters/sessions/sync.js'
 import { scheduleSync } from '../../dist/adapters/sessions/schedule.js'
 import { episodeTool } from '../../dist/adapters/mcp/episode.js'
+import { bounded, watchWorker } from './sync-worker.mjs'
 
 const entry = resolve('dist/cli/main.js')
 const catalog = JSON.parse(readFileSync('docs/sot/mcp-tools.v1.json', 'utf8'))
@@ -60,10 +61,14 @@ function writeCodexSession(filePath, cwd, sessionId, turns, baseIso = '2026-12-1
 }
 
 function createFixture(t, prefix = 'moonmem-contention-') {
+  return setupFixture(prefix, cleanup => t.after(cleanup))
+}
+
+function setupFixture(prefix, registerCleanup) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   const oldHome = process.env.MOONSHOT_MEMORY_HOME
   const home = process.env.MOONSHOT_MEMORY_HOME = join(dir, 'home')
-  t.after(() => {
+  registerCleanup(() => {
     if (oldHome === undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME = oldHome
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
@@ -92,7 +97,7 @@ function createFixture(t, prefix = 'moonmem-contention-') {
   return { dir, home, root, logs, binding, data, dbPath, manifest, env, approveScope, registerSchedule }
 }
 
-async function connectMcp(root, home, bindingId, clients) {
+async function connectMcp(root, home, bindingId, scope) {
   const client = new Client({ name: 'contention-bench', version: '1' }, { capabilities: { roots: {} } })
   client.setRequestHandler(ListRootsRequestSchema, () => ({
     roots: [{ uri: pathToFileURL(root).href }]
@@ -104,9 +109,16 @@ async function connectMcp(root, home, bindingId, clients) {
     env: { ...process.env, MOONSHOT_MEMORY_HOME: home, MOONSHOT_MEMORY_BINDING: bindingId },
     stderr: 'ignore'
   })
-  clients.add(client)
-  await client.connect(transport)
-  const listed = await client.listTools()
+  // SDK close can return immediately after SIGKILL. Wait for stdio close too.
+  const closed = Promise.withResolvers()
+  transport.onclose = closed.resolve
+  let closing
+  async function close() {
+    return closing ??= bounded(client.close().then(() => closed.promise), 'MCP close', 6000)
+  }
+  scope.closeMcp = close
+  await bounded(client.connect(transport), 'MCP connect', 10000)
+  const listed = await bounded(client.listTools(), 'MCP listTools', 10000)
   const expected = structuredClone(catalog)
   expected.tools.push(episodeTool)
   assert.deepEqual(listed, expected)
@@ -115,7 +127,11 @@ async function connectMcp(root, home, bindingId, clients) {
   async function call(name, args) {
     callCount++
     const t0 = performance.now()
-    const result = await client.callTool({ name, arguments: args })
+    const remaining = scope.deadline - t0
+    if (remaining <= 0) throw new Error(`MCP ${name} #${callCount}: arm deadline exceeded`)
+    const request = client.callTool({ name, arguments: args })
+    const result = await bounded(scope.worker ? Promise.race([request, scope.worker.failed]) : request,
+      `MCP ${name} #${callCount}`, Math.min(10000, remaining))
     const elapsedMs = performance.now() - t0
     const body = JSON.parse(result.content[0].text)
     if (result.isError) {
@@ -129,7 +145,7 @@ async function connectMcp(root, home, bindingId, clients) {
   return {
     call,
     getCallCount: () => callCount,
-    close: async () => { await client.close(); clients.delete(client) }
+    close
   }
 }
 
@@ -246,51 +262,49 @@ function spawnBgScheduledWorker(root, home, rounds) {
   })
 }
 
-async function runArm(t, armName, mode) {
-  const f = createFixture(t, `moonmem-arm-${armName}-`)
-  const seed = seedBenchmarkProject(f)
-  const clients = new Set()
-  t.after(async () => {
-    for (const c of clients) await c.close()
-  })
+async function runArm(_t, armName, mode, spawnWorker = spawnBgScheduledWorker) {
+  const scope = { deadline: performance.now() + 45000 }
+  const errors = []
+  let result
+  try {
+    const f = setupFixture(`moonmem-arm-${armName}-`, cleanup => { scope.remove = cleanup })
+    result = await measureArm(f, mode, scope, spawnWorker)
+  } catch (error) {
+    errors.push(error)
+  } finally {
+    const children = await Promise.allSettled([scope.worker?.close(), scope.closeMcp?.()])
+    for (const child of children) {
+      if (child.status === 'rejected' && !errors.includes(child.reason)) errors.push(child.reason)
+    }
+    try {
+      scope.remove?.()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, `Arm ${armName}: ${errors.map(e => e.message).join('; ')}`, { cause: errors[0] })
+  }
+  if (errors.length) throw errors[0]
+  return result
+}
 
+async function measureArm(f, mode, scope, spawnWorker) {
+  const seed = seedBenchmarkProject(f)
   const dbSizeBefore = existsSync(f.dbPath) ? statSync(f.dbPath).size : 0
   const fgCpuStart = process.cpuUsage()
 
   // 1. Cold latency: fresh MCP stdio process startup + first memory_recall
   const coldStart = performance.now()
-  const mcp = await connectMcp(f.root, f.home, f.binding.binding_id, clients)
+  const mcp = await connectMcp(f.root, f.home, f.binding.binding_id, scope)
   const coldRecall = await mcp.call('memory_recall', { query: '캐시 일관성' })
   const coldMs = Number((performance.now() - coldStart).toFixed(3))
   assert.equal(coldRecall.ok, true)
 
   // Start background scheduled sync worker for Arms B & C BEFORE warm foreground workload to guarantee overlap
-  let bgWorker
-  let bgStdout = ''
-  let bgStderr = ''
-  let bgDonePromise
   if (mode === 'B' || mode === 'C') {
-    bgWorker = spawnBgScheduledWorker(f.root, f.home, 3)
-    bgWorker.stderr.on('data', d => { bgStderr += d.toString() })
-    bgDonePromise = new Promise((resolveDone, rejectDone) => {
-      bgWorker.on('error', rejectDone)
-      bgWorker.on('close', code => {
-        if (code !== 0) return rejectDone(new Error(`bg failed (${code}): ${bgStderr}`))
-        const line = bgStdout.split('\n').find(l => l.startsWith('BG_RESULT:'))
-        if (!line) return rejectDone(new Error(`missing BG_RESULT: ${bgStdout}`))
-        resolveDone(JSON.parse(line.slice('BG_RESULT:'.length)))
-      })
-    })
-    await new Promise((resolveReady, rejectReady) => {
-      bgWorker.stdout.on('data', chunk => {
-        bgStdout += chunk.toString()
-        if (bgStdout.includes('BG_READY')) resolveReady()
-      })
-      bgWorker.on('error', rejectReady)
-      bgWorker.on('exit', code => {
-        if (!bgStdout.includes('BG_READY')) rejectReady(new Error(`bg exited ${code}: ${bgStderr}`))
-      })
-    })
+    scope.worker = watchWorker(spawnWorker(f.root, f.home, 3))
+    await scope.worker.ready
   }
 
   // 2. Warm foreground workload: 20 recall + 20 read + 20 propose writes (+ summary CLI in Arm C)
@@ -371,14 +385,14 @@ async function runArm(t, armName, mode) {
         encoding: 'utf8',
         timeout: 10000
       })
-      assert.equal(sumRes.status, 0, sumRes.stderr)
+      assert.equal(sumRes.status, 0, `summary #${summaryRuns + 1}: ${sumRes.error?.message ?? sumRes.stderr}`)
       summaryRuns++
     }
   }
 
   let bgResult = { windows: [], read_bytes: 0, yields: 0, synced_runs: 0, cpu_user_ms: 0, cpu_system_ms: 0 }
-  if (bgDonePromise) {
-    bgResult = await bgDonePromise
+  if (scope.worker) {
+    bgResult = await scope.worker.done
   }
 
   const expectedMcpCalls = 1 + warmRecallN + warmReadN + fgWriteN
