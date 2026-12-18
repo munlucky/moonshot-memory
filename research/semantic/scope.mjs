@@ -12,6 +12,7 @@ import { inspectCurrentScope } from '../../dist/retrieval/query.js'
 import { scopedSearch } from '../../dist/retrieval/scoped-search.js'
 import { expansion, supplement } from '../korean/terms.mjs'
 import { checkQuery, limits, rank } from './rank.mjs'
+import { refine, shortlist } from './shortlist.mjs'
 
 const validate = validator('memory_recall')
 class Hold extends Error {}
@@ -108,7 +109,8 @@ function watched(p, comparisons) {
   return marks
 }
 
-function snapshot(request, korean) {
+function snapshot(request, mode) {
+  const korean = mode === 'korean'
   const bound = binding()
   const read = withReadOnlyProject(bound, p => {
     audit(p)
@@ -134,7 +136,7 @@ function snapshot(request, korean) {
     for (const page of [lexical, current]) ensure(page.selection === 'applied', page.selection)
     const documents = current.wiki.map(({ id, summary }) => ({ id, summary }))
     const states = new Map(current.wiki.map(({ id, comparison }) => [id, comparison]))
-    const extra = korean && expansion(request.query)
+    const extra = korean ? expansion(request.query) : mode === 'rerank' && refine(request.query)
     const expanded = extra ? scopedSearch(p.db, 'wiki', request, extra.title, extra.terms)
       .slice(0, limits.fusionDepth).map(row => row.id).filter(id => states.has(id)) : undefined
     return { expanded, bound, digests, rejected, documents, states, comparisons, marks: watched(p, comparisons),
@@ -150,14 +152,19 @@ const modelErrors = new Set(['invalid_resources', 'resource_unavailable', 'resou
   'invalid_embedding_output', 'embedding_output_too_large', 'invalid_summary'])
 
 export function semanticRecall(data, resources) {
-  return recall(data, resources, false)
+  return recall(data, resources, 'semantic')
+}
+
+export function rerankRecall(data, resources) {
+  return recall(data, resources, 'rerank')
 }
 
 export function koreanRecall(data) {
-  return recall(data, undefined, true)
+  return recall(data, undefined, 'korean')
 }
 
-function recall(data, resources, korean) {
+function recall(data, resources, mode) {
+  const korean = mode === 'korean'
   try {
     validate(data)
     if (korean) ensure(!Object.hasOwn(data, 'limit'), 'invalid_input')
@@ -170,12 +177,13 @@ function recall(data, resources, korean) {
   }
   let before
   try {
-    before = snapshot(data, korean)
+    before = snapshot(data, mode)
   } catch (error) {
     const reason = error instanceof Hold ? error.message : error.code === 'UNBOUND' ? 'unbound' : 'store_unverified'
     return { status: 'withheld', reason }
   }
-  const { documents, lexical, bound, states, withheld, excluded } = before
+  const { lexical, bound, states, withheld, excluded } = before
+  const documents = mode === 'rerank' ? shortlist(before.documents, lexical, before.expanded) : before.documents
   let result
   try {
     if (korean) result = { rankings: supplement(lexical, before.expanded ?? lexical) }
@@ -184,7 +192,7 @@ function recall(data, resources, korean) {
     return { status: 'withheld', reason: modelErrors.has(error.message) ? error.message : 'embedding_failed' }
   }
   try {
-    ensure(isDeepStrictEqual(before, snapshot(data, korean)))
+    ensure(isDeepStrictEqual(before, snapshot(data, mode)))
   } catch {
     return { status: 'withheld', reason: 'scope_changed' }
   }
@@ -198,6 +206,7 @@ function recall(data, resources, korean) {
   return { status: documents.length ? 'candidates' : 'no_candidates', answer: 'not_assessed',
     evidence: 'requires_separate_read',
     scope: { kind: 'approved_local_wiki', taskRestricted: !!data.task_id, candidates: documents.length,
+      ...(mode === 'rerank' ? { eligible: before.documents.length } : {}),
       withheld, excluded, lexicalDepthBeforeFiltering: limits.fusionDepth },
     limits, queryTruncated: result.queryTruncated, prefixes: result.prefixes,
     summariesTruncated: result.summariesTruncated, rankings }
