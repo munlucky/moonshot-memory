@@ -1,5 +1,6 @@
 import { requireThat, sessionKey, validator, type RecordV1 } from '../domain/records.js'
 import { projectCurrent } from './current.js'
+import { scopedSearch } from './scoped-search.js'
 import { compare } from '../domain/check.js'
 import type { RecallView } from '../store/recall-index.js'
 
@@ -46,15 +47,9 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence') {
   const title = input.query.normalize()
   const terms = title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
   if (!terms.length) return []
-  const sql = `SELECT id FROM search JOIN docs ON docs.rid=search.rowid
-    WHERE search MATCH ? AND kind=? AND (? IS NULL OR task_id=?) AND (? IS NULL OR run_id=?)
-    AND (kind='evidence' OR review='approved' OR (?=1 AND review='superseded'))
-    ORDER BY (title=?) DESC, bm25(search,4,1), recorded_at DESC,id ASC LIMIT ?`
-  const task = input.task_id ?? null
-  const run = input.run_id ?? null
-  return p.db.prepare(sql).all(terms.join(' OR '),kind,task,task,run,run,
-    Number(input.include_superseded === true),title,input.limit ?? 3)
-    .map(row => p.lookup(String(row.id))!.record)
+  return scopedSearch(p.db,kind,input,title,terms)
+    .slice(0,input.limit ?? 3)
+    .map(row => p.lookup(row.id)!.record)
 }
 
 export function recall(p: RecallView, data: unknown, environment?:string) {

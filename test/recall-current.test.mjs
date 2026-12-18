@@ -169,7 +169,7 @@ test('missing, conflicting or mislinked provenance and partial searches suspend 
     }
     const partial = {...p,db:{prepare(sql){
       return {all(...args){
-        if (args[1]==='evidence') throw Object.assign(new Error(),{code:'ERR_SQLITE_ERROR'})
+        if (args.includes('evidence')) throw Object.assign(new Error(),{code:'ERR_SQLITE_ERROR'})
         return p.db.prepare(sql).all(...args)
       }}
     }}}
