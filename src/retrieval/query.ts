@@ -1,5 +1,6 @@
 import { requireThat, sessionKey, validator, type RecordV1 } from '../domain/records.js'
 import { projectCurrent } from './current.js'
+import { expansion, supplement } from './korean.js'
 import { scopedSearch } from './scoped-search.js'
 import { compare } from '../domain/check.js'
 import type { RecallView } from '../store/recall-index.js'
@@ -43,28 +44,34 @@ function inspector(p: RecallView, environment?:string, comparisons = new Map<str
   }
 }
 
-function search(p: RecallView, input: Query, kind: 'wiki'|'evidence') {
+function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', korean:boolean) {
   const title = input.query.normalize()
   const terms = title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
   if (!terms.length) return []
-  return scopedSearch(p.db,kind,input,title,terms)
-    .slice(0,input.limit ?? 3)
-    .map(row => p.lookup(row.id)!.record)
+  const limit = input.limit ?? 3
+  const lexical = scopedSearch(p.db,kind,input,title,terms)
+  const extra = korean && kind === 'wiki' && expansion(title)
+  if (!extra) return lexical.slice(0,limit).map(row => p.lookup(row.id)!.record)
+
+  const expanded = scopedSearch(p.db,kind,input,extra.title,extra.terms)
+  const ids = (rows:typeof lexical) => rows.slice(0,6).map(row => row.id)
+  const {supplemented} = supplement(ids(lexical),ids(expanded),limit)
+  return supplemented.map(id => p.lookup(id)!.record)
 }
 
 export function recall(p: RecallView, data: unknown, environment?:string) {
   return runRecall(p,query(data),environment)
 }
 
-export function recallCurrent(p: RecallView, data: unknown, environment?:string) {
-  return currentPage(p,data,environment).page
+export function recallCurrent(p: RecallView, data: unknown, environment?:string, korean=false) {
+  return currentPage(p,data,environment,korean).page
 }
 
-function currentPage(p: RecallView, data: unknown, environment?:string) {
+function currentPage(p: RecallView, data: unknown, environment?:string, korean=false) {
   const input = query(data)
   requireThat(!input.include_superseded)
   const comparisons = new Map<string,ReturnType<typeof compare>>()
-  const result = runRecall(p,input,environment,comparisons)
+  const result = runRecall(p,input,environment,comparisons,korean)
   return {input,result,comparisons,page:projectCurrent(p,result,comparisons)}
 }
 
@@ -86,14 +93,14 @@ export function inspectCurrentScope(p: RecallView, data: unknown, scope: Extract
   return {lexical,current,comparisons}
 }
 
-function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>) {
+function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>, korean=false) {
   p.checkSearch?.()
   const inspect = inspector(p,environment,comparisons)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
   function layer(kind:'wiki'|'evidence') {
     try {
-      return search(p,input,kind).map(r => inspect(r,missing,conflicts))
+      return search(p,input,kind,korean).map(r => inspect(r,missing,conflicts))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') throw error
       return undefined

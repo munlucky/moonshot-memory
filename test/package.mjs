@@ -65,6 +65,15 @@ test('versioned installation, reversible activation, installed stdio and six iso
   const sample=join(root,'offline-imports')
   mkdirSync(sample)
   await cli(sample,'bind','--root','.')
+  const send=(args,data)=>JSON.parse(execFileSync(process.execPath,[entry,...args],
+    {cwd:sample,env,input:JSON.stringify(data),timeout:20000}))
+  const {proposal_id}=send(['propose'],{task_id:'T',request_id:'ko',kind:'decision',
+    basis:'user_statement',claim:'저장소',evidence_ids:[]})
+  const {digest}=await cli(sample,'review',proposal_id)
+  const {wiki_id}=await cli(sample,'approve',proposal_id,'--digest',digest)
+  const recall=(...flags)=>send(['recall','--current',...flags],{query:'저장소에서는',limit:5})
+  assert.deepEqual(recall('--korean').wiki.map(row=>row.id),[wiki_id])
+  assert.deepEqual(recall().wiki,[])
   writeFileSync(join(sample,'fee.cjs'),"require('node:assert/strict').equal(require('./rate.json').rate,2)")
   writeFileSync(join(sample,'rate.json'),'{"rate":2}')
   const checkArgs=['check','--task','fee','--host','codex','--session','offline','--event','rate',

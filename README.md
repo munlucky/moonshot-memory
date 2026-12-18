@@ -126,6 +126,21 @@ if ($view.withheld) {
 
 이 옵션은 CLI `recall` 전용이다. JSON 입력이나 MCP에 `current`를 넣거나 `--current`와 `"include_superseded":true`를 함께 쓰면 `INVALID_INPUT`이다. 대체된 기록은 기본 조회에서 `include_superseded`로 확인한다.
 
+### 한국어 조사·어미로 놓친 승인 위키 찾기
+
+바인딩한 프로젝트에서 다음처럼 실행하면 이번 조회에만 `저장소에서는`의 접두어 후보로 `저장소`도 검색한다. 근거 목록은 기존 검색을 유지한다.
+
+~~~powershell
+& {
+  $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+  '{"query":"저장소에서는","limit":5}' | moonmem recall --current --korean
+}
+~~~
+
+`limit`은 계층별 1~6건이며 기본값은 3이다. 선별 전에 원래 위키 상위 3건을 우선 보존하고 확장 상위 3건에서 중복을 제외한 뒤 원래 순위의 나머지를 잇는다. 원래 결과가 3건 미만이면 바로 뒤부터 보충한다. 5건을 요청하면 원래 4·5위가 모두 밀릴 수 있다. 이후 `withheld`로 빠진 자리는 채우지 않는다.
+
+결과는 검색 후보이며 정답 여부는 `read`로 근거를 확인해 판단한다. CLI는 선택된 원본과 참조 근거를 확인한다. 전체 원본을 대조하고 선별 후 순위를 합치는 격리 연구와 결과가 다를 수 있다. `--korean`은 `recall --current` 전용이며 JSON과 MCP에서는 받지 않는다.
+
 ### 지금 보여 줄 기억 판정
 
 바인딩한 프로젝트에서 `moonmem context`에 JSON을 표준 입력으로 보낸다. 명시적으로 호출할 때만 `recall --current`를 한 번 실행한다. `query`는 필수이며 `task_id`를 지정하면 해당 과제에 한정한다.
