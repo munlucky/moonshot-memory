@@ -1,5 +1,5 @@
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
-import { mkdirSync, writeFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, realpathSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { install, pack, run, npm } from './package-lib.mjs'
 
@@ -19,17 +19,21 @@ if (action==='install') {
   assert.ok(isAbsolute(rel)||rel.startsWith('..'+sep))
   mkdirSync(out)
   const build=join(out,'source')
-  for (const row of git('ls-tree','-rz',commit).toString().split('\0').filter(Boolean)) {
-    const [meta,path]=row.split('\t')
-    assert.match(meta,/^100(644|755) blob /)
-    const file=join(build,path)
-    mkdirSync(dirname(file),{recursive:true})
-    writeFileSync(file,git('cat-file','blob',meta.split(' ')[2]),{flag:'wx'})
-  }
+  for (const row of git('ls-tree','-rz',commit).toString().split('\0').filter(Boolean))
+    assert.match(row,/^100(644|755) blob /)
+  // Stage 0 tests read their commit provenance through git, so the build is an
+  // isolated clone checked out at the commit. Only tracked files are checked out
+  // without line-ending conversion, and npm pack never includes .git.
+  const source=resolve(git('rev-parse','--git-common-dir').toString().trim())
+  run(out,'git',['clone','--quiet','--no-checkout','-c','core.autocrlf=false','-c','core.eol=lf','--',source,build])
+  run(build,'git',['-c','advice.detachedHead=false','checkout','--quiet','--detach',commit])
+  assert.equal(run(build,'git',['rev-parse','HEAD']).toString().trim(),commit)
+  assert.equal(run(build,'git',['status','--porcelain','--untracked-files=all']).toString(),'')
   const env={...process.env,TEMP:out,TMP:out,TMPDIR:out}
   npm(build,['ci','--ignore-scripts','--no-fund','--no-audit'],env)
   run(build,'py',['-3','-B','docs/sot/verify.py'],env)
-  for (const name of ['typecheck','test','test:stdio','test:package']) npm(build,['run',name],env)
+  // The full suite outgrew the 3 minute step limit; other steps keep it.
+  for (const name of ['typecheck','test','test:stdio','test:package']) npm(build,['run',name],env,name==='test'?3600000:undefined)
   main()
   const {sha256,archive}=pack(build,out,commit,env)
   console.log(JSON.stringify({commit,sha256,archive}))

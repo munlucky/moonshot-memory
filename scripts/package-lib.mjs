@@ -6,16 +6,16 @@ import { homedir } from 'node:os'
 import assert from 'node:assert/strict'
 
 export const sha256=file=>createHash('sha256').update(readFileSync(file)).digest('hex')
-export function run(cwd,cmd,args,env=process.env) {
-  const r=spawnSync(cmd,args,{cwd,env,windowsHide:true,timeout:180000,maxBuffer:16*1024*1024})
+export function run(cwd,cmd,args,env=process.env,timeout=180000) {
+  const r=spawnSync(cmd,args,{cwd,env,windowsHide:true,timeout,maxBuffer:16*1024*1024})
   if (r.status!==0) {
     const code=/npm error code ([A-Z0-9_]+)/.exec(r.stderr?.toString() ?? '')?.[1]
     throw Error([cmd,...args.slice(0,3),'failed',code ?? r.error?.code ?? r.status].join(' '))
   }
   return r.stdout
 }
-export function npm(cwd,args,env=process.env) {
-  return run(cwd,process.execPath,[process.env.npm_execpath,...args],env).toString()
+export function npm(cwd,args,env=process.env,timeout) {
+  return run(cwd,process.execPath,[process.env.npm_execpath,...args],env,timeout).toString()
 }
 export function pack(build,output,commit,env=process.env) {
   assert.match(commit,/^[0-9a-f]{40}$/)

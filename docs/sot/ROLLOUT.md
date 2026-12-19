@@ -18,7 +18,7 @@ npm.cmd run release -- build $sha $out
 if ($LASTEXITCODE) { throw '빌드 실패' }
 ~~~
 
-출력 폴더는 저장소 밖의 새 경로여야 한다. 빌드 도구는 main SHA를 재확인하고 추적한 Git blob만 새 폴더에 준비한다. npm ci, SOT 검증, typecheck, 전체 시험, stdio, 패키지 시험 후 허용 파일 목록을 검사한다. 기존 dist와 의존성은 유지한다. 빌드 직후 출력한 SHA-256과 커밋을 별도로 보존한다. 같은 폴더의 release.json만으로 출처를 신뢰하지 않는다.
+출력 폴더는 저장소 밖의 새 경로여야 한다. 빌드 도구는 main SHA를 재확인하고 그 커밋을 새 폴더에 독립 복제로 체크아웃한다. 추적한 파일만 줄바꿈 변환 없이 꺼내며, Stage 0 시험이 커밋 출처를 git으로 확인한다. `.git`은 패키지에 들어가지 않는다. npm ci, SOT 검증, typecheck, 전체 시험, stdio, 패키지 시험 후 허용 파일 목록을 검사한다. 기존 dist와 의존성은 유지한다. 빌드 직후 출력한 SHA-256과 커밋을 별도로 보존한다. 같은 폴더의 release.json만으로 출처를 신뢰하지 않는다.
 
 ~~~powershell
 $hash = Read-Host '확인한 패키지 SHA-256'
