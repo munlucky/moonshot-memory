@@ -514,9 +514,24 @@ export function resolveEpisodeTask(p: Project, recordIds: string[]): string {
   return [...tasks][0]!
 }
 
+// A task with checks but no session links has no derived episode. Report its own
+// latest checks instead of refusing a valid single-task reference.
+function checkSummary(p: Project, name: string, id: string) {
+  const rows = p.db.prepare(`SELECT id FROM docs WHERE kind='evidence' AND task_id=?
+    ORDER BY recorded_at, id`).all(name)
+  const checks = rows.map(row => evidence(p, name, String(row.id)))
+  requireThat(checks.length > 0, 'INVALID_REFERENCE')
+  const latest = checks.slice(-3).map(({ id, observed }) => ({ id, observed }))
+  return {
+    schema_version: 1, episode_id: id, task_id: name, result: latest.at(-1)!.observed, checks: latest,
+    source_ids: [] as string[], truncated: checks.length > 3
+  }
+}
+
 export function episodeSummary(p: Project, name: string) {
   const id = episodeId(p, name)
   const item = readLinks(p, id)
+  if (!item) return checkSummary(p, name, id)
   const data = item && cached(p, item)
   requireThat(item && data && data.task_id === name && data.project_id === p.binding.project_id &&
     data.extractor_version === version, 'INVALID_REFERENCE')
