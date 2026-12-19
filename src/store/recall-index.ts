@@ -3,7 +3,7 @@ import type { Timing } from '../diagnostics/timing.js'
 import { type RecordV1 } from '../domain/records.js'
 import type { Binding } from './bindings.js'
 import { changedFolders, pathDelta, RecallDrift, saveMarks } from './recall-catalog.js'
-import { Project, verifySource, withProject, withReadOnlyProject, type Entry, type IndexHealth, type ReadOnlyProjectResult } from './project.js'
+import { currentSearchFormat, Project, verifySource, withProject, withReadOnlyProject, type Entry, type IndexHealth, type ReadOnlyProjectResult } from './project.js'
 export { withReadOnlyProject, type IndexHealth, type ReadOnlyProjectResult }
 
 export type RecallView = {
@@ -54,6 +54,7 @@ function indexed<T>(binding: Binding, action: (p: RecallView)=>T, trace?: Timing
       const probe = () => {
         opened.db.exec('PRAGMA busy_timeout=2000; BEGIN')
         if (opened.db.prepare('PRAGMA user_version').get()?.user_version!==1) throw new RecallDrift()
+        if (!currentSearchFormat(opened.db)) throw new RecallDrift()
         return changedFolders(opened.db,opened.root).length>0
       }
       dirty = trace ? trace.measure('reconcile',probe) : probe()

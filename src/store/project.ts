@@ -8,6 +8,26 @@ import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, 
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
 export const sessionDDL = ddl.split('PRAGMA user_version=1;')[1]!
+
+// Check summaries keep the observed status in English ("build failed"). The search
+// body also carries Korean status words so Korean queries find checks. Stored records
+// and tool outputs are unchanged. Bump SEARCH_FORMAT when derived search words change.
+const SEARCH_FORMAT = 2
+// Exactly one token per status keeps check lengths equal, so ranking for other queries is unchanged.
+const statusWords: Record<string,string> = {passed:'통과', failed:'실패', timed_out:'시간초과', unsettled:'미확정'}
+export function searchBody(r: RecordV1, terms: string[]) {
+  const words = [r.summary, ...terms]
+  if (r.kind === 'evidence' && statusWords[r.observed]) words.push(statusWords[r.observed]!)
+  return words.join(' ').normalize()
+}
+export function currentSearchFormat(db: DatabaseSync) {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_format'").get()
+  return !!table && db.prepare('SELECT version FROM search_format').get()?.version === SEARCH_FORMAT
+}
+function saveSearchFormat(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS search_format(version INTEGER NOT NULL) STRICT;
+    DELETE FROM search_format; INSERT INTO search_format VALUES (${SEARCH_FORMAT})`)
+}
 const pathOf = (r: RecordV1) => posix.join(folders[r.kind], r.id + extension(folders[r.kind]))
 
 // A JSON flow mapping is a data-only subset of YAML 1.2.
@@ -110,7 +130,7 @@ export class Project {
     this.beginWrite(busyTimeoutMs)
     const hasMarks = !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_dirs'").get()
     const coverage = this.db.prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable').get()!
-    if (hasMarks && coverage.docs === coverage.searchable) {
+    if (hasMarks && coverage.docs === coverage.searchable && currentSearchFormat(this.db)) {
       try {
         if (changedFolders(this.db, this.root).length === 0) {
           const marks = directoryMarks(this.root)
@@ -144,6 +164,8 @@ export class Project {
 
   private scan(rebuild: boolean) {
     const db = this.db
+    // An index written by an older search format lacks derived search words.
+    if (!currentSearchFormat(db)) rebuild = true
     this.entries.clear()
     this.superseded.clear()
     this.diagnostics.length = 0
@@ -190,6 +212,7 @@ export class Project {
         this.collectTopics(entry.record,linked)
       }
       this.refreshTopics(linked)
+      saveSearchFormat(db)
     }
     db.exec('DROP TABLE IF EXISTS recall_files_v1')
     if (this.diagnostics.length || [...marks].some(([folder,mark])=>directoryMark(this.root,folder)!==mark)) {
@@ -317,7 +340,7 @@ export class Project {
         const r = load(link).record
         if ('topics' in r) for (const topic of r.topics ?? []) terms.add(topic)
       }
-      update.run([record.summary,...terms].join(' ').normalize(),row.rid!)
+      update.run(searchBody(record,[...terms]),row.rid!)
     }
   }
 
@@ -337,7 +360,7 @@ export class Project {
     }
     this.db.prepare('INSERT INTO search(rowid,title,body) VALUES (?,?,?)')
       .run(result.lastInsertRowid, (r.kind === 'evidence' ? r.label : r.kind === 'wiki' ? r.title : '').normalize(),
-        [r.summary,...('topics' in r ? r.topics ?? [] : [])].join(' ').normalize())
+        searchBody(r,'topics' in r ? r.topics ?? [] : []))
   }
 
   requireFreshEvent({event}:Context, kind?: RecordV1['kind']) {
@@ -477,6 +500,7 @@ export function withReadOnlyProject<T>(
           .prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable')
           .get()!
         if (coverage.docs !== coverage.searchable) return 'stale'
+        if (Number(coverage.docs) > 0 && !currentSearchFormat(opened.db)) return 'stale'
 
         const hasTable = (name: string) =>
           !!opened.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
