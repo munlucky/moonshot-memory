@@ -312,6 +312,16 @@
             "items": {"type":"string","minLength":1,"maxLength":128},
             "maxItems": 12,
             "uniqueItems": true
+          },
+          "retry_hint": {
+            "type": "object",
+            "properties": {
+              "reason": {"type":"string","enum":["query_language"]},
+              "records_language": {"type":"string","enum":["ko","en"]},
+              "message": {"type":"string","minLength":1,"maxLength":200}
+            },
+            "required": ["reason","records_language","message"],
+            "additionalProperties": false
           }
         },
         "required": ["wiki","evidence","conflicts","coverage","missing_source_ids"],

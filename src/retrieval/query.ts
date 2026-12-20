@@ -129,6 +129,30 @@ function laterSameLabel(p:RecallView, failed:Check) {
   return {id:next.id,recorded_at:next.recorded_at,observed:next.observed}
 }
 
+const HANGUL = /[ㄱ-ㆎ가-힣]/
+const LATIN = /[A-Za-z]/
+const RETRY = {
+  ko: 'No hits. Most records here are in Korean; search once more with the same meaning in Korean before reporting none.',
+  en: '결과가 없습니다. 이 프로젝트 기록은 대부분 영어입니다. 같은 뜻의 영어로 한 번 더 검색한 뒤 없다고 답하세요.'
+} as const
+
+// Lexical search cannot cross scripts. When nothing matched and the query is written
+// only in the other script from most recent visible records, say so once. Only the
+// language share of the same scope is used; no record content or ranking changes.
+function languageHint(p: RecallView, input: Query) {
+  const ko = HANGUL.test(input.query), latin = LATIN.test(input.query)
+  if (ko === latin) return
+  // Check bodies carry Korean status words in every project, so checks count by label only.
+  const rows = p.db.prepare(`SELECT CASE d.kind WHEN 'wiki' THEN s.title||' '||s.body ELSE s.title END AS text FROM docs d JOIN search s ON s.rowid=d.rid
+    WHERE (d.kind='evidence' OR (d.kind='wiki' AND d.review='approved'))${input.task_id ? ' AND d.task_id=?' : ''}
+    ORDER BY d.recorded_at DESC, d.id DESC LIMIT 200`).all(...(input.task_id ? [input.task_id] : []))
+  if (!rows.length) return
+  const korean = rows.filter(r => HANGUL.test(String(r.text))).length
+  const records = korean * 2 > rows.length ? 'ko' : 'en'
+  if ((records === 'ko') === ko) return
+  return {reason:'query_language' as const, records_language:records, message:RETRY[records]}
+}
+
 export function recall(p: RecallView, data: unknown, environment?:string, history=true) {
   const input = query(data)
   const result = runRecall(p,input,environment)
@@ -140,7 +164,9 @@ export function recall(p: RecallView, data: unknown, environment?:string, histor
     const later_same_label = laterSameLabel(p,record)
     return later_same_label ? {...hit,later_same_label} : hit
   })
-  return {...result,evidence}
+  const retry_hint = !result.wiki.length && !evidence.length && result.coverage==='both_searched'
+    ? languageHint(p,input) : undefined
+  return retry_hint ? {...result,evidence,retry_hint} : {...result,evidence}
 }
 
 export function recallCurrent(p: RecallView, data: unknown, environment?:string, mode:SearchMode|boolean='lexical') {
