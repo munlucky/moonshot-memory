@@ -169,7 +169,7 @@
     },
     {
       "name": "memory_recall",
-      "description": "For past decisions, lessons or failures, search once by topic across tasks. Approved wiki and checks are searched independently. Batch selected wiki and related check IDs in memory_read. Distinguish partial failure from zero hits. Narrow only for an unresolved fact with a new clue. Stop on UNBOUND or denial. Never bypass.",
+      "description": "For past decisions, lessons or failures, search once by topic across tasks. Approved wiki and checks are searched independently. Verify selected wiki and checks in one memory_read batch. For failures include the original and later_same_label IDs when available. Distinguish partial failure from zero hits. Narrow only for an unresolved fact with a new clue. Stop on UNBOUND or denial. Never bypass.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -274,6 +274,16 @@
                 "observed": {
                   "type": "string",
                   "enum": ["passed","failed","unsettled","timed_out"]
+                },
+                "later_same_label": {
+                  "type":"object","additionalProperties":false,
+                  "description":"Later check in the same task with the same label. Not proof of the same command, cause or current state.",
+                  "required":["id","recorded_at","observed"],
+                  "properties":{
+                    "id":{"type":"string","minLength":1,"maxLength":128},
+                    "recorded_at":{"type":"string","minLength":1,"maxLength":128},
+                    "observed":{"enum":["passed","failed"]}
+                  }
                 },
                 "run_id": {"type":"string","minLength":1,"maxLength":128},
                 "attempt_id": {"type":"string","minLength":1,"maxLength":128},

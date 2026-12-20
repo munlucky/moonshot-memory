@@ -286,6 +286,8 @@ test('real stdio: default 4-host memory_episode_v1 resolves tasks from recall/re
   const e1Pass = makeCheck(root,'task-alpha','실패분석','재검사 통과',0)
   const e2Fail = makeCheck(root,'task-beta','실패분석','두번째 작업 실패',1)
   const e2Pass = makeCheck(root,'task-beta','실패분석','두번째 작업 통과',0)
+  const failed = makeCheck(root,'history','이력시험','배포 검사',1)
+  const passed = makeCheck(root,'history','이력시험','배포 검사',0)
   const eForeign = makeCheck(otherRoot,'task-foreign','실패분석','타 프로젝트 검사',0)
 
   // Import local sessions for task-alpha and task-beta with private L0 phrases and derive episodes.
@@ -380,6 +382,12 @@ test('real stdio: default 4-host memory_episode_v1 resolves tasks from recall/re
       assert.deepEqual(Object.keys(epTool.inputSchema.properties).sort(),['record_ids','task_id'],label)
     }
 
+    const history = await c.call('memory_recall',{query:'이력시험 failed'})
+    const initial = history.evidence.find(x=>x.id===failed)
+    assert.equal(initial.observed,'failed',label)
+    assert.equal(initial.later_same_label.id,passed,label)
+    assert.equal(initial.later_same_label.observed,'passed',label)
+
     // 1. Failure workflow without user-supplied task_id: recall -> read -> memory_episode_v1({record_ids}).
     const recalled = await c.call('memory_recall',{query:'실패분석'})
     assert.deepEqual(recalled.wiki.map(w=>w.id),[d2],label)
@@ -448,6 +456,8 @@ test('real stdio: default 4-host memory_episode_v1 resolves tasks from recall/re
     if (isQwen) {
       assert.deepEqual(Object.keys(listed.tools.find(x=>x.name==='memory_recall').inputSchema.properties),['query'])
     }
+    const original = await legacy.call('memory_recall',{query:'이력시험 failed'})
+    assert.equal(original.evidence.find(x=>x.id===failed).later_same_label,undefined)
     await legacy.call('memory_episode_v1',{record_ids:[e1Pass]},'INVALID_INPUT')
     await legacy.close()
   }

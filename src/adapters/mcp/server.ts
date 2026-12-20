@@ -81,7 +81,9 @@ export async function serve(args: string[], observe?: Observer) {
   })
   let pinned: ReturnType<typeof forServer> | undefined
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
-    const query = queries.get(params.name)
+    const query = !episodes && params.name==='memory_recall'
+      ? (p:RecallView,data:unknown)=>recall(p,data,undefined,false)
+      : queries.get(params.name)
     const op = query || services.has(params.name) || params.name===extra?.episodeTool.name ? params.name : 'unknown'
     const trace = timing('mcp',op)
     let failure: Failure = 'arguments'

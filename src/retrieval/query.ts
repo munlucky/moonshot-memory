@@ -97,8 +97,36 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', mode:Searc
   return supplemented.map(id => p.lookup(id)!.record)
 }
 
-export function recall(p: RecallView, data: unknown, environment?:string) {
-  return runRecall(p,query(data),environment)
+// Keep lexical hits intact. A later observation is not a claim that the
+// original command was repeated, or that its failure was resolved.
+function laterSameLabel(p:RecallView, failed:Check) {
+  const rows = p.db.prepare(`SELECT d.id,d.recorded_at FROM docs d
+    CROSS JOIN search s ON s.rowid=d.rid
+    WHERE d.task_id=? AND d.run_id IS NULL AND d.kind='evidence'
+      AND d.recorded_at>? AND s.title=?
+    ORDER BY d.recorded_at DESC LIMIT 2`)
+    .all(failed.task_id,failed.recorded_at,failed.label.normalize())
+  const [latest,other] = rows
+  if (!latest || latest.recorded_at===other?.recorded_at) return
+  const next = p.lookup(String(latest.id))?.record
+  if (next?.kind!=='evidence' || next.source!=='check' || next.id!==latest.id ||
+      next.project_id!==p.binding.project_id || next.task_id!==failed.task_id ||
+      next.recorded_at!==latest.recorded_at || next.label.normalize()!==failed.label.normalize()) return
+  return {id:next.id,recorded_at:next.recorded_at,observed:next.observed}
+}
+
+export function recall(p: RecallView, data: unknown, environment?:string, history=true) {
+  const input = query(data)
+  const result = runRecall(p,input,environment)
+  if (!history || input.run_id) return result
+  const evidence = result.evidence.map(hit=>{
+    if (!('observed' in hit) || hit.observed!=='failed') return hit
+    const record = p.lookup(hit.id)?.record
+    if (record?.kind!=='evidence' || record.source!=='check') return hit
+    const later_same_label = laterSameLabel(p,record)
+    return later_same_label ? {...hit,later_same_label} : hit
+  })
+  return {...result,evidence}
 }
 
 export function recallCurrent(p: RecallView, data: unknown, environment?:string, mode:SearchMode|boolean='lexical') {

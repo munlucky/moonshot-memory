@@ -38,6 +38,28 @@ test('Korean status words find checks without changing stored summaries', t => {
   assert.ok(evidence(binding, 'failed').includes(failed))
   const shown = withQuery(binding, v => recall(v, { query: '실패' })).evidence[0]
   assert.equal(shown.summary, '빌드 검사 failed')
+  assert.equal(shown.later_same_label?.id, passed)
+  assert.equal(shown.later_same_label.observed, 'passed')
+  assert.equal(withQuery(binding, v => recall(v, { query: '통과' })).evidence[0].later_same_label, undefined)
+})
+
+test('later observations stay within task and label and never cherry-pick a pass', t => {
+  const { binding } = fixture(t)
+  const first = run(binding, 1, '빌드 검사')
+  const lookup = () => withQuery(binding, v => recall(v, { query:'failed', limit:5 }))
+    .evidence.find(x => x.id === first).later_same_label
+  run(binding, 0, '다른 검사')
+  check(binding, 'other', [], [process.execPath, '-e', ''], undefined, '빌드 검사')
+  assert.equal(lookup(), undefined)
+  run(binding, 0, '빌드 검사')
+  const last = run(binding, 1, '빌드 검사')
+  assert.equal(lookup().id, last)
+  assert.equal(lookup().observed, 'failed')
+  withProject(binding, p => {
+    const twin = p.lookup(last).record
+    p.save({ ...twin, id: crypto.randomUUID(), observed: 'passed', exit_code: 0, summary: '빌드 검사 passed' })
+  }, false)
+  assert.equal(lookup(), undefined, 'no temporal ordering for simultaneous results')
 })
 
 test('an index written by the previous search format is rebuilt once', t => {
