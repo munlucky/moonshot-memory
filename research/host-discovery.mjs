@@ -5,8 +5,22 @@ import { once } from 'node:events'
 import { resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { episodeTool } from '../dist/adapters/mcp/episode.js'
 
-const names = JSON.parse(readFileSync('docs/sot/mcp-tools.v1.json','utf8')).tools.map(t=>t.name).sort()
+const catalog = JSON.parse(readFileSync('docs/sot/mcp-tools.v1.json','utf8'))
+export function expectedNames(v1Only=false) {
+  const tools = v1Only ? catalog.tools : [...catalog.tools,episodeTool]
+  return tools.map(t=>t.name).sort()
+}
+
+export function checkInventory(host,visible) {
+  const names = expectedNames()
+  if (host==='codex') assert.deepEqual([...visible].sort(),names)
+  else {
+    assert.equal(host,'claude')
+    assert.deepEqual(names.filter(n=>!visible.includes(n)),[])
+  }
+}
 
 // No prompt or model turn. Only request host inventory in the disposable profile.
 async function claudeStatus(send,lines,withControl) {
@@ -34,10 +48,9 @@ async function claudeStatus(send,lines,withControl) {
     assert.equal(host.status,'connected')
     if (control) assert.equal(control.status,'connected')
     const visible = host.tools.map(t=>t.name).sort()
-    const missing = names.filter(n=>!visible.includes(n))
-    console.log('claude moonmem', {visible,missing})
+    console.log('claude moonmem', {visible})
     if (control) console.log('claude synthetic control',control.tools.map(t=>t.name).sort())
-    if (missing.length) process.exitCode = 1
+    checkInventory('claude',visible)
     return
   }
   throw Error('Claude status unavailable')

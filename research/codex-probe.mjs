@@ -4,9 +4,37 @@ import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { episodeTool } from '../dist/adapters/mcp/episode.js'
+import { checkInventory } from './host-discovery.mjs'
 
-const catalog = JSON.parse(readFileSync('docs/sot/mcp-tools.v1.json','utf8'))
-const names = catalog.tools.map(t=>t.name).sort()
+// Assertion diffs must not include record IDs or response bodies.
+function sameRecords(actual,expected) {
+  assert.ok(isDeepStrictEqual(actual,expected),'memory response mismatch')
+}
+
+export async function verifyDecision(call,expected,checkId) {
+  const {wiki} = await call('memory_recall',{query:'임시보관'})
+  assert.ok(Array.isArray(wiki) && wiki.length===(expected ? 1 : 0),'unexpected wiki count')
+  if (!expected) return
+  const id = wiki[0].id
+  assert.ok(id===expected,'unexpected approved wiki')
+  assert.equal((await call('memory_read',{ids:[id,checkId]})).records.length,2)
+  const episode = await call(episodeTool.name,{record_ids:[id]})
+  assert.ok(episode.schema_version===1 && episode.task_id==='T1' && episode.result==='failed',
+    'unexpected episode summary')
+  const {checks,source_ids} = episode
+  assert.ok(Array.isArray(checks) && checks.length===1 && checks[0].id===checkId &&
+    checks[0].observed==='failed','unexpected episode check')
+  assert.ok(Array.isArray(source_ids) && source_ids.length===1 &&
+    typeof source_ids[0]==='string' && source_ids[0].trim().length>0,'expected one episode source')
+  return id
+}
+
+export async function verifyForeignEpisode(call,id) {
+  await assert.rejects(call(episodeTool.name,{record_ids:[id]}),
+    {message:episodeTool.name+' INVALID_REFERENCE'})
+}
 
 // Local app-server only. No turn/start, model invocation, or approval responses.
 export async function codexProbe(entry,env,cwd,run) {
@@ -25,12 +53,12 @@ export async function codexProbe(entry,env,cwd,run) {
   const saved = await session(cwd,async call=>{
     const {handoff_id} = await call('memory_handoff',{...task,request_id:'a',progress:'캐시 실패',next_action:'수정'})
     const first = await call('memory_resume',{})
-    assert.equal(first.handoffs[0].id,handoff_id)
+    sameRecords(first.handoffs[0].id,handoff_id)
     assert.equal(first.checks[0].observed,'failed')
     assert.equal(first.checks[0].comparison,'matched')
-    assert.deepEqual(await call('memory_resume',{}),first)
-    assert.equal((await call('memory_recall',{query:'캐시'})).evidence[0].id,id)
-    assert.equal((await call('memory_read',{ids:[id]})).records[0].id,id)
+    sameRecords(await call('memory_resume',{}),first)
+    sameRecords((await call('memory_recall',{query:'캐시'})).evidence[0].id,id)
+    sameRecords((await call('memory_read',{ids:[id]})).records[0].id,id)
     const note = await call('memory_propose',{...task,request_id:'b',kind:'lesson',basis:'observed',claim:'캐시 경계'})
     assert.equal(note.status,'pending_review')
     return [id,handoff_id,note.proposal_id]
@@ -38,19 +66,18 @@ export async function codexProbe(entry,env,cwd,run) {
   writeFileSync(file,'process.exit(0)\n')
   await session(cwd,async call=>{
     const result = await call('memory_resume',{})
-    assert.equal(result.handoffs[0].id,saved[1])
+    sameRecords(result.handoffs[0].id,saved[1])
     assert.equal(result.checks[0].observed,'failed')
     assert.equal(result.checks[0].comparison,'changed')
     const detail=await call('memory_read',{ids:saved})
-    assert.deepEqual(detail.records.map(r=>r.id),saved.slice(0,2))
-    assert.deepEqual(detail.unavailable_ids,[saved[2]])
-    assert.deepEqual((await call('memory_recall',{query:'캐시'})).wiki,[])
+    sameRecords(detail.records.map(r=>r.id),saved.slice(0,2))
+    sameRecords(detail.unavailable_ids,[saved[2]])
+    sameRecords((await call('memory_recall',{query:'캐시'})).wiki,[])
   })
-  const verify=expected=>session(cwd,async call=>{
-    const out=await call('memory_recall',{query:'임시보관'})
-    assert.deepEqual(out.wiki.map(w=>w.id),expected?[expected]:[])
-    if(expected)assert.equal((await call('memory_read',{ids:[expected,id]})).records.length,2)
-  })
+  let recalled
+  const verify=async expected=>{
+    recalled=await session(cwd,call=>verifyDecision(call,expected,id))
+  }
   saved.push(...await syntheticDecision(cwd,run,id,verify))
   console.log('codex app-server synthetic decision, approval and correction PASS')
   const other = join(cwd,'다른 프로젝트')
@@ -58,10 +85,11 @@ export async function codexProbe(entry,env,cwd,run) {
   assert.equal(run(['bind','--root',other]).status,0)
   await session(other,async call=>{
     assert.equal((await call('memory_resume',{})).status,'none')
-    assert.deepEqual((await call('memory_read',{ids:saved})).unavailable_ids,saved)
-    assert.deepEqual((await call('memory_recall',{query:'캐시'})).evidence,[])
+    sameRecords((await call('memory_read',{ids:saved})).unavailable_ids,saved)
+    sameRecords((await call('memory_recall',{query:'캐시'})).evidence,[])
+    await verifyForeignEpisode(call,recalled)
   })
-  console.log('codex app-server PASS: five tools, restart, changed file, isolated project')
+  console.log('codex app-server PASS: six tools, episode, restart, changed file, isolated project')
 }
 
 export async function syntheticDecision(cwd,run,id,verify) {
@@ -136,13 +164,14 @@ export async function connect(entry,env,cwd,action) {
     const {data} = await rpc('mcpServerStatus/list',{threadId,serverName:'moonmem'})
     const host = data.find(s=>s.name==='moonmem')
     assert.ok(host,'moonmem absent')
-    assert.deepEqual(Object.keys(host.tools).sort(),names)
-    console.log('codex discovered',names.length)
+    const visible = Object.keys(host.tools)
+    checkInventory('codex',visible)
+    console.log('codex discovered',visible.length)
     async function call(tool,args) {
       const res = await rpc('mcpServer/tool/call',{threadId,server:'moonmem',tool,arguments:args})
       if (res.isError) throw Error(tool+' '+JSON.parse(res.content[0].text).code)
       const body = JSON.parse(res.content[0].text)
-      assert.deepEqual(body,res.structuredContent)
+      sameRecords(body,res.structuredContent)
       return body
     }
     return await action(call)
