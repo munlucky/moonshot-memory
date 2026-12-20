@@ -31,3 +31,18 @@ node compare.mjs "$work/runs/results.jsonl" 3 ($all -join ',')
 - results의 각 문자열은 A·C·E 순으로 해결 1, 미해결 0, 채점 오류 ?, 누락 -를 표시한다. 미수정은 0이다. 세 결과가 모두 있고 같은 단일 모델 버전으로 채점 가능한 회차만 집계한다. 중복은 거부한다.
 - AC는 기억 사용, AE는 직접 전달, EC는 직접 전달 대비 조회의 차이다. 각 쌍에서 순개선은 (오른쪽만 성공 − 왼쪽만 성공) / 유효 회차다. 실패 전환율은 왼쪽만 성공 / 왼쪽 성공이다. 분모가 없으면 미정이다.
 - 순개선 구간은 저장소 단위로 10,000회 복원 추출한 2.5%, 97.5% 분위수다. 저장소가 2개 미만일 때 구간을 계산하지 않는다. 표본이 작고 과제당 경험이 하나뿐이므로 결과는 탐색용이다. 다른 모델·장기 이력·경쟁 제품에 대한 우위로 해석하지 않는다.
+
+## 과거 수정 위치를 뺀 후속 비교
+
+첫 실험 중 Caddy와 Matplotlib에서 과거에 수정했던 파일을 선택한 패치가 실패했다. 이 두 과제를 골라 별도 출력 폴더에서 4회씩 새로 비교한다. 사례를 보고 선택했으므로 전체 효과를 추정하는 표본에 더하지 않는다.
+
+- C는 기존 경험 기록을 그대로 승인한다. D는 같은 기록에서 prep.py가 덧붙인 수정 파일과 정의 이름 문단만 제외한다. PR 주소와 이슈 본문은 유지한다. 두 과제의 이전 이슈 본문에는 해당 파일명이 없다. 프롬프트와 도구는 동일하다.
+- 각 과제에서 CD와 DC를 두 번씩 실행한다. 주 지표는 C 대비 D의 순개선과 실패 전환이다. 과거 파일 선택과 검사 결과, 실제 위치 문단의 반환 여부도 대조한다. 기록 길이 변화와 모델 변동도 영향을 줄 수 있다.
+
+~~~powershell
+$cases = 'caddyserver__caddy-5930,matplotlib__matplotlib-22482'
+$study = @('--fe',$fe,'--tasks',"$work/tasks",'--out',"$work/locations",'--only',$cases,'--cli',$cli,'--model','sonnet','--repeat','4','--minutes','20','--location-study')
+node run.mjs @study --preflight
+node run.mjs @study
+node compare.mjs "$work/locations/results.jsonl" 4 $cases
+~~~

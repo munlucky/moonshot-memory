@@ -38,7 +38,7 @@
 | Tokio 3679 | 기준본에 write_all_vectored가 없어 시험 컴파일 중단. 정답본 378개 통과 |
 | Lucene 13388 | 기준본에 Intervals.noIntervals가 없어 시험 컴파일 중단. 정답본의 JUnit 결과 485개도 확인 미완료 |
 | Preact 4422 | 변경 목록에 집계 문구 1173 tests completed가 포함됐다. Chromium 실행은 360초 후 시간 초과 |
-| Prometheus 15177 | tsdb와 promql/promqltest에서 96개 중 94개만 확인했다. tsdb 프로세스가 강제 종료되어 남은 2개는 미판정 |
+| Prometheus 15177 | 첫 실행은 tsdb 종료로 94/96만 수집했다. 21일 TestDBReadOnly 계열을 개별 실행하고 나머지를 최대 8개씩 나눠 양쪽 96개 ID를 모두 확인했다. 유지 27개는 모두 통과했다. 변경 69개 중 기준본에서 실패한 것은 TestHeadAppender_AppendCT와 TestMultipleEncodingsCommitOrder뿐이다. 정답본은 96개 전부 통과했다 |
 
 ## 실행 범위와 한계
 
