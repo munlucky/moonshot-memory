@@ -1,4 +1,4 @@
-import { requireThat, sessionKey, validator, type Check, type RecordV1 } from '../domain/records.js'
+import { hash, requireThat, sessionKey, validator, type Check, type RecordV1 } from '../domain/records.js'
 import { projectCurrent } from './current.js'
 import { expansion, supplement } from './korean.js'
 import { scopedSearch } from './scoped-search.js'
@@ -117,11 +117,9 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', mode:Searc
 // original command was repeated, or that its failure was resolved.
 function laterSameLabel(p:RecallView, failed:Check) {
   const rows = p.db.prepare(`SELECT d.id,d.recorded_at FROM docs d
-    CROSS JOIN search s ON s.rowid=d.rid
-    WHERE d.task_id=? AND d.run_id IS NULL AND d.kind='evidence'
-      AND d.recorded_at>? AND s.title=?
+    WHERE d.task_id=? AND d.check_label_hash=? AND d.recorded_at>?
     ORDER BY d.recorded_at DESC LIMIT 2`)
-    .all(failed.task_id,failed.recorded_at,failed.label.normalize())
+    .all(failed.task_id,hash(failed.label.normalize()),failed.recorded_at)
   const [latest,other] = rows
   if (!latest || latest.recorded_at===other?.recorded_at) return
   const next = p.lookup(String(latest.id))?.record

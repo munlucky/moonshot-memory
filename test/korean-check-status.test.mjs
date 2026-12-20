@@ -92,8 +92,39 @@ test('an index written by the previous search format is rebuilt once', t => {
   raw.close()
   assert.deepEqual(evidence(binding, '실패'), [failed])
   const after = new DatabaseSync(db, { readOnly: true })
-  assert.equal(after.prepare('SELECT version FROM search_format').get().version, 2)
+  assert.equal(after.prepare('SELECT version FROM search_format').get().version, 3)
   assert.match(after.prepare('SELECT body FROM search').get().body, /실패/)
   after.close()
   assert.deepEqual(withProject(binding, p => [...p.entries.keys()]).length, 1)
+})
+
+test('format 2 upgrade builds a bounded history lookup without rewriting evidence', t => {
+  const { binding, db } = fixture(t)
+  const failed = run(binding, 1, '빌드 검사')
+  const passed = run(binding, 0, '빌드 검사'.normalize('NFD'))
+  const prior = new DatabaseSync(db)
+  const digests = "SELECT id,digest FROM docs ORDER BY id"
+  const before = prior.prepare(digests).all()
+  prior.exec('DROP INDEX check_history; ALTER TABLE docs DROP COLUMN check_label_hash; UPDATE search_format SET version=2')
+  prior.close()
+  const result = withQuery(binding, p=>recall(p,{query:'failure'}))
+  assert.equal(result.evidence[0].id,failed)
+  assert.equal(result.evidence[0].later_same_label.id,passed)
+  const after = new DatabaseSync(db, {readOnly:true})
+  assert.deepEqual(after.prepare(digests).all(),before)
+  assert.equal(after.prepare('SELECT version FROM search_format').get().version,3)
+  after.close()
+  let plan
+  withQuery(binding, p => {
+    const prepare = p.db.prepare.bind(p.db)
+    p.db.prepare = sql => {
+      if (sql.includes('d.check_label_hash')) {
+        plan = prepare('EXPLAIN QUERY PLAN '+sql).all('build','digest','time').map(x=>x.detail).join(' ')
+      }
+      return prepare(sql)
+    }
+    recall(p,{query:'failure'})
+  })
+  assert.match(plan, /SEARCH .*check_history/)
+  assert.doesNotMatch(plan, /TEMP B-TREE|SCAN /)
 })

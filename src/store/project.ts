@@ -12,7 +12,7 @@ export const sessionDDL = ddl.split('PRAGMA user_version=1;')[1]!
 // Check summaries keep the observed status in English ("build failed"). The search
 // body also carries Korean status words so Korean queries find checks. Stored records
 // and tool outputs are unchanged. Bump SEARCH_FORMAT when derived search words change.
-const SEARCH_FORMAT = 2
+const SEARCH_FORMAT = 3
 // Exactly one token per status keeps check lengths equal, so ranking for other queries is unchanged.
 const statusWords: Record<string,string> = {passed:'통과', failed:'실패', timed_out:'시간초과', unsettled:'미확정'}
 export function searchBody(r: RecordV1, terms: string[]) {
@@ -164,8 +164,13 @@ export class Project {
 
   private scan(rebuild: boolean) {
     const db = this.db
-    // An index written by an older search format lacks derived search words.
-    if (!currentSearchFormat(db)) rebuild = true
+    // Upgrade the disposable index in the same transaction as the source rebuild.
+    if (!currentSearchFormat(db)) {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('docs') WHERE name='check_label_hash'").get())
+        db.exec('ALTER TABLE docs ADD COLUMN check_label_hash TEXT')
+      db.exec('CREATE INDEX IF NOT EXISTS check_history ON docs(task_id,check_label_hash,recorded_at DESC) WHERE check_label_hash IS NOT NULL')
+      rebuild = true
+    }
     this.entries.clear()
     this.superseded.clear()
     this.diagnostics.length = 0
@@ -346,10 +351,11 @@ export class Project {
 
   private index({record: r, digest}: Entry) {
     const result = this.db.prepare(`INSERT INTO docs
-      (id,kind,task_id,run_id,session_id,recorded_at,digest,relative_path,review)
-      VALUES (?,?,?,?,?,?,?,?,?)`)
+      (id,kind,task_id,run_id,session_id,recorded_at,digest,relative_path,review,check_label_hash)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .run(r.id, r.kind, r.task_id, 'run_id' in r ? r.run_id : null,
-        sessionKey(r) ?? null, r.recorded_at, digest, pathOf(r), this.review(r))
+        sessionKey(r) ?? null, r.recorded_at, digest, pathOf(r), this.review(r),
+        r.kind==='evidence' && r.source==='check' ? hash(r.label.normalize()) : null)
     for (const ref of r.refs) {
       this.db.prepare('INSERT INTO refs VALUES (?,?,?,?)')
         .run(r.id, ref.relation, ref.dst, ref.expected_digest ?? null)

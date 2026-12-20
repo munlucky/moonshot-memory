@@ -9,8 +9,10 @@ CREATE TABLE docs (
   recorded_at TEXT NOT NULL,
   digest TEXT NOT NULL,
   relative_path TEXT NOT NULL UNIQUE,
-  review TEXT NOT NULL CHECK(review IN ('approved','unreviewed','superseded','not_applicable'))
+  review TEXT NOT NULL CHECK(review IN ('approved','unreviewed','superseded','not_applicable')),
+  check_label_hash TEXT
 ) STRICT;
+CREATE INDEX check_history ON docs(task_id,check_label_hash,recorded_at DESC) WHERE check_label_hash IS NOT NULL;
 CREATE INDEX task_scope ON docs(task_id,run_id,kind);
 CREATE INDEX event_window ON docs(session_id,recorded_at,id);
 CREATE TABLE refs (
