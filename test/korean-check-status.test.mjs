@@ -28,6 +28,27 @@ const run = (binding, code, label) =>
   check(binding, 'build', [], [process.execPath, '-e', `process.exit(${code})`], undefined, label).evidence_id
 const evidence = (binding, query) => withQuery(binding, v => recall(v, { query, limit: 5 })).evidence.map(e => e.id)
 
+test('English outcome nouns recover missing checks without overriding lexical or scoped results', t => {
+  const { binding } = fixture(t)
+  const failed = run(binding, 1, '빌드 검사')
+  const passed = run(binding, 0, '배포 검사')
+  run(binding, 0, 'failed test fixture')
+  const other = check(binding, 'other', [], [process.execPath, '-e', 'process.exit(1)'], undefined, '별개 검사')
+  const find = query => withQuery(binding, v => recall(v, { query, task_id:'build' })).evidence.map(x=>x.id)
+  for (const term of ['failure', 'FAILURES?', 'failure reason']) assert.deepEqual(find(term), [failed])
+  assert.ok(evidence(binding, 'failures').includes(other.evidence_id))
+  assert.ok(find('success').includes(passed))
+  assert.equal(find('successes').includes(failed), false)
+  assert.deepEqual(find('failure success'), [])
+  assert.deepEqual(find('unrelated failure'), [])
+  assert.deepEqual(find('payment failure reason'), [])
+  assert.deepEqual(find('failure: cache'), [])
+  assert.deepEqual(find('failure_mode'), [])
+  assert.deepEqual(find('successful'), [])
+  const exact = run(binding, 0, 'failure injection')
+  assert.deepEqual(find('failure'), [exact])
+})
+
 // P3 실제 CLI 시험에서 검사 요약의 영어 결과(failed) 때문에 한국어 "실패" 검색이 0건이었다.
 test('Korean status words find checks without changing stored summaries', t => {
   const { binding } = fixture(t)
