@@ -1,0 +1,100 @@
+{
+  "astral-sh__ruff-15997": {
+    "astral-sh__ruff-15997/base.stage": "031638ee487dab4d3aeac8198c6af266bcb40063b7f03739daf5878f64a4d677",
+    "astral-sh__ruff-15997/deps.sha256": "6e8a0a3dc49791adca3f4bfd8c3955dcd6c7edf3fd51688c0b8b69f8d0620e3b",
+    "astral-sh__ruff-15997/patches.json": "11628a39a589d24d361874d0c8248dc78ecfad2114e32c14139f27e3ec52b245",
+    "astral-sh__ruff-15997/source.json": "f3273e92363664b396407310f57d33f05dd2906435e85ff37897bd8bf1d213f5",
+    "astral-sh__ruff-15997/source.stage": "29b5e137ff4d780de0199462b28bc1d7c8abffe026f78d8396877de9e9581a47",
+    "astral-sh__ruff-15997/tests.stage": "ade04bd5656f4f0e74cea30a41da009975ff73262785bd094b862e94ed552924",
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a",
+    "rust-image.txt": "43b92b75f7d1d0640f5dbb71c0c7d239f569c41da201c073cd378c2ed15c88f7",
+    "rust.py": "fb9c9eccfb2f402d37a270713098e4adec25eca5b4bf99108b6b280e0c6f1b01"
+  },
+  "astropy__astropy-15082": {
+    "../python-image.txt": "4f8d38304a30fa98002312bc884f03bfe9d9c0a49babbec29cb75ada334f091c",
+    "astropy__astropy-15082/base.stage": "7a62e0f6870fce2904970fc8d0cc2d74d6bdbe62e0dab56a1abe744c1f35c9b4",
+    "astropy__astropy-15082/patches.json": "55eb56c06920deaf5635dd0109281904dd893056372de14c9d6f5963db0ab701",
+    "astropy__astropy-15082/source.json": "303dd907dec08ab0ad2c34bfa346171384423592e39f8ce24972ec14bfca8996",
+    "astropy__astropy-15082/source.stage": "e3eafe975feb613e878cc00e6aa64650eaefadf5f3ac24b66572e1c7f57826ab",
+    "astropy__astropy-15082/tests.stage": "b7e9fa0508652ab358a2fbfe4137f41f323980256f47fcd051bf30e9e0f4d343",
+    "astropy__astropy-15082/wheels.json": "d50a9582a2ff6963795659ad7660b17cc333342eed0e70f72190bc87b1303981",
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "inside.py": "9c52b878fc0a3dad5d29281e8380dbcca1c66fffd31f401d35e809b9dfdaaaaf",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a"
+  },
+  "caddyserver__caddy-5930": {
+    "caddy.py": "ca448876c2b87ea9aef46f5694d295483120acebf9abe4968c31ff01530272e2",
+    "caddyserver__caddy-5930/base.stage": "8511216b294680a2b908fb42a0116a930f01f895e0da4e51af5dae695bb90300",
+    "caddyserver__caddy-5930/deps.sha256": "56d6f20ef13ba7417d288286a3e7bacef9c756a700ccd45aaf63199c6f254c56",
+    "caddyserver__caddy-5930/patches.json": "a77233d1aea9aee05019f496b0cf4711e9f1364276caae0547dbf318e596763d",
+    "caddyserver__caddy-5930/source.json": "56338a618b5f6f69067f53bbb81835b9d83b898ca09902a0793b4ede55cf35e1",
+    "caddyserver__caddy-5930/source.stage": "1dfa8d600accda1d98955c508b7692409a0144ebc2ca121151c95d95ab591b32",
+    "caddyserver__caddy-5930/tests.stage": "52f210e5b46638851a3b75a0271533e300856d7941bf37ac2270ab2bc8831c14",
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "golang-image.txt": "ae2908b60d137ba410bcddf96d8bf81eeddd3f1a5f5fce235561c07d4e9f7d60",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a"
+  },
+  "google__gson-904": {
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "google__gson-904/base.stage": "54026d27308c8d9ad382cce2f0c1b332c42c4220c003020359b75029bdfcce60",
+    "google__gson-904/jars.json": "b0c6ef992ccad2c3072e5d4b792e71aff5610016385fdd454ec2b11e78ef6f28",
+    "google__gson-904/patches.json": "20fb7d3d70d26b7e0d498d2ead973dafd94fd5b469387b343e358550d40c5963",
+    "google__gson-904/source.json": "633fd8f46fb96bc5c8caddd5b64413f95f55a4c4ae492f430a8d8b6c9986b813",
+    "google__gson-904/source.stage": "683efe72f01aad501856fca3da667c6850bf4d869e043f05489bd3acedb5b246",
+    "google__gson-904/tests.stage": "8c75b3d922515ad61365b7a44ccabe496c09dd0f4add2470e2917147ca1a7981",
+    "java.py": "2782cdc1a19f3b4125939cdac6edc2e8e1ae28c182a23a7f7eb4ac54556e2fde",
+    "maven-image.txt": "9a93cc5108c4b3ddb302a8aa270a64f5b98fb871d3c1f90344b7f50bede928d2",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a"
+  },
+  "matplotlib__matplotlib-22482": {
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "matplotlib__matplotlib-22482/base.stage": "343e87cb11e0460334b62f804faf963f2f231eafed05302a01da2e3c843e6ab2",
+    "matplotlib__matplotlib-22482/patches.json": "0a0aa6515bb8e571514599a474976e62deddaa676f627af623ebda9f43b7d0b5",
+    "matplotlib__matplotlib-22482/source.json": "170269c9d48634395c9e93e1de664a66669f6a15342b0f882717f9ce0e2a4db8",
+    "matplotlib__matplotlib-22482/source.stage": "3549fb1bea6edc574aa69ba120e390d722f0daf1c07eca8f971e56111bab02cc",
+    "matplotlib__matplotlib-22482/tests.stage": "61c12604e192ee1985480cf0d3f08f6d9adc605a875d277ede4c0c3dbc8367e1",
+    "matplotlib__matplotlib-22482/wheels.json": "2468fe4be6c463ef084f575a8c1d52d378cbb096d90c12652bd2fcdf9a5ea536",
+    "mpl.py": "8d6327ef2ccfa91ed9ee9b7d7189ce8147028f5c5ab8a2158b0eeb3dae29b5af",
+    "mplinside.py": "ab8231cb2ee902afd45036e4ba3374709b757163bf34c0d3753b8afad7033dc3",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a",
+    "xvfb-image.txt": "a7d2cc9759f7a21848380395993e7f3beb7b5101e5fd473aa70bccc9dae58e63"
+  },
+  "pydata__xarray-7220": {
+    "../python-image.txt": "4f8d38304a30fa98002312bc884f03bfe9d9c0a49babbec29cb75ada334f091c",
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "inside.py": "9c52b878fc0a3dad5d29281e8380dbcca1c66fffd31f401d35e809b9dfdaaaaf",
+    "pydata__xarray-7220/base.stage": "722a56ff91b2f29e8983606bd64ee7988c93183657797e0a4cf955efc264b12e",
+    "pydata__xarray-7220/patches.json": "03b344354db6b0cfda772d82d15d7dd4313484233688041aede24ff24288d552",
+    "pydata__xarray-7220/source.json": "c7db90336301ba3c14996a2c2345913384b96867ed29d5ad7051c5063f2a48a9",
+    "pydata__xarray-7220/source.stage": "dfceebef978acbb4d04b8640de3f68de859ece4c3725f4148858e9236cb979fe",
+    "pydata__xarray-7220/tests.stage": "348c2dabdd61c773585776a251d875de60278bde033383561065297454c46cce",
+    "pydata__xarray-7220/wheels.json": "929ad0369b069b3932054501eb803572bd0d65db7cfaa7345c77ce30e25ff268",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a"
+  },
+  "scikit-learn__scikit-learn-12622": {
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a",
+    "scikit-learn__scikit-learn-12622/base.stage": "88ee5e39b7449b8411c22bbffa0224882a7bfd67f51a87dadff25041f2a6b2a6",
+    "scikit-learn__scikit-learn-12622/patches.json": "e5ebd55d16366394157c89bd840e50eb18a26a6c85fb733582900382df7fccf1",
+    "scikit-learn__scikit-learn-12622/source.json": "b60dc1f5727096cfd3be446575343badf4d2665e08babee2237a5d5599dd1ce7",
+    "scikit-learn__scikit-learn-12622/source.stage": "62b68162aa336f1cd8364115d0b8138d2762622b998e13587e7c2d7b22500899",
+    "scikit-learn__scikit-learn-12622/tests.stage": "822452bc0c14b90fa7c54f6c445c263edcd36de5db95155e9b03290d03e4f28f",
+    "scikit-learn__scikit-learn-12622/wheels.json": "059dfb2c50b7ba91a472ccc7acd786644dcbd0c43bf0f443a2614cbf1f423a55",
+    "sk-image.txt": "c8bca94c6ba23bf67c0e5d3c6c2a823d86a5db8f4e68e10d9b1ed0a96a1fd14a",
+    "sk.py": "b45d5747973b07dfd4eac0f2c05da945676dbb82bf8a593dcc4f2b9ece2c5abe",
+    "skinside.py": "ae60ee3049d5a4c87f869cb6da4546730297b6bfaf952d30049061bf131a459d"
+  },
+  "sphinx-doc__sphinx-11643": {
+    "common.py": "15b8945605c49edb377a511f361c1661adf03b9ed0153e48608c022c3947495f",
+    "full-image.txt": "ac4cf49efcbad54c9d89bf8ecfbd60fc7f2b877db9d4c1ee90b23db1088231b7",
+    "inside.py": "9c52b878fc0a3dad5d29281e8380dbcca1c66fffd31f401d35e809b9dfdaaaaf",
+    "runner.py": "90b3dfe35599b4327875b35682b37145301d5ce5c05eb53e5bb7dc18fd23ed6a",
+    "sphinx-doc__sphinx-11643/base.stage": "f701f5773dae2347ad08942e78577cd71f37b101aea8366f68a01022cd95d528",
+    "sphinx-doc__sphinx-11643/patches.json": "552fe8da1de3d75bad22cdb6c91059724c68d750e3354c1d0a94bad4e90357cc",
+    "sphinx-doc__sphinx-11643/source.json": "29a70479806a43d650dc9ef2a2a61bbbd6ff27fef18b6bf180078b7b1c4839b7",
+    "sphinx-doc__sphinx-11643/source.stage": "36692cfd75b089bbbc112ba6a5d4210f1c5e6be5b9d118a3f01e6c35e5ed3cc2",
+    "sphinx-doc__sphinx-11643/tests.stage": "9b0c07dee7211833d781fe4e325a64791a47853b6776db1c19af9bf025dfdabd",
+    "sphinx-doc__sphinx-11643/wheels.json": "d2b0d5f471ccc6fbc4ef686ccb5d8eb3bb72fa73160463d9eb528d34f4d8b881"
+  }
+}

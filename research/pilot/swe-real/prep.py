@@ -2,6 +2,7 @@
 # Reads the hash-checked SWE-ContextBench parquet files from the functional-eval folder
 # (argv[1]) and writes one task file per instance into argv[2]. Task files hold public
 # dataset text and stay outside the repository.
+# Append --remaining to prepare the 17 additional tasks. This never enables grading.
 #   venv/Scripts/python.exe -I prep.py <functional-eval> <out>
 import duckdb as d, hashlib, json, pathlib, re, sys, ast
 
@@ -36,8 +37,14 @@ def memory(statement, patch, pr):
     text = '\n'.join(l for l in text.splitlines() if not l.startswith(('    ', '\t', '>>>')))
     text = re.sub(r'\n{3,}', '\n\n', text).strip()[:LIMIT]
     files, where = changed(patch)
-    return (f'Past issue fixed in {pr}.\n\n{text}\n\nThe merged fix changed: ' + ', '.join(files) +
+    prefix = f'Past issue fixed in {pr}.\n\n'
+    suffix = ('\n\nThe merged fix changed: ' + ', '.join(files) +
             ('. Touched definitions: ' + ', '.join(where) if where else '') + '.')
+
+    room = LIMIT - len(prefix) - len(suffix)
+    if room <= 0:
+        raise ValueError('experience metadata exceeds the claim limit')
+    return prefix + text[:room] + suffix
 
 def leaks(text, patch, test_patch, fail):
     added = {l[1:].strip() for p in (patch, test_patch) for l in p.splitlines()
@@ -45,8 +52,21 @@ def leaks(text, patch, test_patch, fail):
     names = {n.split('::')[-1].split('[')[0] for n in fail}
     return sorted([l for l in added if l in text] + [n for n in names if len(n) > 6 and n in text])
 
+def screened():
+    plan = (src / 'pilot-screened.json').read_bytes()
+    if hashlib.sha256(plan).hexdigest() != '92bfde9b0e0f38d369e18f73e34eaca935b8e1c68c1fddae79656cbec7267f75':
+        raise ValueError('unexpected temporal cohort')
+    rows = json.loads(plan)['selected']
+    selected = {row['instance']: row for row in rows}
+    if len(rows) != 20 or len(selected) != 20 or not set(TASKS) <= selected.keys():
+        raise ValueError('unexpected task set')
+    return {i: r for i, r in selected.items() if i not in TASKS}
+
+if sys.argv[3:] not in ([], ['--remaining']):
+    raise SystemExit('usage: prep.py <functional-eval> <out> [--remaining]')
+remaining = screened() if sys.argv[3:] else {}
 out.mkdir(parents=True, exist_ok=True)
-for i in TASKS:
+for i in remaining or TASKS:
     repo, base, statement, patch, test_patch, fail, keep, created = d.execute(
         'select repo, base_commit, problem_statement, patch, test_patch, FAIL_TO_PASS, PASS_TO_PASS, created_at '
         'from Related where instance_id=?', [i]).fetchone()
@@ -54,9 +74,23 @@ for i in TASKS:
     e_statement, e_patch, e_created = d.execute(
         'select problem_statement, patch, created_at from Experience where instance_id=?', [j]).fetchone()
     fail, keep = ast.literal_eval(fail), ast.literal_eval(keep)
+    if remaining:
+        row = remaining[i]
+        if not (row['merged'] and row['eligible'] and row['merged_at'] < created
+                and row['target'] != row['source'] and row['url'] == pr
+                and (repo, base, created) == (row['repo'], row['base'], row['created'])):
+            raise ValueError(f'{i}: time, source PR or base mismatch')
+        if not (fail and keep and len(set(fail + keep)) == len(fail) + len(keep)
+                and (len(fail), len(keep)) == (row['n_fail'], row['n_pass'])):
+            raise ValueError(f'{i}: invalid test partition')
     text = memory(e_statement, e_patch, pr)
+    findings = leaks(text, patch, test_patch, fail)
+    if remaining:
+        findings.extend(name for name in fail + keep if name and name in text)
+        if '/pull/' + str(row['target']) in text:
+            findings.append('target PR')
     task = dict(instance=i, repo=repo, base=base, created=str(created), problem=statement,
                 experience=dict(instance=j, pr=pr, created=str(e_created), memory=text),
-                tests=dict(fail=len(fail), keep=len(keep)), leaks=leaks(text, patch, test_patch, fail))
+                tests=dict(fail=len(fail), keep=len(keep)), leaks=sorted(set(findings)))
     (out / f'{i}.json').write_text(json.dumps(task, ensure_ascii=False, indent=1), encoding='utf-8')
     print(i, 'memory', len(text), 'leaks', len(task['leaks']), 'past', j, str(e_created)[:10], 'target', str(created)[:10])

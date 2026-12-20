@@ -1,7 +1,7 @@
 // Real-repository paired pilot: A (memory off) vs C (Moonshot with one approved past-issue note).
 // Spends model usage. Raw transcripts and workspaces stay under --out (outside the repository).
 //   node run.mjs --fe <functional-eval> --tasks <task dir> --out <dir> --cli <moonmem main.js>
-//                [--model sonnet] [--repeat 3] [--only id,id] [--minutes 20]
+//                [--model sonnet] [--repeat 3] [--only id,id] [--minutes 20] [--preflight]
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
@@ -13,7 +13,6 @@ const model = arg('--model', 'sonnet'), repeat = Number(arg('--repeat', '3')), m
 const only = arg('--only')?.split(',')
 const here = fileURLToPath(new URL('.', import.meta.url))
 const py = join(fe, 'venv', 'Scripts', 'python.exe'), repair = join(fe, 'repair')
-mkdirSync(out, { recursive: true })
 const tasks = readdirSync(tasksDir).filter(f => f.endsWith('.json')).sort()
   .map(f => JSON.parse(readFileSync(join(tasksDir, f), 'utf8'))).filter(t => !only || only.includes(t.instance))
 for (const t of tasks) if (t.leaks.length) throw new Error('leak in ' + t.instance)
@@ -23,6 +22,14 @@ const sh = (bin, args, opts = {}) => {
   if (r.status !== 0) throw new Error(bin + ' ' + args.slice(0, 2).join(' ') + ': ' + (r.stderr || r.stdout || r.error).toString().slice(-400))
   return r.stdout
 }
+if (only && only.length !== tasks.length) throw new Error('missing or duplicate selection')
+sh(py, ['-I', join(here, 'harness.py'), 'preflight', repair],
+  { input: JSON.stringify(tasks.map(({ instance, base }) => ({ instance, base }))) })
+if (process.argv.includes('--preflight')) {
+  console.log(JSON.stringify(tasks.map(t => t.instance)))
+  process.exit(0)
+}
+mkdirSync(out, { recursive: true })
 const mm = (cwd, home, args, input) => JSON.parse(sh(process.execPath, [cli, args[0], '--json', ...args.slice(1)],
   { cwd, env: { ...process.env, MOONSHOT_MEMORY_HOME: home, MOONSHOT_MEMORY_BINDING: '' }, input: input === undefined ? '' : JSON.stringify(input) }))
 
@@ -78,6 +85,8 @@ for (let k = 1; k <= repeat; k++) tasks.forEach((t, i) => {
   const order = (k + i) % 2 ? ['C', 'A'] : ['A', 'C']
   for (const arm of order) {
     if (done.has(`${k}|${t.instance}|${arm}`)) continue
+    // Avoid spending a model run while the local grading engine is unavailable.
+    sh('docker', ['version', '--format', '{{.Server.Version}}'], { timeout: 15000 })
     const ws = join(out, `r${k}-${t.instance}-${arm}`), home = ws + '-home'
     const resumed = existsSync(ws + '-claude.jsonl')
     if (!resumed) {
@@ -85,7 +94,7 @@ for (let k = 1; k <= repeat; k++) tasks.forEach((t, i) => {
       if (arm === 'C') seed(ws, home, t)
     }
     const run = resumed ? parse(ws, 'ok', null) : solve(t, arm, ws, home)
-    if (!existsSync(ws + '-grade.json')) sh(py, ['-I', join(here, 'harness.py'), 'grade', repair, t.instance, ws, `swe-real-${k}-${arm}`, ws + '-grade.json'], { timeout: 900000 })
+    if (!existsSync(ws + '-grade.json')) sh(py, ['-I', join(here, 'harness.py'), 'grade', repair, t.instance, ws, `swe-real-${k}-${arm}`, ws + '-grade.json'], { timeout: 1650000 })
     const grade = JSON.parse(readFileSync(ws + '-grade.json', 'utf8'))
     const row = { repeat: k, instance: t.instance, arm, model, ...run, grade: grade.status, resolved: grade.resolved,
       changed: grade.changed, skipped: grade.skipped, summary: grade.summary ?? null }
