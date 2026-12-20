@@ -205,6 +205,19 @@
             "items": {
               "type": "object",
               "properties": {
+                "linked_checks": {
+                  "type":"array","minItems":1,"maxItems":4,
+                  "description":"Historical observations for directly cited local checks. Read the wiki and source IDs together for details. Not proof of cause or current status.",
+                  "items":{
+                    "type":"object","additionalProperties":false,
+                    "required":["id","recorded_at","observed"],
+                    "properties":{
+                      "id":{"type":"string","minLength":1,"maxLength":128},
+                      "recorded_at":{"type":"string","minLength":1,"maxLength":128},
+                      "observed":{"enum":["passed","failed"]}
+                    }
+                  }
+                },
                 "id": {"type":"string","minLength":1,"maxLength":128},
                 "kind": {
                   "type": "string",

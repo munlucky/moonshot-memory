@@ -157,6 +157,27 @@ export function recall(p: RecallView, data: unknown, environment?:string, histor
   const input = query(data)
   const result = runRecall(p,input,environment)
   if (!history || input.run_id) return result
+  if (result.coverage==='both_searched' && !result.evidence.length && result.wiki.length &&
+      !result.conflicts.length && !result.missing_source_ids.length) {
+    const wiki = result.wiki.map(hit => {
+      if (hit.review!=='approved' || !hit.source_ids.length) return hit
+      const w = p.lookup(hit.id)?.record
+      if (w?.kind!=='wiki' || w.id!==hit.id || w.project_id!==p.binding.project_id ||
+          (input.task_id && w.task_id!==input.task_id)) return hit
+      const linked_checks = []
+      for (const ref of w.refs) {
+        if (ref.relation!=='evidence' || !ref.expected_digest) continue
+        const source = p.lookup(ref.dst)
+        const r = source?.record
+        if (r?.kind!=='evidence' || r.source!=='check' || r.id!==ref.dst || source?.digest!==ref.expected_digest ||
+            r.project_id!==w.project_id || r.task_id!==w.task_id) continue
+        linked_checks.push({id:r.id, recorded_at:r.recorded_at, observed:r.observed})
+        if (linked_checks.length===4) break
+      }
+      return linked_checks.length ? {...hit,linked_checks} : hit
+    })
+    return {...result,wiki}
+  }
   const evidence = result.evidence.map(hit=>{
     if (!('observed' in hit) || hit.observed!=='failed') return hit
     const record = p.lookup(hit.id)?.record

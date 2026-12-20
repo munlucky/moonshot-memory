@@ -60,6 +60,61 @@ function wiki(binding,body,evidence,previous) {
     verified:[{by:'reviewer',at:row.recorded_at}],refs,review_digest:reviewDigest(refs,body)}
 }
 
+test('wiki-only lexical hits preview cited checks without promoting them to search hits',t=>{
+  const f=fixture(t)
+  const failed={...checked(f.binding,'verification'),observed:'failed',exit_code:1}
+  const passed=checked(f.binding,'verification')
+  const decision=wiki(f.binding,'doctor verification',failed)
+  decision.refs.push({relation:'evidence',dst:passed.id,expected_digest:hash(encode(passed))})
+  decision.review_digest=reviewDigest(decision.refs,decision.body)
+  f.seed(failed,passed,decision)
+  const query={query:'doctor'}
+  const result=f.fast(query)
+  assert.deepEqual(result,f.strict(query))
+  assert.deepEqual(result.evidence,[])
+  const {linked_checks,...original}=result.wiki[0]
+  assert.deepEqual(linked_checks,[failed,passed].map(({id,recorded_at,observed})=>({id,recorded_at,observed})))
+  const v1=withQuery(f.binding,v=>recall(v,query,undefined,false))
+  assert.deepEqual(v1.wiki,[original])
+  assert.equal(f.fast({query:'verification'}).wiki[0].linked_checks,undefined)
+  assert.equal(withQuery(f.binding,v=>read(v,{ids:[decision.id]})).records[0].linked_checks,undefined)
+})
+
+test('linked observations require the approved task and a verified source digest',t=>{
+  const f=fixture(t)
+  const other=checked(f.binding,'other','task B')
+  const local=checked(f.binding,'local')
+  const decision=wiki(f.binding,'doctor',local)
+  decision.refs.push({relation:'evidence',dst:other.id,expected_digest:hash(encode(other))})
+  decision.review_digest=reviewDigest(decision.refs,decision.body)
+  const broken=wiki(f.binding,'broken',local)
+  broken.refs[1].expected_digest='0'.repeat(64)
+  broken.review_digest=reviewDigest(broken.refs,broken.body)
+  f.seed(other,local,decision,broken)
+  assert.deepEqual(f.fast({query:'doctor'}).wiki[0].linked_checks.map(c=>c.id),[local.id])
+  const result=f.fast({query:'broken'})
+  assert.equal(result.wiki[0].linked_checks,undefined)
+  assert.equal(result.conflicts.length,1)
+})
+
+test('linked check previews leave one read slot for the wiki and omit superseded claims',t=>{
+  const f=fixture(t)
+  const sources=Array.from({length:5},(_,i)=>checked(f.binding,'job '+i))
+  const previous=wiki(f.binding,'earlier',sources[0])
+  const current=wiki(f.binding,'updated',sources[0],previous)
+  for(const source of sources.slice(1)){
+    current.refs.push({relation:'evidence',dst:source.id,expected_digest:hash(encode(source))})
+  }
+  current.review_digest=reviewDigest(current.refs,current.body)
+  f.seed(...sources,previous,current)
+  const hit=f.fast({query:'updated'}).wiki[0]
+  assert.deepEqual(hit.source_ids,sources.map(s=>s.id))
+  assert.deepEqual(hit.linked_checks.map(c=>c.id),hit.source_ids.slice(0,4))
+  const old=f.fast({query:'earlier',include_superseded:true}).wiki[0]
+  assert.equal(old.review,'superseded')
+  assert.equal(old.linked_checks,undefined)
+})
+
 test('warm recall reads an indexed snapshot while another connection holds the write reservation',t=>{
   const f=fixture(t)
   const evidence=checked(f.binding,'캐시 검증')

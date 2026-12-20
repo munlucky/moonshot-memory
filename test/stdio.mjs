@@ -172,6 +172,10 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   assert.equal(approve(p1.proposal_id,draft.digest,3).code,'CONFLICT')
   writeFileSync(sourcePath,original)
   const d1 = approve(p1.proposal_id,draft.digest).wiki_id
+  // Topics propagate to cited evidence. Search for a word only in the wiki body.
+  const linked = await call('memory_recall',{query:'수정'})
+  assert.equal(linked.evidence.length,0)
+  assert.deepEqual(linked.wiki[0].linked_checks.map(c=>[c.id,c.observed]),[[e1,'failed'],[e2,'passed']])
   // Without roots either trusted ID suffices. With roots every source must agree.
   for (const args of [[binding_id],[undefined,binding_id],[binding_id,binding_id,root,true]]) {
     const ok = await connect(...args)
