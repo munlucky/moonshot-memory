@@ -20,9 +20,35 @@ export function searchBody(r: RecordV1, terms: string[]) {
   if (r.kind === 'evidence' && statusWords[r.observed]) words.push(statusWords[r.observed]!)
   return words.join(' ').normalize()
 }
-export function currentSearchFormat(db: DatabaseSync) {
+function searchFormat(db: DatabaseSync) {
   const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_format'").get()
-  return !!table && db.prepare('SELECT version FROM search_format').get()?.version === SEARCH_FORMAT
+  return table && db.prepare('SELECT version FROM search_format').get()?.version
+}
+export function currentSearchFormat(db: DatabaseSync) {
+  return searchFormat(db) === SEARCH_FORMAT
+}
+function ensureCheckHistory(db: DatabaseSync) {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('docs') WHERE name='check_label_hash'").get())
+    db.exec('ALTER TABLE docs ADD COLUMN check_label_hash TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS check_history ON docs(task_id,check_label_hash,recorded_at DESC) WHERE check_label_hash IS NOT NULL')
+}
+
+// Format 2 already stores the normalized label in the FTS title. Reuse it only
+// inside the delta transaction. Every returned record still passes verifySource.
+export function upgradeRecallIndex(db: DatabaseSync) {
+  const version = searchFormat(db)
+  if (version === SEARCH_FORMAT) return
+  if (version !== 2 || SEARCH_FORMAT !== 3) throw new RecallDrift()
+  if (db.prepare('SELECT 1 FROM docs d LEFT JOIN search s ON s.rowid=d.rid WHERE s.rowid IS NULL LIMIT 1').get())
+    throw new RecallDrift()
+  ensureCheckHistory(db)
+  db.function('check_label_digest',{directOnly:true,deterministic:true},title=>{
+    if (typeof title!=='string' || !title.length) throw new RecallDrift()
+    return hash(title.normalize())
+  })
+  db.exec(`UPDATE docs SET check_label_hash=(SELECT check_label_digest(title) FROM search WHERE rowid=docs.rid)
+    WHERE kind='evidence' AND run_id IS NULL`)
+  saveSearchFormat(db)
 }
 function saveSearchFormat(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS search_format(version INTEGER NOT NULL) STRICT;
@@ -166,9 +192,7 @@ export class Project {
     const db = this.db
     // Upgrade the disposable index in the same transaction as the source rebuild.
     if (!currentSearchFormat(db)) {
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('docs') WHERE name='check_label_hash'").get())
-        db.exec('ALTER TABLE docs ADD COLUMN check_label_hash TEXT')
-      db.exec('CREATE INDEX IF NOT EXISTS check_history ON docs(task_id,check_label_hash,recorded_at DESC) WHERE check_label_hash IS NOT NULL')
+      ensureCheckHistory(db)
       rebuild = true
     }
     this.entries.clear()

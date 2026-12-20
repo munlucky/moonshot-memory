@@ -118,6 +118,29 @@ test('delta reconciles a completed file publication and a correction without rei
   }finally{db.close()}
 })
 
+test('upgrading format 2 applies pending publications and rolls back with the query',t=>{
+  const f=fixture(t)
+  const first={...checked(f.binding,'build'),observed:'failed',exit_code:1,
+    recorded_at:'2025-01-01T00:00:00.000Z'}
+  const next={...checked(f.binding,'build'),recorded_at:'2025-01-02T00:00:00.000Z'}
+  f.seed(first)
+  const db=new DatabaseSync(f.dbPath)
+  try {
+    db.exec('DROP INDEX check_history; ALTER TABLE docs DROP COLUMN check_label_hash; UPDATE search_format SET version=2')
+    writeFileSync(join(f.source,'evidence',next.id+'.json'),encode(next))
+    assert.throws(()=>withQuery(f.binding,v=>{
+      assert.equal(recall(v,{query:'실패'}).evidence[0].later_same_label.id,next.id)
+      throw new Error('abort query')
+    }),/abort query/)
+    assert.equal(db.prepare('SELECT version FROM search_format').get().version,2)
+    assert.equal(db.prepare('SELECT count(*) n FROM docs').get().n,1)
+    assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('docs') WHERE name='check_label_hash'").get(),undefined)
+    const got=f.fast({query:'실패'})
+    assert.equal(got.evidence[0].later_same_label.id,next.id)
+    assert.deepEqual(got,f.strict({query:'실패'}))
+  }finally{db.close()}
+})
+
 test('source digest checks still reject stale cache hits, including a misleading metadata signature',t=>{
   const f=fixture(t)
   const e=checked(f.binding,'hello original')
@@ -177,6 +200,21 @@ test('missing and incomplete derived indexes recover on first recall without a m
   assert.deepEqual(f.fast(q),ready)
   rmSync(f.dbPath)
   assert.deepEqual(f.fast(q),ready)
+})
+
+test('a format 2 index with equal counts but a missing search row is rebuilt from source',t=>{
+  const f=fixture(t)
+  const e=checked(f.binding,'업그레이드 검사')
+  f.seed(e)
+  const db=new DatabaseSync(f.dbPath)
+  try {
+    db.exec(`UPDATE search_format SET version=2;
+      UPDATE search SET rowid=rowid+1000`)
+    const result=f.fast({query:'업그레이드'})
+    assert.deepEqual(result.evidence.map(r=>r.id),[e.id])
+    assert.equal(db.prepare('SELECT version FROM search_format').get().version,3)
+    assert.equal(db.prepare('SELECT count(*) n FROM docs JOIN search ON docs.rid=search.rowid').get().n,1)
+  }finally{db.close()}
 })
 
 test('normal writes leave all three queries read-only without directory enumeration',t=>{

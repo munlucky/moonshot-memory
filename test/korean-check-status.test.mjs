@@ -106,6 +106,7 @@ test('format 2 upgrade builds a bounded history lookup without rewriting evidenc
   const digests = "SELECT id,digest FROM docs ORDER BY id"
   const before = prior.prepare(digests).all()
   prior.exec('DROP INDEX check_history; ALTER TABLE docs DROP COLUMN check_label_hash; UPDATE search_format SET version=2')
+  prior.exec("CREATE TRIGGER no_rebuild BEFORE DELETE ON docs BEGIN SELECT RAISE(ABORT,'rebuilt unchanged documents'); END")
   prior.close()
   const result = withQuery(binding, p=>recall(p,{query:'failure'}))
   assert.equal(result.evidence[0].id,failed)
