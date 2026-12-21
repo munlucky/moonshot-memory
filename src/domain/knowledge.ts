@@ -380,7 +380,23 @@ export function pendingIds(p:Project,task_id?:string) {
 }
 
 export function pendingReviews(p:Project,environment?:string) {
-  const items=groups(p).pending.map(({activeNotes})=>{
+  const {pending}=groups(p)
+  const copies=new Map<string,Map<string,string[]>>()
+  for (const {activeNotes:[n]} of pending) {
+    if (n?.category!=='correction') continue
+    const claims=copies.get(n.task_id) ?? new Map<string,string[]>()
+    claims.set(normalizeClaim(n.claim),[])
+    copies.set(n.task_id,claims)
+  }
+  if (copies.size) {
+    for (const {record:r} of p.entries.values()) {
+      if (r.kind!=='wiki' || p.superseded.has(r.id)) continue
+      const ids=copies.get(r.task_id)?.get(normalizeClaim(r.body))
+      // Two IDs suffice to find one other than the correction target.
+      if (ids && ids.length<2) ids.push(r.id)
+    }
+  }
+  const items=pending.map(({activeNotes})=>{
     const note=activeNotes[0]!
     const proposal_ids=activeNotes.map(n=>n.id)
     const summary={proposal_id:note.id,proposal_ids,task_id:note.task_id,category:note.category,
@@ -388,7 +404,9 @@ export function pendingReviews(p:Project,environment?:string) {
     if (note.target_id && (p.superseded.has(note.target_id) || !p.lookup(note.target_id)))
       return {...summary,blocked:'STALE_TARGET',claim:note.claim,note_digest:p.entries.get(note.id)!.digest}
     const {before,body,evidence,missing,digest}=material(p,note.id,environment)
-    return {...summary,diff:{before,after:body},evidence,missing,digest}
+    const duplicate=note.category==='correction' &&
+      copies.get(note.task_id)?.get(normalizeClaim(body))?.find(id=>id!==note.target_id)
+    return {...summary,...(duplicate && {duplicate_wiki_id:duplicate}),diff:{before,after:body},evidence,missing,digest}
   })
   return {project_id:p.binding.project_id,pending:items.map(i=>i.proposal_id),items}
 }

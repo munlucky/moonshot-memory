@@ -139,6 +139,9 @@ async function interactiveReview(
       out.write(`\n[${idx + 1}/${items.length}] (${item.category}) task=${item.task_id} id=${item.proposal_id}\n`)
       if ('diff' in item && item.diff.before) out.write(`  이전: ${item.diff.before}\n`)
       out.write(`  제안: ${claim}\n`)
+      if ('duplicate_wiki_id' in item && item.duplicate_wiki_id) {
+        out.write(`  같은 문안이 이미 승인됐습니다(${item.duplicate_wiki_id}). 승인하면 이전 규칙이 대체됩니다.\n`)
+      }
       if ('blocked' in item && item.blocked) out.write(`  상태: 차단됨 (${item.blocked})\n`)
       if ('missing' in item && item.missing.length) out.write(`  부족한 근거: ${item.missing.join(', ')}\n`)
 

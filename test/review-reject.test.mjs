@@ -722,3 +722,34 @@ for (const phase of ['dirty','seg','clean']) test(`failed ${phase} publication c
     syncBuiltinESMExports()
   }
 })
+
+test('pending correction identifies another active copy before interactive confirmation', t => {
+  const f = setup(t)
+  const task = 'transport'
+  const ev = check(f.binding, task, [], [process.execPath, '-e', 'process.exit(0)']).evidence_id
+  const claim = 'Always use TLS for external requests.'
+  const submit = (request_id, task_id, text, target_id) => withProject(f.binding, p => propose(p, {
+    request_id, task_id, claim: text, kind: target_id ? 'correction' : 'decision',
+    basis: target_id ? 'observed' : 'user_statement', target_id, evidence_ids: target_id ? [ev] : []
+  }).proposal_id)
+  const publish = id => withProject(f.binding, p => approve(p, id, review(p, id).digest).wiki_id)
+  const target = publish(submit('old', task, 'Never use TLS for loopback requests.'))
+  const id = submit('replace', task, claim, target)
+  const pending = () => withProject(f.binding, p => pendingReviews(p).items.find(x => x.proposal_id === id))
+  const digest = pending().digest
+  publish(submit('unrelated', 'another', claim))
+  assert.equal(pending().duplicate_wiki_id, undefined)
+  const copy = publish(submit('copy', task, claim.replace('TLS', 'ＴＬＳ')))
+  assert.equal(pending().duplicate_wiki_id, copy)
+  assert.equal(pending().digest, digest)
+  const out = f.cliRaw(['review', '--interactive'], 'A\nn\n').stdout
+  assert.ok(out.includes(copy) && out.indexOf(copy) < out.indexOf('[y/N]'))
+  assert.equal(pending().target_id, target)
+  publish(submit('retire', task, 'Always use TLS for internal requests.', copy))
+  assert.equal(pending().duplicate_wiki_id, undefined)
+  const latest = publish(id)
+  submit('same-target', task, claim, latest)
+  const [same] = withProject(f.binding, p => pendingReviews(p).items)
+  assert.equal(same.target_id, latest)
+  assert.equal(same.duplicate_wiki_id, undefined)
+})
