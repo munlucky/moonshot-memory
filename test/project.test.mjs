@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, readFileSync, rmSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { requestId } from '../dist/domain/records.js'
-import { forServer } from '../dist/store/bindings.js'
+import { forMcp, forServer } from '../dist/store/bindings.js'
 import { fixture, input } from './fixtures/project.mjs'
 
 function linked(t) {
@@ -17,6 +17,31 @@ function linked(t) {
   git('worktree','add','--detach',other)
   return {...f,other,git}
 }
+
+test('MCP checks live worktree ownership again after asynchronous Git probes',async t=>{
+  const {root,other,env,run}=linked(t)
+  const previous=process.env.MOONSHOT_MEMORY_HOME
+  process.env.MOONSHOT_MEMORY_HOME=env.MOONSHOT_MEMORY_HOME
+  t.after(()=>{
+    if(previous===undefined) delete process.env.MOONSHOT_MEMORY_HOME
+    else process.env.MOONSHOT_MEMORY_HOME=previous
+  })
+  const owner=run(['bind','--root',root])
+  const file=join(env.MOONSHOT_MEMORY_HOME,'bindings.json')
+  const original=readFileSync(file)
+  const all=JSON.parse(original)
+  const pending=forMcp(owner.binding_id,root)
+  all.find(b=>b.binding_id===owner.binding_id).project_id=randomUUID()
+  writeFileSync(file,JSON.stringify(all))
+  await assert.rejects(pending,{code:'UNBOUND'})
+  writeFileSync(file,original)
+  const peer=run(['bind','--root',other])
+  assert.deepEqual(await forMcp(peer.binding_id,other),forServer(peer.binding_id,other))
+  const peers=JSON.parse(readFileSync(file))
+  peers.find(b=>b.binding_id===owner.binding_id).project_id=randomUUID()
+  writeFileSync(file,JSON.stringify(peers))
+  await assert.rejects(forMcp(peer.binding_id,other),{code:'UNBOUND'})
+})
 
 test('Git bind recognizes a linked checkout from below its root and rejects unrelated repositories',t=>{
   const {run,root,project_id,other,git,env}=linked(t)

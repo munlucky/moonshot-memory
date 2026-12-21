@@ -111,7 +111,16 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   }
   const otherRoot = join(temp,'second')
   mkdirSync(otherRoot)
+  assert.equal(spawnSync('git',['init','-q',otherRoot]).status,0)
   const secondBinding = cli(['bind','--root',otherRoot])
+  const parallel = await connect(secondBinding.binding_id,undefined,otherRoot)
+  const pages = await Promise.all(['first','second','third'].map(query=>parallel.call('memory_recall',{query})))
+  for (const page of pages) {
+    assert.equal(page.coverage,'both_searched')
+    assert.deepEqual(page.wiki,[])
+    assert.deepEqual(page.evidence,[])
+  }
+  await parallel.close()
   for (const roots of [[],[root,otherRoot],[otherRoot]]) {
     const denied = await connect(binding_id,undefined,roots)
     await denied.call('memory_resume',{},'UNBOUND')

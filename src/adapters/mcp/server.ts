@@ -8,7 +8,7 @@ import { catalog, Fault, requestId, requireThat } from '../../domain/records.js'
 import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
 import { read, recall } from '../../retrieval/query.js'
-import { forServer } from '../../store/bindings.js'
+import { forMcp } from '../../store/bindings.js'
 import { withProject, withProjectFast, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
 import { withQuery, type RecallView } from '../../store/recall-index.js'
@@ -79,7 +79,8 @@ export async function serve(args: string[], observe?: Observer) {
     trace.finish('ok')
     return {tools}
   })
-  let pinned: ReturnType<typeof forServer> | undefined
+  let pinned: Awaited<ReturnType<typeof forMcp>> | undefined
+  let pending=Promise.resolve()
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
     const query = !episodes && params.name==='memory_recall'
       ? (p:RecallView,data:unknown)=>recall(p,data,undefined,false)
@@ -107,7 +108,12 @@ export async function serve(args: string[], observe?: Observer) {
         } catch { throw new Fault('UNBOUND',3) }
       }
       failure='binding_invalid'
-      const binding = trace.measure('binding', () => forServer(bindings[0],root,reason=>{failure=reason}))
+      // Bound Git subprocesses per connection. Each request verifies its own roots.
+      const binding = await trace.measureAsync('binding', () => {
+        const request=pending.then(()=>forMcp(bindings[0],root,reason=>{failure=reason}))
+        pending=request.then(()=>{},()=>{})
+        return request
+      })
       pinned ??= binding
       failure='connection_changed'
       requireThat(binding.binding_id === pinned.binding_id && binding.project_id === pinned.project_id &&

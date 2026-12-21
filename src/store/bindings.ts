@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
 import { stage } from './files.js'
-import { git } from '../adapters/git/checkout.js'
+import { git, probeGit } from '../adapters/git/checkout.js'
 
 export function home() {
   return resolve(process.env.MOONSHOT_MEMORY_HOME || join(homedir(), '.moonshot-memory'))
@@ -34,17 +34,21 @@ function identity(path:string) {
   return inputDigest('git identity',[String(s.dev),String(s.ino),String(s.birthtimeNs)])
 }
 
+const locationArgs=['rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir']
+const worktreeArgs=['worktree','list','--porcelain','-z']
+type GitProbe = [location:string, worktrees:string]
+
 // A copied .git pointer alone does not establish membership in a worktree family.
-function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND') {
-  const common=(dir:string)=>{
-    const [top,shared]=git(dir,['rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir'],true).split('\n')
+function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?:GitProbe) {
+  const common=(dir:string,location=git(dir,locationArgs,true))=>{
+    const [top,shared]=location.split('\n')
     requireThat(top && shared && same(top,dir) && existsSync(shared),code,3)
     return realpathSync.native(shared)
   }
-  const shared=common(root)
+  const shared=common(root,probe?.[0])
   const family=identity(shared)
   const stamp=(dir:string)=>({family,checkout:identity(join(dir,'.git'))})
-  const roots=git(root,['worktree','list','--porcelain','-z'],true).split('\0')
+  const roots=(probe?.[1] ?? git(root,worktreeArgs,true)).split('\0')
     .filter(line=>line.startsWith('worktree ')).map(line=>line.slice(9))
   requireThat(roots.some(path=>same(root,path)),code,3)
   const pinned=new Set(all.filter(b=>b.git).map(b=>b.project_id))
@@ -100,12 +104,12 @@ export function bind(root?: string, project?: string) {
   renameSync(stage(file(), JSON.stringify(all) + '\n'), file())
   return binding
 }
-function verified(binding:Binding,all:Binding[]) {
+function verified(binding:Binding,all:Binding[],probe?:GitProbe) {
   requireThat(all.filter(b=>same(b.root,binding.root) || b.binding_id===binding.binding_id).length===1,'UNBOUND',3)
   if (hasGit(binding.root)) {
-    gitFamily(binding.root,all,'UNBOUND')
+    gitFamily(binding.root,all,'UNBOUND',probe)
   } else {
-    requireThat(all.every(b=>b.project_id!==binding.project_id || (!b.git && !hasGit(b.root))),'UNBOUND',3)
+    requireThat(!probe && all.every(b=>b.project_id!==binding.project_id || (!b.git && !hasGit(b.root))),'UNBOUND',3)
   }
   return binding
 }
@@ -136,7 +140,7 @@ export function connectRun(binding: Binding, target: z.infer<typeof link>, confi
   local.relay = [...(local.relay ?? []),target]
   renameSync(stage(file(),JSON.stringify(all) + '\n'),file())
 }
-export function forServer(explicit?: string, hostRoot?: string,
+function selectServerBinding(explicit?: string, hostRoot?: string,
   failed?: (reason:'binding_conflict'|'binding_missing'|'binding_root')=>void) {
   const env = process.env.MOONSHOT_MEMORY_BINDING
   if (env && explicit !== undefined && env !== explicit) {
@@ -158,7 +162,21 @@ export function forServer(explicit?: string, hostRoot?: string,
     failed?.('binding_root')
     throw new Fault('UNBOUND',3)
   }
+  return {binding,all}
+}
+export function forServer(...args:Parameters<typeof selectServerBinding>) {
+  const {binding,all}=selectServerBinding(...args)
   return verified(binding,all)
+}
+export async function forMcp(...args:Parameters<typeof selectServerBinding>) {
+  const {binding,all}=selectServerBinding(...args)
+  if (!hasGit(binding.root)) return verified(binding,all)
+  const probe=await Promise.all([probeGit(binding.root,locationArgs),probeGit(binding.root,worktreeArgs)])
+  // Re-read ownership after yielding. Never apply a probe to a replacement binding.
+  const live=selectServerBinding(...args)
+  requireThat(live.binding.root===binding.root && live.binding.binding_id===binding.binding_id &&
+    live.binding.project_id===binding.project_id,'UNBOUND',3)
+  return verified(live.binding,live.all,probe)
 }
 export function inside(root: string, path: string) {
   const rel = relative(root, path)
