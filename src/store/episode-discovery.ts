@@ -358,7 +358,9 @@ function findCorrectionTarget(
   const hasCorrectionCue = CORRECTION_CUE_RE.test(claim)
   for (const wiki of currentTaskWikis) {
     const cmp = compareClaims(claim, wiki.summary, true)
-    if (!cmp || cmp.relation === 'exact_duplicate') continue
+    if (!cmp) continue
+    // Restating an active rule is not evidence for replacing a different rule.
+    if (cmp.relation === 'exact_duplicate') return undefined
     if (cmp.relation === 'conflicting' || (hasCorrectionCue && cmp.relation === 'similar')) {
       matches.push({ wiki, score: cmp.score })
     }
