@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { bind } from '../dist/store/bindings.js'
 import { Project, withProject } from '../dist/store/project.js'
 import { withQuery } from '../dist/store/recall-index.js'
-import { propose, review, approve, pendingReviews } from '../dist/domain/knowledge.js'
+import { propose, review, approve, pendingReviews, findClaimConflicts } from '../dist/domain/knowledge.js'
 import { recall, read } from '../dist/retrieval/query.js'
 import { handoff, resume } from '../dist/domain/handoffs.js'
 import { enableSync, reconcileBoundaries, runSync } from '../dist/adapters/sessions/sync.js'
@@ -605,6 +605,28 @@ test('natural-language L2 episode extraction records grounded Korean/English pro
   fs.rmSync(epPath)
   assert.equal(apply(taskId,{}).processed,2)
   assert.deepEqual(fs.readFileSync(epPath),beforeBytes)
+})
+
+test('English function words alone neither flag a conflict nor redirect a decision into a correction',t=>{
+  const {b,batch,event}=fixture(t)
+  const task='english-policy'
+  const pair=(before,after)=>findClaimConflicts([{id:'w',kind:'wiki',task_id:task,summary:before,review:'approved'}],after,task)
+  const stored='Store the session index in SQLite and do not send it to a server.'
+  const unrelated='From now on we always run the linter in CI to save review time.'
+  assert.deepEqual(pair(stored,unrelated),[])
+  assert.deepEqual(pair("I've kept my notes in docs.","I don't want my builds to run in debug mode."),[])
+  // Shared subjects still surface.
+  assert.deepEqual(pair('Use JSON for API responses.','Use XML instead of JSON for API responses.')
+    .map(c=>[c.relation,c.shared_terms]),[['conflicting',['api','json','responses']]])
+
+  const checked=check(b,task,[],[process.execPath,'-e','process.exit(0)']).evidence_id
+  const {proposal_id}=withProject(b,p=>propose(p,{request_id:'english-1',task_id:task,kind:'decision',claim:stored,
+    basis:'user_statement',evidence_ids:[]}))
+  withProject(b,p=>approve(p,proposal_id,review(p,proposal_id).digest))
+  const sk=storeSession(b,batch([event(unrelated,{observed_at:'2026-12-13T09:00:00.000Z'})],{session_id:'english'})).session_key
+  const input={ranges:[{session_key:sk,first_seq:0,last_seq:0}],evidence_ids:[checked],discover:true}
+  const preview=derive(b,task,input)
+  assert.deepEqual(preview.discovered.map(d=>[d.kind,d.target_id,d.conflicts]),[['decision',undefined,[]]])
 })
 
 test('deterministic local candidate discovery handles decision-only spans, NFKC dedup, conflict diffs, timed_out Relay lessons and wiki corrections without auto-approval',t=>{

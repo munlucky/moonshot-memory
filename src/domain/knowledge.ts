@@ -30,7 +30,12 @@ const CLAIM_STOPWORDS = new Set([
   'the', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'were', 'been', 'will', 'would', 'should', 'could',
   'must', 'always', 'never', 'not', 'only', 'just', 'now', 'going', 'forward', 'use', 'using', 'keep', 'allow', 'forbid',
   'disallow', 'disable', 'enable', 'avoid', 'stop', 'instead', 'rather', 'than', 'replace', 'switch', 'switched', 'change',
-  'changed', 'update', 'updated', 'decision', 'policy', 'rule', 'standard', 'preference', 'default', 'apply', 'applied'
+  'changed', 'update', 'updated', 'decision', 'policy', 'rule', 'standard', 'preference', 'default', 'apply', 'applied',
+  // Function words carry no subject. Contractions split at the apostrophe ("I've" -> "ve").
+  'an', 'of', 'to', 'in', 'on', 'at', 'by', 'as', 'or', 'if', 'so', 'but', 'into', 'onto', 'about', 'when', 'while', 'since',
+  'because', 'then', 'there', 'here', 'which', 'who', 'what', 'where', 'how', 'these', 'those', 'is', 'am', 'be', 'being',
+  'do', 'does', 'did', 'has', 'have', 'had', 'can', 'may', 'might', 'it', 'its', 'we', 'us', 'our', 'you', 'your', 'me', 'my',
+  'he', 'she', 'his', 'her', 'they', 'them', 'their', 've', 're', 'll', 'don', 'doesn', 'didn', 'isn', 'aren', 'wasn', 'won'
 ])
 
 const NEGATIVE_POLARITY_RE = /(?:금지|차단|제외|중단|폐기|제거|삭제|불가|않는다|않습니다|않고|않음|안\s*함|안함|말고|없이|더\s*이상|\b(?:never|forbid|forbidden|disallow|disallowed|disable|disabled|prohibit|prohibited|exclude|excluded|remove|removed|no\s+longer|do\s+not|don't|cannot|can't|must\s+not|without)\b)/i
