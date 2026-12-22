@@ -8,7 +8,8 @@ import { catalog, Fault, requestId, requireThat } from '../../domain/records.js'
 import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
 import { read, recall } from '../../retrieval/query.js'
-import { forMcp } from '../../store/bindings.js'
+import { current, forMcp } from '../../store/bindings.js'
+import { standingRules } from '../../retrieval/standing-rules.js'
 import { withProject, withProjectFast, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
 import { withQuery, type RecallView } from '../../store/recall-index.js'
@@ -44,6 +45,18 @@ function advertised(t: Tool): Tool {
   return {...t,inputSchema:{...plain,properties}}
 }
 
+// Host roots arrive after initialize, so rules are stated only when this process was
+// started inside the bound folder. A binding ID kept in global settings must name that
+// same folder. Any doubt means no rules, never a failed start.
+function startupRules(bindings: string[]) {
+  try {
+    const id = bindings[0] ?? (process.env.MOONSHOT_MEMORY_BINDING || undefined)
+    const binding = current()
+    if (bindings.length>1 || (id!==undefined && id!==binding.binding_id)) return
+    return withQuery(binding,standingRules)
+  } catch { return }
+}
+
 // Only the isolated research entry supplies an observer. Never serialize its inputs.
 type Observer = (name:string, input:unknown, result?:Record<string,unknown>)=>Observation
 export async function serve(args: string[], observe?: Observer) {
@@ -59,7 +72,8 @@ export async function serve(args: string[], observe?: Observer) {
   }
   const extra = episodes ? await import('./episode.js') : undefined
   const bindings = args.slice(index)
-  const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}}})
+  const instructions = episodes ? startupRules(bindings) : undefined
+  const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}},...(instructions && {instructions})})
   const ajv = new Ajv2020({strict:false,ownProperties:true})
   const inputs = new Map<string, ReturnType<typeof ajv.compile>>()
   const outputs = new Map<string, ReturnType<typeof ajv.compile>>()

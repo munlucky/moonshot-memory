@@ -83,6 +83,8 @@ memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwe
 
 [공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 기본 `serve`는 initialize 후 tools/list에 [v1 계약](mcp-tools.v1.json)의 핵심 도구 5개와 버전이 명시된 `memory_episode_v1`을 함께 노출한다. `--episodes-v1`은 하위 호환 플래그로 계속 허용하며, 구버전 5도구 전용 클라이언트가 필요할 때만 `serve [--qwen] --v1-only [binding-id]`를 사용한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다. memory_propose는 최상위 allOf를 뺀 입력 스키마로 알리고 correction의 target_id 필수 조건은 필드 설명에 적는다. Codex가 allOf 있는 스키마의 인자 이름을 잃어 저장이 모두 실패했기 때문이다. 호출 검증은 계약 스키마 그대로다.
 
+initialize 응답의 instructions에는 서버를 실행한 폴더가 속한 프로젝트의 현재 승인 규칙을 담는다. 사용자 진술로 승인한 결정·선호와 승인한 정정만 최신순 최대 20건, 합계 2,000자까지 온전한 문장으로 넣고 넘친 수를 적는다. 미승인·거절·대체된 문안, 교훈, 관찰 결정은 넣지 않는다. 실행 폴더가 바인딩 밖이거나 지정한 바인딩 ID와 다르거나 저장소 검증에 실패하면 비워 둔다. --v1-only에서도 비워 둔다. 호스트가 instructions를 모델에 보여 주는지는 호스트가 정한다. 규칙을 따르도록 강제하지 않는다.
+
 Qwen Code 전용으로 서버 인수를 `serve --qwen [binding-id]`로 지정한다. 모델이 임의의 작업이나 실행 ID로 검색 범위를 좁히지 않도록 memory_resume은 `{}`, memory_recall은 `{"query":"캐시"}`, memory_read는 검색 결과에서 얻은 `{"ids":["D1"]}`, memory_episode_v1은 `memory_recall`·`memory_resume`의 허용 기록 ID를 넘기는 `{"record_ids":["E1"]}` 형태만 받는다. 바인딩 확인 후 목록에 노출한 스키마로 검증하며 추가 필드(Qwen의 `task_id` 포함)는 INVALID_INPUT으로 거부한다. 조회 기본값, 쓰기 두 도구와 모든 출력은 v1과 같다. 아래 표의 선택 입력이 필요하면 일반 serve를 사용한다.
 
 | 호출 | 실행 규칙 |
