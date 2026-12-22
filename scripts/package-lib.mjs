@@ -70,8 +70,9 @@ export function install(folder,commit,expected,prefix,env=process.env) {
     mkdirSync(dirname(target),{recursive:true})
     const tmp=mkdtempSync(join(dirname(target),'.install-'))
     writeFileSync(join(tmp,'package.json'),'{"private":true,"name":"moonmem-local"}')
+    // The first unpack of a new archive took over 3 minutes on Windows. A repeat took 24 seconds.
     npm(tmp,['install','--cache',join(dirname(target),'.npm-cache'),'--offline','--no-update-notifier',
-      '--ignore-scripts','--no-audit','--no-fund',archive],env)
+      '--ignore-scripts','--no-audit','--no-fund',archive],env,900000)
     verify(tmp)
     writeFileSync(join(tmp,'installed.json'),JSON.stringify(installed,null,2))
     renameSync(tmp,target)
