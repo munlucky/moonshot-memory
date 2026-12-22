@@ -59,7 +59,7 @@ function writeSide(root:string, side:string|undefined) {
   renameSync(stage(file,sideText(side)),file)
 }
 
-const anyBlock = (root:string) => (Object.keys(FILES) as RuleHost[]).some(h => !!load(root,h).text?.match(MARKER))
+const otherBlock = (root:string, host:string) => (Object.keys(FILES) as RuleHost[]).some(h => h!==host && !!load(root,h).text?.match(MARKER))
 
 export function ruleFile(root:string, host:RuleHost, body:string, side?:string): RuleFile {
   const name = FILES[host]
@@ -107,8 +107,11 @@ export function exportRules(root:string, host:string, body:string, count:number,
   const command = 'moonmem rules '+host
   const base = {host,file:change.file}
   if (options.remove) {
+    // Validate ownership before removing the last pointer to the shared file.
+    const last = !otherBlock(root,host)
+    if (last) loadSide(root)
     write(change)
-    if (!anyBlock(root)) writeSide(root,undefined)
+    if (last) writeSide(root,undefined)
     return {...base,status:change.before===change.after ? 'absent' : 'removed'}
   }
   const sideBefore = loadSide(root).text
