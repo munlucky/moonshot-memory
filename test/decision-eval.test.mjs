@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { extractDecisionClaims } from '../dist/store/episodes.js'
 import {
   checkDevProbeOverlap,
   DEFAULT_DATASET_PATH,
@@ -17,7 +18,8 @@ import {
   runDecisionEvaluation
 } from '../research/decision-eval.mjs'
 
-const BASELINE_COMMIT = 'a891831'
+// Reviewed extractor revision: a891831 plus the standing-rule cues evaluated below.
+const BASELINE_COMMIT = 'a891831 + standing-rule cues (2026-12-22)'
 
 function sha256(text) {
   return createHash('sha256').update(text, 'utf8').digest('hex')
@@ -31,14 +33,14 @@ function extractDecisionSection(sourceText) {
   return normalized.slice(start, end)
 }
 
-// Pin the LF-normalized a891831 bytes so release archives need no Git history.
-test('extractDecisionClaims and its decision regex patterns in episode discovery are unchanged from a891831', () => {
+// Pin the LF-normalized bytes of the reviewed revision so release archives need no Git history.
+test('extractDecisionClaims and its decision regex patterns match the reviewed revision', () => {
   const currentSrc = readFileSync(resolve('src/store/episode-discovery.ts'), 'utf8')
 
   const currentDecisionBlock = extractDecisionSection(currentSrc)
   assert.equal(
     sha256(currentDecisionBlock),
-    '0ab5e63a1e269ef235ab7335fe1c6f134c4586c3cf885a54cc63111e713157f0',
+    '3e0155c4fee3c57b40dd795b138710b0c766bd7dac1b2500e9eaf8ee92ef2679',
     `extractDecisionClaims and decision regex patterns must remain byte-for-byte identical to ${BASELINE_COMMIT}`
   )
 
@@ -188,4 +190,26 @@ test('research/decision-eval.mjs CLI exits 0 and emits valid JSON with --json', 
   assert.equal(parsed.overlap_check.overlap_count, 0)
   assert.equal(parsed.e2e_pipeline.overall.stages.length, 8)
   assert.ok(parsed.unit_extraction.total_cases >= 24)
+})
+
+test('standing-rule cues accept any verb without turning state reports or one-off requests into rules', () => {
+  const rules = [
+    'Never revert unrelated user changes without explicit permission.',
+    'ALWAYS consider removing code before adding more.',
+    'Prefer message passing over shared mutable state.',
+    'For scaffolding tasks, always invoke the generator first.',
+    'Concurrency: prefer message passing over locks.',
+    '조문 인용에는 항상 시행일을 붙인다.',
+    'Web Dashboard를 수정할 때는 항상 실제 브라우저를 띄워서 확인합니다.',
+    '기존 노트를 절대 덮어쓰지 않습니다.',
+    '사용자 승인 전 배포 금지.'
+  ]
+  for (const text of rules) assert.deepEqual(extractDecisionClaims(text), [text], text)
+  const others = [
+    'Never mind, I found it.', 'Always returns None on failure.', 'Always good to see tests.', 'Never seen this before.',
+    'I never got the build to work.', 'Should we always run the linter?', 'Do not commit yet.', 'Run the tests.',
+    '로그인하면 항상 오류가 발생합니다.', '버튼이 항상 보입니다.', '항상 목록이 초기화됩니다.', '앞으로 이동이 안 됩니다.',
+    '금지 문자를 입력하면 오류가 납니다.', '테스트 돌려줘.'
+  ]
+  for (const text of others) assert.deepEqual(extractDecisionClaims(text), [], text)
 })

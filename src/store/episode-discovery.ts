@@ -69,6 +69,13 @@ const ONEOFF_EN_RE = /^(?:please\s+)?(?:proceed|go\s+ahead|continue|run|execute|
 
 const KO_DURABLE_DECISION_RE = /(?:하기로\s*(?:결정|확정|정했|정한다|정합니다|합의|한다|하자|합니다|해요)|(?:으)?로\s*(?:결정|확정|고정|유지|통일|제한|채택)(?:한다|합니다|했다|했습니다|해요|하자|할게|할게요|해\s*줘|해줘|해\s*주세요|해주세요)|(?:기존|이전).*(?:대신|달리).*(?:변경|전환|교체|대체|적용|사용|유지|고정)(?:한다|합니다|했다|했습니다|해요|하자|하도록)|(?:앞으로|항상|기본으로|기본값으로|기본적으로|절대|모든|반드시|영구적으로|원칙적으로|정책상|더\s*이상).*(?:유지|고정|통일|채택|적용|사용|보존|금지|차단|제외|허용|작성|강제|제한|분리|않는다|않습니다|않고|마|말아|말고)|(?:자동\s*승인|자동\s*병합|원격\s*전송|덮어쓰기|외부\s*노출|직접\s*수정).*(?:하지\s*(?:않는다|않습니다|마|말아)|금지|차단|제외)|만\s*(?:허용|사용|유지|노출|포함|반환|지원|적용)(?:한다|합니다|했다|했습니다|해요|하자|하도록|해\s*줘|해줘|해\s*주세요|해주세요)|(?:기준|원칙|정책|규칙|기본값)(?:은|는|을|를|으로)\s*.*(?:유지|고정|적용|사용|금지|차단|제외|보존|허용|한다|합니다|했다|했습니다))/
 const EN_DURABLE_DECISION_RE = /\b(?:we\s+(?:decided|will\s+always|will\s+never|must\s+always|must\s+never|choose\s+to|stick\s+with|standardize\s+on)|i\s+(?:decided|prefer\s+to\s+always|want\s+to\s+always|want\s+to\s+keep)|decided\s+to|decision\s+is\s+to|going\s+forward|from\s+now\s+on|as\s+a\s+(?:rule|policy|standard|default)|always\s+(?:use|keep|enforce|require|preserve|write|format|validate|restrict)|never\s+(?:auto[- ]?approve|auto[- ]?merge|mutate|modify|commit|push|use|allow|expose|delete|share)|must\s+(?:always|never)|keep\s+\S.*\s+as\s+(?:the\s+)?default|stick\s+with\s+\S|standardize\s+on\s+\S|only\s+(?:allow|use|keep|expose|return|accept)\s+\S)/i
+// A standing rule may use any verb when the sentence itself says it always applies:
+// "Never revert unrelated changes", "For new code, prefer X", "항상 시행일을 붙인다", "커밋 금지".
+// Descriptions of what software does ("Always returns", "항상 실패한다") are not rules.
+const EN_STANDING_RULE_RE = /^(?:[^.:!?]{2,40}:\s+|(?:for|when|whenever|if|before|after)\b[^.!?]{3,120}?,\s+)?(?:always|never|prefer)\s+(?!(?:a|an|the|mind|happen|really|love|been|seen|heard|had|has|have|is|are|was|were|did|does|good|nice|true|false|null|none|in|on|at|worth|possible|available|empty|zero|happy|sure|thought|knew|got|saw|ran|\w+ing|\w+ed|\w*[^s\W]s)\b)[`"']?[a-z]/i
+const KO_STANDING_RULE_RE = /(?:(?:^|\s)(?:항상|절대로?|앞으로)\s.*(?:한다|합니다|하세요|하십시오|마세요|않는다|않습니다|않기|붙인다|붙입니다|둔다|둡니다|쓴다|씁니다|따른다|따릅니다|해\s*줘|해\s*주세요|말아\s*줘|하자|[할말]\s*것|마라)|(?:^|\s)금지(?:한다|합니다|다|입니다)?)(?:\s*[(（].*)?[.!]*$/
+const KO_STATE_RE = /(?:(?:발생|실패|표시|출력|반환|초기화|종료|노출)(?:한다|합니다|했다|했습니다)|(?:되|된|됩|돼|나오|나온|나옵|나와|나타나|나타난|보이|보인|보입|보여|뜨|뜬|뜹|떠|생기|생긴|생깁|걸리|걸린|걸립|있|없|같|이|원하|원한|원합)[가-힣]{0,4}(?:\s*(?:한다|합니다|않는다|않습니다))?)(?:\s*[(（].*)?[.!]*$/
+
 const CORRECTION_CUE_RE = /(?:정정|대신|기존.*(?:대신|달리|변경|교체|대체|폐기|철회)|더\s*이상.*(?:않|금지|제외)|\b(?:instead\s+of|rather\s+than|replace|replaced|replacing|switch\s+(?:from|to)|switched\s+(?:from|to)|override|supersede|corrected|correction|no\s+longer|revoke)\b)/i
 
 function stripCodeAndQuotes(body: string): string[] {
@@ -127,8 +134,8 @@ export function extractDecisionClaims(body: string): string[] {
       if (EPHEMERAL_RE.test(text) || HYPOTHETICAL_RE.test(text) || REPORTED_SPEECH_RE.test(text)) continue
 
       const hasPrefix = DECISION_PREFIX_RE.test(text)
-      const hasDurableKo = KO_DURABLE_DECISION_RE.test(text)
-      const hasDurableEn = EN_DURABLE_DECISION_RE.test(text)
+      const hasDurableKo = KO_DURABLE_DECISION_RE.test(text) || (KO_STANDING_RULE_RE.test(text) && !KO_STATE_RE.test(text))
+      const hasDurableEn = EN_DURABLE_DECISION_RE.test(text) || EN_STANDING_RULE_RE.test(text)
       if (!hasPrefix && !hasDurableKo && !hasDurableEn) continue
 
       // Even if a durable word appears, reject pure one-off execution requests unless prefixed or explicitly durable.
