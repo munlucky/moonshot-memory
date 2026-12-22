@@ -21,6 +21,8 @@ import { send, receive } from '../adapters/git/remote.js'
 import { exportPacket, importPackets } from '../adapters/git/share.js'
 import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
+import { ruleBlock } from '../retrieval/standing-rules.js'
+import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
 
@@ -35,7 +37,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    rules:['apply','remove'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -88,6 +90,12 @@ async function runInteractiveSetup(asJson: boolean) {
   } finally {
     rl?.close()
   }
+}
+
+// Approval changes the current rules, so a block the user applied earlier follows it.
+function refreshed(binding: import('../store/bindings.js').Binding) {
+  const rule_files = refreshRules(binding.root,()=>withQuery(binding,ruleBlock).body)
+  return rule_files.length ? {rule_files} : undefined
 }
 
 async function interactiveReview(
@@ -202,7 +210,8 @@ async function interactiveReview(
   }
 
   const result = withProject(binding, p => applyBatchReview(p, actions), false, trace)
-  return asJson ? result : result.summary_line
+  const rules = refreshed(binding)
+  return asJson ? {...result,...rules} : [result.summary_line,...(rules?.rule_files ?? []).map(f=>f.file+' 규칙 블록: '+f.status)].join('\n')
 }
 
 const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'serve' || cmd === 'launch') ? cmd : 'unknown')
@@ -212,7 +221,7 @@ function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete'].includes(cmd)
+  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -225,7 +234,7 @@ function main() {
     watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
     'python-executable':{type:'string',multiple:true},
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
-    undo:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
+    undo:{type:'boolean'}, remove:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
   }}))
   requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
@@ -464,10 +473,15 @@ function main() {
            open_handoffs:null,episodes:null,approved:null,superseded:null,diagnostics:[]}
     return {...base,sync:{approval,collection,derivation,schedule,next}}
   })
+  if (cmd === 'rules') {
+    const {body,count,lessons} = withQuery(binding,ruleBlock,trace)
+    const report = exportRules(binding.root,positionals[0]!,body,count,values)
+    return lessons && 'rules' in report ? {...report,lessons} : report
+  }
   if (cmd === 'review' && values.interactive) {
     return interactiveReview(binding, task, environment, !!values.json)
   }
-  return withProject(binding, p => {
+  const result = withProject(binding, p => {
     switch (cmd) {
       case 'delete': return p.deleteRecord(positionals[0]!,values.digest)
       case 'export': {
@@ -509,6 +523,7 @@ function main() {
         return {records:p.entries.size, diagnostics:p.diagnostics}
     }
   }, cmd === 'reindex', trace)
+  return ['approve','delete','import'].includes(cmd) ? {...result,...refreshed(binding)} : result
 }
 
 try {

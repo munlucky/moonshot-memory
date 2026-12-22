@@ -4,6 +4,7 @@ import type { Wiki } from '../domain/records.js'
 import { home } from '../store/bindings.js'
 import type { RecallView } from '../store/recall-index.js'
 import { loadRejectedIds } from '../store/rejected.js'
+import { ruleFile } from './rule-file.js'
 
 // Measured 2026-12-22. Claude Code cuts server instructions and tool descriptions near
 // 4,096 characters. Codex cuts instructions near 250 and shows a loaded tool's description whole.
@@ -35,11 +36,11 @@ function pendingCount(p: RecallView) {
   return [...open.values()].filter(Boolean).length
 }
 
-export type StandingRules = {instructions:string, description:(tool:string, codex:boolean)=>string, target:(id:string)=>string}
+export type StandingRules = {instructions:string, description:(tool:string, client:string)=>string, target:(id:string)=>string}
 
 // Hosts rarely search memory on their own. Current user decisions are few and short,
 // so state them once when the host connects. Everything else stays behind recall.
-export function standingRules(p: RecallView): StandingRules|undefined {
+function currentRules(p: RecallView) {
   const rules: Rule[] = []
   const seen = new Set<string>()
   // Read corrections in approval order too. A later correction of B must not
@@ -58,27 +59,80 @@ export function standingRules(p: RecallView): StandingRules|undefined {
     const prior = previousRule(p,record)
     if (prior) seen.add(normalizeClaim(prior.body))
   }
-  const pending = pendingCount(p)
-  const notice = pending ? waiting(pending) : ''
-  if (!rules.length) return notice ? {instructions:notice,target:id=>id,
-    description:(tool,codex)=>codex ? tool+'\n\n'+notice : tool} : undefined
-  // Short IDs leave room for more rules. They only mean something on this connection.
+  // Short IDs leave room for more rules. They only mean something in this project.
   const short = new Map<string,string[]>()
   for (const {id} of rules) short.set(id.slice(0,8),[...(short.get(id.slice(0,8)) ?? []),id])
   const label = (id:string) => short.get(id.slice(0,8))!.length===1 ? id.slice(0,8) : id
-  const line = (rule:Rule) => '- ['+label(rule.id)+'] '+rule.text
-  const head = LEAD+'\nThey apply to work in '+p.binding.root+'. Ignore them for any other folder. ' +
-    'The ID in brackets is for memory tools only. When the user replaces a listed rule so that it no longer holds, ' +
-    'call memory_propose with kind correction, basis user_statement, that ID as target_id and their new statement as claim. ' +
-    'When both can be followed together, propose the new one as a separate rule.'+(notice && '\n'+notice)
-  const first = fit(head,rules,line,HOST_LIMIT,n=>n+' more in the description of the memory_recall tool.')
+  return {rules,short,line:(rule:Rule) => '- ['+label(rule.id)+'] '+rule.text}
+}
+
+const CORRECT = 'The ID in brackets is for memory tools only. When the user replaces a listed rule so that it no longer holds, ' +
+  'call memory_propose with kind correction, basis user_statement, that ID as target_id and their new statement as claim. ' +
+  'When both can be followed together, propose the new one as a separate rule.'
+
+// Hosts never searched for approved lessons on their own (H88: 2/8, the same as no memory).
+// A lesson is a past observation, so it carries the date and files of the check that backed it.
+function approvedLessons(p: RecallView) {
+  const rows = p.db.prepare(`SELECT id FROM docs WHERE kind='wiki' AND review='approved' ORDER BY recorded_at DESC, id`).all()
+  const lessons: string[] = []
+  for (const row of rows) {
+    const record = p.lookup(String(row.id))?.record
+    if (record?.kind!=='wiki' || record.type!=='lesson') continue
+    let latest: {at:string, paths:string[]}|undefined
+    for (const ref of record.refs) {
+      if (ref.relation!=='evidence') continue
+      const found = p.lookup(ref.dst)
+      const check = found && found.digest===ref.expected_digest ? found.record : undefined
+      if (check?.kind==='evidence' && check.source==='check' && check.observed==='passed' && (!latest || latest.at<check.observed_at))
+        latest = {at:check.observed_at,paths:check.watched.map(w=>w.path)}
+    }
+    const basis = latest ? ' (check passed '+latest.at.slice(0,10)+(latest.paths.length ? ', against '+latest.paths.join(', ') : '')+')' : ''
+    lessons.push('- '+normalizeClaim(record.body)+basis)
+  }
+  return lessons
+}
+
+const LESSONS = 'Approved lessons from earlier work in this project are listed below. ' +
+  'They record what a past check showed. Compare each one with the current code before you rely on it; the current code wins.'
+
+// The same rules as a block for a file the host always reads. No path: the file may move with the repository.
+export function ruleBlock(p: RecallView) {
+  const {rules,line} = currentRules(p)
+  const lessons = approvedLessons(p)
+  const parts = rules.length ? ["Approved rules from this project's user are listed here. Follow every rule that applies.",CORRECT,...rules.map(line)] : []
+  if (lessons.length) parts.push(LESSONS,...lessons)
+  return {count:rules.length,lessons:lessons.length,body:parts.length ? parts.join('\n') : 'This project has no approved rules at the moment.'}
+}
+
+export function standingRules(p: RecallView): StandingRules|undefined {
+  const {rules,short,line} = currentRules(p)
+  const {body} = ruleBlock(p)
+  const files = [ruleFile(p.binding.root,'claude',body),ruleFile(p.binding.root,'codex',body)]
+  const shown = files.filter(f=>f.state==='current' && f.whole)
+  const old = files.filter(f=>f.state==='stale' || f.state==='conflict').map(f=>f.name)
+  const pending = pendingCount(p)
+  const notice = [old.length ? 'The moonmem rule block in '+old.join(' and ')+' is out of date. '+
+    (rules.length ? 'Follow this list instead.' : 'Ignore it.') : '',pending ? waiting(pending) : ''].filter(Boolean).join('\n')
+  if (!rules.length) return notice ? {instructions:notice,target:id=>id,
+    description:(tool,client)=>/codex/i.test(client) ? tool+'\n\n'+notice : tool} : undefined
+  const head = LEAD+'\nThey apply to work in '+p.binding.root+'. Ignore them for any other folder. '+CORRECT+(notice && '\n'+notice)
+  // Claude Code reads the instructions before its name is known, so a host that cannot see
+  // the file is sent to the tool description, which then holds the whole list.
+  const inFile = shown.some(f=>f.host==='claude')
+  const first = inFile
+    ? {text:"Approved rules from this project's user are in the moonmem block of "+shown.map(f=>f.name).join(' and ')+
+        '. If you cannot see that block, load the memory_recall tool before your first edit. Its description lists the rules.'+(notice && '\n'+notice),rest:rules}
+    : fit(head,rules,line,HOST_LIMIT,n=>n+' more in the description of the memory_recall tool.')
   const more = (n:number) => n+' more not shown. Search them with memory_recall.'
   return {
     instructions:first.text,
-    description:(tool,codex) => {
+    description:(tool,client) => {
+      const codex = /codex/i.test(client)
+      const host = codex ? 'codex' : client==='claude-code' ? 'claude' : undefined
+      if (shown.some(f=>f.host===host)) return codex && notice ? tool+'\n\n'+notice : tool
       const rest = codex ? rules : first.rest
       if (!rest.length) return tool
-      return fit(tool+"\n\nApproved rules from this project's user"+(codex ? '' : ', continued')+
+      return fit(tool+"\n\nApproved rules from this project's user"+(codex || inFile ? '' : ', continued')+
         '. Follow every rule that applies.'+(codex && notice ? '\n'+notice : ''),rest,line,codex ? CODEX_LIMIT : HOST_LIMIT,more).text
     },
     target:id => {

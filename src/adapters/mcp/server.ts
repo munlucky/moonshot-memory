@@ -104,8 +104,8 @@ export async function serve(args: string[], observe?: Observer) {
     const trace = timing('mcp','tools/list')
     trace.finish('ok')
     if (!rules) return {tools}
-    const codex = /codex/i.test(server.getClientVersion()?.name ?? '')
-    return {tools:tools.map(t=>t.name==='memory_recall' ? {...t,description:rules.description(t.description ?? '',codex)} : t)}
+    const client = server.getClientVersion()?.name ?? ''
+    return {tools:tools.map(t=>t.name==='memory_recall' ? {...t,description:rules.description(t.description ?? '',client)} : t)}
   })
   let pinned: Awaited<ReturnType<typeof forMcp>> | undefined
   let pending=Promise.resolve()
