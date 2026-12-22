@@ -152,3 +152,46 @@ function stated(p: RecallView, record: Wiki) {
   const source = proposal && p.lookup(proposal.dst)
   return source?.record.kind==='note' && source.digest===proposal!.expected_digest && source.record.basis==='user_statement'
 }
+
+// Connecting already hides an approved copy of text a later correction replaced (currentRules).
+// Recall showed that copy alone and hosts applied the old value every time (R16: 8/8).
+// Map each such copy on the page to the rule that holds now. Text approved again after
+// the correction is a current decision and stays.
+export function supersededCopies(p:RecallView, hits:{id:string}[]) {
+  const found = new Map<string,Wiki>()
+  const rules = hits.map(hit=>p.lookup(hit.id)?.record).filter((r):r is Wiki=>r?.kind==='wiki' && r.type!=='lesson' && p.review(r)==='approved')
+  // Only a correction makes a copy, and it leaves the replaced rule superseded. Without one, nothing more is read.
+  if (!rules.length || !p.db.prepare(`SELECT 1 FROM docs WHERE kind='wiki' AND review='superseded' LIMIT 1`).all().length) return found
+  const heads = p.db.prepare(`SELECT id FROM docs WHERE kind='wiki' AND review='approved' AND
+    EXISTS(SELECT 1 FROM refs WHERE src=docs.id AND relation='supersedes') ORDER BY recorded_at DESC, id`).all()
+  if (!heads.length) return found
+  const page = rules.filter(r=>stated(p,r))
+  const texts = new Set(page.map(r=>normalizeClaim(r.body)))
+  const replaced = new Map<string,{at:string, now:Wiki}>()
+  for (const row of heads) {
+    const head = p.lookup(String(row.id))?.record
+    if (head?.kind!=='wiki' || !stated(p,head)) continue
+    const own = normalizeClaim(head.body)
+    let cursor = head
+    const visited = new Set<string>()
+    while (cursor.type==='correction' && !visited.has(cursor.id)) {
+      visited.add(cursor.id)
+      const prior = previousRule(p,cursor)
+      if (!prior) break
+      const text = normalizeClaim(prior.body)
+      if (texts.has(text) && text!==own && !replaced.has(text)) replaced.set(text,{at:cursor.recorded_at,now:head})
+      cursor = prior
+    }
+  }
+  const again = (text:string, after:string) => p.db.prepare(`SELECT id FROM docs WHERE kind='wiki' AND review='approved' AND recorded_at>?`)
+    .all(after).some(row=>{
+      const r = p.lookup(String(row.id))?.record
+      return r?.kind==='wiki' && stated(p,r) && normalizeClaim(r.body)===text
+    })
+  for (const copy of page) {
+    const text = normalizeClaim(copy.body)
+    const link = replaced.get(text)
+    if (link && copy.recorded_at<link.at && !again(text,link.at)) found.set(copy.id,link.now)
+  }
+  return found
+}

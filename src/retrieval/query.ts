@@ -1,5 +1,5 @@
-import { hash, requireThat, sessionKey, validator, type Check, type RecordV1 } from '../domain/records.js'
-import { ruleConflicts } from './standing-rules.js'
+import { hash, requireThat, sessionKey, validator, type Check, type RecordV1, type Wiki } from '../domain/records.js'
+import { ruleConflicts, supersededCopies } from './standing-rules.js'
 import { projectCurrent } from './current.js'
 import { expansion, supplement } from './korean.js'
 import { scopedSearch } from './scoped-search.js'
@@ -158,8 +158,23 @@ export function recall(p: RecallView, data: unknown, environment?:string, histor
   const input = query(data)
   const result = runRecall(p,input,environment)
   const sourceConflict = result.conflicts.length>0
-  if (!input.task_id && !input.run_id && !input.include_superseded && !sourceConflict)
+  if (!input.task_id && !input.run_id && !input.include_superseded && !sourceConflict) {
     result.conflicts = ruleConflicts(p,result.wiki).slice(0,12)
+    const copies = supersededCopies(p,result.wiki)
+    if (copies.size) {
+      const inspect = (r:Wiki) => inspector(p,environment)(r,new Set(),new Set())
+      const shown = new Set(result.wiki.map(hit=>hit.id))
+      result.wiki = result.wiki.flatMap(hit => {
+        const now = copies.get(hit.id)
+        // When the current rule is on the page too, ruleConflicts already names both.
+        if (!now || shown.has(now.id)) return [hit]
+        shown.add(now.id)
+        result.conflicts.push(hit.id+' 문안은 정정되어 현재 규칙 '+now.id+'(으)로 바꿔 보여 줍니다.')
+        return [inspect(now)]
+      })
+      result.conflicts = result.conflicts.slice(0,12)
+    }
+  }
   if (!history || input.run_id) return result
   if (result.coverage==='both_searched' && !result.evidence.length && result.wiki.length &&
       !sourceConflict && !result.missing_source_ids.length) {

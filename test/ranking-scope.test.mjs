@@ -46,6 +46,7 @@ function index(t,options={}) {
   t.after(() => db.close())
   db.exec(`CREATE TABLE docs(rid INTEGER PRIMARY KEY,id TEXT,kind TEXT,review TEXT,
       task_id TEXT,run_id TEXT,recorded_at TEXT);
+    CREATE TABLE refs(src TEXT,dst TEXT,relation TEXT,expected_digest TEXT);
     CREATE VIRTUAL TABLE search USING fts5(title,body,tokenize='unicode61',prefix='2 3')`)
   return db
 }
