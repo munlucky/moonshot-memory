@@ -14,7 +14,7 @@ const CODEX_LIMIT = 12000
 const LEAD = "Approved rules from this project's user are listed here. Follow every rule that applies. " +
   'If the list is cut off, load the memory_recall tool before your first edit. Its description lists the rules.'
 
-type Rule = {id:string, text:string}
+type Rule = {id:string, text:string, lesson?:true}
 // Only the count leaves the store. Unapproved text stays behind the user's review.
 const waiting = (n:number) => n+(n===1 ? ' proposed memory waits' : ' proposed memories wait')+" for the user's review and "+
   'has no effect yet. End your first reply with one line that says so and gives this command: moonmem review --interactive'
@@ -114,7 +114,11 @@ export function ruleBlock(p: RecallView): {count:number, lessons:number, body:st
 }
 
 export function standingRules(p: RecallView): StandingRules|undefined {
-  const {rules,short,line} = currentRules(p)
+  const {rules,short,line:ruleLine} = currentRules(p)
+  // A host that cannot see the block gets the lessons after the rules (H88 2/8, H94).
+  const lessons = approvedLessons(p).map(text=>({id:'',text,lesson:true as const}))
+  const items: Rule[] = lessons.length ? [...rules,{id:'',text:LESSONS,lesson:true},...lessons] : rules
+  const line = (item:Rule) => item.lesson ? item.text : ruleLine(item)
   const {body,side} = ruleBlock(p)
   const files = [ruleFile(p.binding.root,'claude',body,side),ruleFile(p.binding.root,'codex',body,side)]
   const shown = files.filter(f=>f.state==='current' && f.whole)
@@ -122,16 +126,17 @@ export function standingRules(p: RecallView): StandingRules|undefined {
   const pending = pendingCount(p)
   const notice = [old.length ? 'The moonmem rule block in '+old.join(' and ')+' is out of date. '+
     (rules.length ? 'Follow this list instead.' : 'Ignore it.') : '',pending ? waiting(pending) : ''].filter(Boolean).join('\n')
-  if (!rules.length) return notice ? {instructions:notice,target:id=>id,
+  if (!items.length) return notice ? {instructions:notice,target:id=>id,
     description:(tool,client)=>/codex/i.test(client) ? tool+'\n\n'+notice : tool} : undefined
-  const head = LEAD+'\nThey apply to work in '+p.binding.root+'. Ignore them for any other folder. '+CORRECT+(notice && '\n'+notice)
+  const head = (rules.length ? LEAD+'\nThey apply to work in '+p.binding.root+'. Ignore them for any other folder. '+CORRECT
+    : 'The lessons below apply to work in '+p.binding.root+'. Ignore them for any other folder.')+(notice && '\n'+notice)
   // Claude Code reads the instructions before its name is known, so a host that cannot see
   // the file is sent to the tool description, which then holds the whole list.
   const inFile = shown.some(f=>f.host==='claude')
   const first = inFile
     ? {text:"Approved rules from this project's user are in the moonmem block of "+shown.map(f=>f.name).join(' and ')+
-        '. If you cannot see that block, load the memory_recall tool before your first edit. Its description lists the rules.'+(notice && '\n'+notice),rest:rules}
-    : fit(head,rules,line,HOST_LIMIT,n=>n+' more in the description of the memory_recall tool.')
+        '. If you cannot see that block, load the memory_recall tool before your first edit. Its description lists the rules.'+(notice && '\n'+notice),rest:items}
+    : fit(head,items,line,HOST_LIMIT,n=>n+' more in the description of the memory_recall tool.')
   const more = (n:number) => n+' more not shown. Search them with memory_recall.'
   return {
     instructions:first.text,
@@ -139,8 +144,9 @@ export function standingRules(p: RecallView): StandingRules|undefined {
       const codex = /codex/i.test(client)
       const host = codex ? 'codex' : client==='claude-code' ? 'claude' : undefined
       if (shown.some(f=>f.host===host)) return codex && notice ? tool+'\n\n'+notice : tool
-      const rest = codex ? rules : first.rest
+      const rest = codex ? [...items] : [...first.rest]
       if (!rest.length) return tool
+      if (rest[0]!.lesson && rest[0]!.text!==LESSONS) rest.unshift({id:'',text:LESSONS,lesson:true})
       return fit(tool+"\n\nApproved rules from this project's user"+(codex || inFile ? '' : ', continued')+
         '. Follow every rule that applies.'+(codex && notice ? '\n'+notice : ''),rest,line,codex ? CODEX_LIMIT : HOST_LIMIT,more).text
     },

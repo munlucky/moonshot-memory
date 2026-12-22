@@ -176,3 +176,27 @@ test('a block past the limit moves the rules to moonmem-rules.md and points to i
   assert.equal(readFileSync(file('moonmem-rules.md'),'utf8'),'my notes\n')
   assert.ok(root)
 })
+
+// H94: without a block the connection never sent lessons, and hosts never searched for them (H88 2/8).
+test('without a block the connection states approved lessons after the rules, once', async t => {
+  const {root,publish,open,apply} = setup(t)
+  writeFileSync(join(root,'queue.js'),'export const push = job => job\n')
+  const check = code => JSON.parse(spawnSync(process.execPath,[entry,'check','--json','--task','t','--label','behavior','--watch','queue.js','--',process.execPath,'-e','process.exit('+code+')'],
+    {cwd:root,env:{...process.env,MOONSHOT_MEMORY_HOME:join(root,'..','home'),MOONSHOT_MEMORY_BINDING:''},encoding:'utf8'}).stdout).evidence_id
+  const evidence = [check(1),check(0)]
+  const claim = 'Awaiting push from queue.js hung until it was wrapped in a Promise.'
+  publish(claim,{kind:'lesson',basis:'observed',evidence_ids:evidence})
+  const only = await open('claude-code')
+  assert.match(only.text,/^The lessons below apply to work in /)
+  assert.match(only.text,/Approved lessons from earlier work[^\n]*\n- Awaiting push from queue\.js hung[^\n]*\(check passed \d{4}-\d\d-\d\d, against queue\.js\)/)
+  assert.doesNotMatch(only.text,/memory_propose/)
+  publish('Use tabs.')
+  const both = await open('claude-code')
+  assert.match(both.text,/- \[[0-9a-f]{8}\] Use tabs\.\nApproved lessons from earlier work[^\n]*\n- Awaiting push/)
+  const codex = await open('codex-mcp-client')
+  assert.match(codex.description,/Use tabs\.\nApproved lessons from earlier work[^\n]*\n- Awaiting push/)
+  apply('claude')
+  const block = await open('claude-code')
+  assert.doesNotMatch(block.text,/Awaiting push/)
+  assert.doesNotMatch(block.description,/Awaiting push/)
+})

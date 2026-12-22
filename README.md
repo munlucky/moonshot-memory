@@ -204,7 +204,7 @@ moonmem session source <wiki_id> [--json]
 
 ### 승인 규칙을 프로젝트 파일로 내보내기
 
-연결 안내로는 규칙이 많을 때 일부만 보인다. 아래 명령은 현재 승인 규칙과 승인된 교훈을 Claude의 `CLAUDE.md`나 Codex의 `AGENTS.md`에 관리 블록으로 넣는다.
+연결 안내는 승인 규칙과, 그 뒤에 승인된 교훈(통과한 검사 날짜와 감시 파일 포함)을 보낸다. 다만 규칙이 많을 때 일부만 보인다. 아래 명령은 현재 승인 규칙과 승인된 교훈을 Claude의 `CLAUDE.md`나 Codex의 `AGENTS.md`에 관리 블록으로 넣는다.
 
 ~~~powershell
 moonmem rules claude
