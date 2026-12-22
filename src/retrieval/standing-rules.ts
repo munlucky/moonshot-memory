@@ -1,6 +1,9 @@
+import { join } from 'node:path'
 import { normalizeClaim } from '../domain/knowledge.js'
 import type { RecordV1 } from '../domain/records.js'
+import { home } from '../store/bindings.js'
 import type { RecallView } from '../store/recall-index.js'
+import { loadRejectedIds } from '../store/rejected.js'
 
 // Measured 2026-12-22. Claude Code cuts server instructions and tool descriptions near
 // 4,096 characters. Codex cuts instructions near 250 and shows a loaded tool's description whole.
@@ -10,6 +13,28 @@ const LEAD = "Approved rules from this project's user are listed here. Follow ev
   'If the list is cut off, load the memory_recall tool before your first edit. Its description lists the rules.'
 
 type Rule = {id:string, text:string}
+// Only the count leaves the store. Unapproved text stays behind the user's review.
+const waiting = (n:number) => n+(n===1 ? ' proposed memory waits' : ' proposed memories wait')+" for the user's review and "+
+  'has no effect yet. End your first reply with one line that says so and gives this command: moonmem review --interactive'
+
+// Review groups exact repeats by verified source. Here equal text in one task counts once,
+// decided from the index and the notes alone, so connecting never scans the store.
+function pendingCount(p: RecallView) {
+  const {project_id} = p.binding
+  const rejected = loadRejectedIds(join(home(),'projects',project_id),project_id)
+  const open = new Map<string,boolean>()
+  const rows = p.db.prepare(`SELECT id, EXISTS(SELECT 1 FROM refs WHERE dst=docs.id AND relation='proposal') AS published
+    FROM docs WHERE kind='note'`).all()
+  for (const row of rows) {
+    if (rejected.has(String(row.id))) continue
+    const note = p.lookup(String(row.id))?.record
+    if (note?.kind!=='note') continue
+    const key = JSON.stringify([note.task_id,note.category,note.basis,normalizeClaim(note.claim),note.target_id])
+    open.set(key,(open.get(key) ?? true) && !row.published)
+  }
+  return [...open.values()].filter(Boolean).length
+}
+
 export type StandingRules = {instructions:string, description:(tool:string, codex:boolean)=>string, target:(id:string)=>string}
 
 // Hosts rarely search memory on their own. Current user decisions are few and short,
@@ -27,7 +52,10 @@ export function standingRules(p: RecallView): StandingRules|undefined {
     seen.add(text)
     rules.push({id:record.id,text})
   }
-  if (!rules.length) return
+  const pending = pendingCount(p)
+  const notice = pending ? waiting(pending) : ''
+  if (!rules.length) return notice ? {instructions:notice,target:id=>id,
+    description:(tool,codex)=>codex ? tool+'\n\n'+notice : tool} : undefined
   // Short IDs leave room for more rules. They only mean something on this connection.
   const short = new Map<string,string[]>()
   for (const {id} of rules) short.set(id.slice(0,8),[...(short.get(id.slice(0,8)) ?? []),id])
@@ -36,7 +64,7 @@ export function standingRules(p: RecallView): StandingRules|undefined {
   const head = LEAD+'\nThey apply to work in '+p.binding.root+'. Ignore them for any other folder. ' +
     'The ID in brackets is for memory tools only. When the user replaces a listed rule so that it no longer holds, ' +
     'call memory_propose with kind correction, basis user_statement, that ID as target_id and their new statement as claim. ' +
-    'When both can be followed together, propose the new one as a separate rule.'
+    'When both can be followed together, propose the new one as a separate rule.'+(notice && '\n'+notice)
   const first = fit(head,rules,line,HOST_LIMIT,n=>n+' more in the description of the memory_recall tool.')
   const more = (n:number) => n+' more not shown. Search them with memory_recall.'
   return {
@@ -45,7 +73,7 @@ export function standingRules(p: RecallView): StandingRules|undefined {
       const rest = codex ? rules : first.rest
       if (!rest.length) return tool
       return fit(tool+"\n\nApproved rules from this project's user"+(codex ? '' : ', continued')+
-        '. Follow every rule that applies.',rest,line,codex ? CODEX_LIMIT : HOST_LIMIT,more).text
+        '. Follow every rule that applies.'+(codex && notice ? '\n'+notice : ''),rest,line,codex ? CODEX_LIMIT : HOST_LIMIT,more).text
     },
     target:id => {
       const ids = short.get(id)

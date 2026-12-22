@@ -73,7 +73,9 @@ test('connecting states only current approved user rules of the folder the serve
   const text = await connect(a.root)
   const lines = text.split('\n')
   assert.ok(lines[1].includes(a.b.root) && lines[1].includes('Ignore them for any other folder'))
-  assert.deepEqual(lines.slice(2),['- ['+yaml.slice(0,8)+'] Allow YAML in tests again.','- ['+bun.slice(0,8)+'] Use `bun install` instead of `npm install`.'])
+  assert.match(lines[2],/^1 proposed memory waits .* moonmem review --interactive$/)
+  assert.ok(!text.includes('Pending rule'))
+  assert.deepEqual(lines.slice(3),['- ['+yaml.slice(0,8)+'] Allow YAML in tests again.','- ['+bun.slice(0,8)+'] Use `bun install` instead of `npm install`.'])
   const nested = join(a.root,'src')
   mkdirSync(nested)
   assert.equal(await connect(nested),text)
@@ -123,10 +125,27 @@ test('a user changes a rule in a later task with the ID stated at connect', asyn
   assert.throws(() => withProject(a.b,p => approve(p,rival,stale)),{code:'CONFLICT'})
   assert.throws(() => a.submit('Always throw RangeError.',next),{code:'CONFLICT'})
   const current = '- ['+wiki.slice(0,8)+'] Always throw DomainError.'
-  assert.deepEqual((await connect(a.root)).split('\n').slice(2),[current])
+  assert.deepEqual((await connect(a.root)).split('\n').filter(x => x.startsWith('- [')),[current])
   rmSync(join(a.data,'index.sqlite'))
   withProject(a.b,p => assert.ok(p.superseded.has(id)))
-  assert.deepEqual((await connect(a.root)).split('\n').slice(2),[current])
+  assert.deepEqual((await connect(a.root)).split('\n').filter(x => x.startsWith('- [')),[current])
+})
+
+test('waiting proposals are announced by count only, and only while they wait', async t => {
+  const {project,open,connect} = setup(t)
+  const a = project('a')
+  a.publish('Approved elsewhere.',{kind:'decision',basis:'observed',
+    evidence_ids:[check(a.b,'t',[],[process.execPath,'-e','process.exit(0)']).evidence_id]})
+  const ids = [a.submit('Secret draft one.'),a.submit('Secret draft two.'),a.submit('Secret  draft two.')]
+  const {client,text,description} = await open(a.root,[],{},'codex-mcp-client')
+  await client.close()
+  assert.match(text,/^2 proposed memories wait for the user's review .* moonmem review --interactive$/)
+  // Codex shows about 250 characters here, so the command must fit.
+  assert.ok(text.length<=250)
+  assert.ok(description.endsWith(text) && !description.includes('Secret'))
+  assert.equal(await connect(a.root,['--v1-only']),undefined)
+  for (const id of ids) withProject(a.b,p => reject(p,id,review(p,id).digest))
+  assert.equal(await connect(a.root),undefined)
 })
 
 test('rules stay whole within each host limit, and a damaged store starts the server without rules', async t => {
