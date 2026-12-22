@@ -53,10 +53,10 @@ test('connecting states only current approved user rules of the folder the serve
   const a = project('a'), other = project('b')
   assert.equal(await connect(a.root),undefined)
 
-  a.publish('Use `bun install` instead of `npm install`.')
+  const bun = a.publish('Use `bun install` instead of `npm install`.')
   const before = a.publish('Keep YAML out of tests.')
   const evidence = check(a.b,'t',[],[process.execPath,'-e','process.exit(0)']).evidence_id
-  a.publish('Allow YAML\nin tests again.',{kind:'correction',target_id:before,evidence_ids:[evidence]})
+  const yaml = a.publish('Allow YAML\nin tests again.',{kind:'correction',target_id:before,evidence_ids:[evidence]})
   a.publish('Observed build order.',{kind:'decision',basis:'observed',evidence_ids:[evidence]})
   a.submit('Pending rule.')
   const refused = a.submit('Rejected rule.')
@@ -66,7 +66,7 @@ test('connecting states only current approved user rules of the folder the serve
   const text = await connect(a.root)
   const lines = text.split('\n')
   assert.ok(lines[0].includes(a.b.root) && lines[0].includes('Ignore them for any other folder'))
-  assert.deepEqual(lines.slice(1),['- Allow YAML in tests again.','- Use `bun install` instead of `npm install`.'])
+  assert.deepEqual(lines.slice(1),['- ['+yaml+'] Allow YAML in tests again.','- ['+bun+'] Use `bun install` instead of `npm install`.'])
   const nested = join(a.root,'src')
   mkdirSync(nested)
   assert.equal(await connect(nested),text)
@@ -80,6 +80,35 @@ test('connecting states only current approved user rules of the folder the serve
   assert.equal(await connect(a.root,['--v1-only']),undefined)
 })
 
+test('a user changes a rule in a later task with the ID stated at connect', async t => {
+  const {project,connect} = setup(t)
+  const a = project('a')
+  a.publish('Always throw AppError.')
+  const [,id] = (await connect(a.root)).match(/^- \[(.+?)\] Always throw AppError\.$/m)
+  const next = {kind:'correction',task_id:'later',target_id:id}
+
+  // Only the user's own statement crosses tasks or stands without a check.
+  assert.throws(() => a.submit('Always throw DomainError.',{...next,basis:'observed'}),{code:'INVALID_REFERENCE'})
+  assert.throws(() => a.submit('Always throw DomainError.',{...next,basis:'hypothesis'}),{code:'INVALID_REFERENCE'})
+  const bare = a.submit('Always throw DomainError.',{...next,task_id:'t',basis:'observed'})
+  assert.deepEqual(withProject(a.b,p => review(p,bare)).missing,['정정 또는 결정 근거'])
+
+  const first = a.submit('Always throw DomainError.',next)
+  const rival = a.submit('Always throw TypeError.',next)
+  const seen = withProject(a.b,p => review(p,first))
+  const stale = withProject(a.b,p => review(p,rival)).digest
+  assert.deepEqual([seen.diff.before,seen.missing],['Always throw AppError.',[]])
+  assert.ok((await connect(a.root)).includes('AppError'))
+  const wiki = withProject(a.b,p => approve(p,first,seen.digest).wiki_id)
+  assert.throws(() => withProject(a.b,p => approve(p,rival,stale)),{code:'CONFLICT'})
+  assert.throws(() => a.submit('Always throw RangeError.',next),{code:'CONFLICT'})
+  const current = '- ['+wiki+'] Always throw DomainError.'
+  assert.deepEqual((await connect(a.root)).split('\n').slice(1),[current])
+  rmSync(join(a.data,'index.sqlite'))
+  withProject(a.b,p => assert.ok(p.superseded.has(id)))
+  assert.deepEqual((await connect(a.root)).split('\n').slice(1),[current])
+})
+
 test('rules are capped whole, and a damaged store starts the server without rules', async t => {
   const {project,connect} = setup(t)
   const a = project('a')
@@ -88,7 +117,7 @@ test('rules are capped whole, and a damaged store starts the server without rule
   for (let i = 0; i < 22; i++) a.publish('Rule number '+i+' applies.')
   const lines = (await connect(a.root)).split('\n')
   assert.equal(lines.length,22)
-  assert.equal(lines[1],'- Rule number 21 applies.')
+  assert.match(lines[1],/^- \[[0-9a-f-]{36}\] Rule number 21 applies\.$/)
   assert.equal(lines.at(-1),'3 more not shown. Search them with memory_recall.')
   assert.ok(!lines.some(line => line.includes('Never deploy')))
 

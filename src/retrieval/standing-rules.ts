@@ -25,12 +25,14 @@ export function standingRules(p: RecallView): string|undefined {
       more++
       continue
     }
-    rules.push('- '+text)
+    rules.push('- ['+record.id+'] '+text)
     size += text.length
   }
   if (!rules.length && !more) return
   return ['Approved rules for the project at '+p.binding.root+', stated or confirmed by its user. ' +
-    'Follow every rule that applies to work in that folder. Ignore them for any other folder.',
+    'Follow every rule that applies to work in that folder. Ignore them for any other folder. ' +
+    'The ID in brackets is for memory tools only. When the user replaces a listed rule so that it no longer holds, call memory_propose with kind correction, ' +
+    'basis user_statement, that ID as target_id and their new statement as claim. When both can be followed together, propose the new one as a separate rule.',
   ...rules, ...(more ? [more+' more not shown. Search them with memory_recall.'] : [])].join('\n')
 }
 

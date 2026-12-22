@@ -83,7 +83,7 @@ memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwe
 
 [공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 기본 `serve`는 initialize 후 tools/list에 [v1 계약](mcp-tools.v1.json)의 핵심 도구 5개와 버전이 명시된 `memory_episode_v1`을 함께 노출한다. `--episodes-v1`은 하위 호환 플래그로 계속 허용하며, 구버전 5도구 전용 클라이언트가 필요할 때만 `serve [--qwen] --v1-only [binding-id]`를 사용한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다. memory_propose는 최상위 allOf를 뺀 입력 스키마로 알리고 correction의 target_id 필수 조건은 필드 설명에 적는다. Codex가 allOf 있는 스키마의 인자 이름을 잃어 저장이 모두 실패했기 때문이다. 호출 검증은 계약 스키마 그대로다.
 
-initialize 응답의 instructions에는 서버를 실행한 폴더가 속한 프로젝트의 현재 승인 규칙을 담는다. 사용자 진술로 승인한 결정·선호와 승인한 정정만 최신순 최대 20건, 합계 2,000자까지 온전한 문장으로 넣고 넘친 수를 적는다. 미승인·거절·대체된 문안, 교훈, 관찰 결정은 넣지 않는다. 실행 폴더가 바인딩 밖이거나 지정한 바인딩 ID와 다르거나 저장소 검증에 실패하면 비워 둔다. --v1-only에서도 비워 둔다. 호스트가 instructions를 모델에 보여 주는지는 호스트가 정한다. 규칙을 따르도록 강제하지 않는다.
+initialize 응답의 instructions에는 서버를 실행한 폴더가 속한 프로젝트의 현재 승인 규칙을 담는다. 사용자 진술로 승인한 결정·선호와 승인한 정정만 최신순 최대 20건, 문안 합계 2,000자까지 온전한 문장으로 넣고 넘친 수를 적는다. 각 규칙 앞에 위키 ID를 붙이고, 사용자가 그 규칙을 대체하면 이 ID를 target_id로 정정을 제안하고, 함께 지킬 수 있는 규칙이면 별도로 제안하라고 안내한다. 미승인·거절·대체된 문안, 교훈, 관찰 결정은 넣지 않는다. 실행 폴더가 바인딩 밖이거나 지정한 바인딩 ID와 다르거나 저장소 검증에 실패하면 비워 둔다. --v1-only에서도 비워 둔다. 호스트가 instructions를 모델에 보여 주는지는 호스트가 정한다. 규칙을 따르도록 강제하지 않는다.
 
 Qwen Code 전용으로 서버 인수를 `serve --qwen [binding-id]`로 지정한다. 모델이 임의의 작업이나 실행 ID로 검색 범위를 좁히지 않도록 memory_resume은 `{}`, memory_recall은 `{"query":"캐시"}`, memory_read는 검색 결과에서 얻은 `{"ids":["D1"]}`, memory_episode_v1은 `memory_recall`·`memory_resume`의 허용 기록 ID를 넘기는 `{"record_ids":["E1"]}` 형태만 받는다. 바인딩 확인 후 목록에 노출한 스키마로 검증하며 추가 필드(Qwen의 `task_id` 포함)는 INVALID_INPUT으로 거부한다. 조회 기본값, 쓰기 두 도구와 모든 출력은 v1과 같다. 아래 표의 선택 입력이 필요하면 일반 serve를 사용한다.
 
@@ -93,7 +93,7 @@ Qwen Code 전용으로 서버 인수를 `serve --qwen [binding-id]`로 지정한
 | memory_recall | 프로젝트 범위 기본. task_id와 run_id는 명시한 경우에만 교집합으로 적용한다. both_searched는 두 계층 검색 성공이며 둘 다 0건일 수 있다. wiki_only, evidence_only는 부분 실패, unavailable은 둘 다 확인 불가다. include_superseded는 역사 질문에만 사용한다 |
 | memory_read | ID 1~5개를 한 번에 조회한다. window 기본 0, 최대 앞뒤 각각 2개다. 같은 session_id의 허용된 사건만 확장한다. 세션이 없으면 확장하지 않는다. 요청 ID 우선, 중복 제거 후 최대 12건이다. 본문 1,600 코드포인트 또는 전체 개수 제한에 걸리면 해당 truncated를 표시한다 |
 | memory_handoff | 독립 작업에서 progress와 next_action을 남긴다. 후속 작성은 previous_id를 연결한다. 다른 작업의 이전 ID, 이미 닫힌 끝은 거부한다. Relay run_id를 쓸 수 없다. 요청 하나당 ID 하나를 반환한다 |
-| memory_propose | lesson, decision, preference, correction 중 하나를 제안한다. correction은 대상 위키 ID 필수다. 관찰·사용자 발언·가설 구분은 제출자의 주장이다. pending_review와 누락한 검토 자료를 돌려준다. 승인·공유 권한은 없다 |
+| memory_propose | lesson, decision, preference, correction 중 하나를 제안한다. correction은 대상 위키 ID 필수다. basis가 user_statement인 정정은 같은 프로젝트의 다른 작업에서 승인된 위키도 대상으로 삼고 검사 근거 없이 승인할 수 있다. 관찰·가설 기반 정정은 같은 작업의 위키와 근거가 필요하다. 관찰·사용자 발언·가설 구분은 제출자의 주장이다. pending_review와 누락한 검토 자료를 돌려준다. 승인·공유 권한은 없다 |
 
 세 조회 도구는 원본 기록을 변경하지 않는다. 정상 조회는 읽기 전용이며 복구가 필요하면 파생 색인을 갱신할 수 있다. `MOONSHOT_MEMORY_STRICT_RECALL=1`은 서버 프로세스에 설정하고 다시 연결한다. 적용 범위와 외부 파일 변경의 감지 한계는 [조회와 복구의 경계](../SOT.md)를 따른다.
 

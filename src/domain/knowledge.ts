@@ -224,6 +224,12 @@ function groups(p:Project,task?:string) {
   return {byId,rejectedIds,pending:[...byKey.values()].filter(g=>!g.wiki && !g.rejected)}
 }
 
+// A user can change any earlier rule of the project in a later task. Observed
+// corrections stay inside the task whose checks support them.
+function correctable(target: Wiki, task_id: string, basis: Note['basis']) {
+  return target.task_id===task_id || basis==='user_statement'
+}
+
 function missing(p: Project, note: Note) {
   return missingEvidence(p,note,provenance(p,note) ? [] : ['세션 출처'])
 }
@@ -239,7 +245,7 @@ function missingEvidence(p:Project,note:Note,gaps:string[]) {
   if (note.category === 'lesson') {
     if (!observed.has('failed') && !observed.has('timed_out')) gaps.push('실패 근거')
     if (!observed.has('passed')) gaps.push('재검사 성공 근거')
-  } else if (!note.refs.length && (note.basis !== 'user_statement' || note.category === 'correction')) {
+  } else if (!note.refs.length && note.basis !== 'user_statement') {
     gaps.push('정정 또는 결정 근거')
   }
   return gaps
@@ -285,7 +291,7 @@ export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-s
     const {request_id, task_id, basis, claim, target_id, kind:category} = input
     if (target_id) {
       const target=p.entries.get(target_id)?.record
-      requireThat(target?.kind === 'wiki' && target.task_id===task_id,'INVALID_REFERENCE')
+      requireThat(target?.kind === 'wiki' && correctable(target,task_id,basis),'INVALID_REFERENCE')
       requireThat(!p.superseded.has(target_id),'CONFLICT',3)
     }
     const refs = input.evidence_ids.map(dst => {
@@ -314,7 +320,7 @@ function material(p: Project, id: string, environment?:string) {
   })
   const target = note.target_id && p.entries.get(note.target_id)
   if (note.target_id) {
-    requireThat(target && target.record.kind === 'wiki' && target.record.task_id===note.task_id && !p.superseded.has(note.target_id),'CONFLICT',3)
+    requireThat(target && target.record.kind === 'wiki' && correctable(target.record,note.task_id,note.basis) && !p.superseded.has(note.target_id),'CONFLICT',3)
     if (note.category === 'correction')
       refs.push({relation:'supersedes',dst:note.target_id,expected_digest:target.digest})
   }
