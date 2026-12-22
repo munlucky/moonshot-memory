@@ -168,7 +168,7 @@ function verifiedRange(p:Project,note:Note,r:Part) {
   requireThat(rows.length===r.last_seq-r.first_seq+1,'INVALID_REFERENCE')
   for (const {event:e} of rows) {
     requireThat(!e.task_id || e.task_id===note.task_id,'INVALID_REFERENCE')
-    if (note.category==='decision')
+    if (note.category==='decision' || note.basis==='user_statement')
       requireThat(e.role==='user' && e.masking==='clear' && !e.parent_session_key,'INVALID_REFERENCE')
   }
   return {s,segment,rows}

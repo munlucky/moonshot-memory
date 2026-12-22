@@ -431,7 +431,8 @@ function discoverForTask(
     claim: string,
     targetId: string | undefined,
     evidenceIds: string[],
-    sourceParts: Part[]
+    sourceParts: Part[],
+    basis: DiscoveredCandidate['basis'] = kind === 'decision' ? 'user_statement' : 'observed'
   ) => {
     const sortedEv = [...new Set(evidenceIds)].sort().slice(0, 12)
     const matchedRejected = matchRejected(rejectedStore, {
@@ -459,7 +460,7 @@ function discoverForTask(
       skippedDuplicates.push({ kind, claim, duplicate: dup })
       discovered.push({
         kind,
-        basis: kind === 'decision' ? 'user_statement' : 'observed',
+        basis,
         claim,
         ...(targetId ? { target_id: targetId } : {}),
         evidence_ids: sortedEv,
@@ -484,7 +485,6 @@ function discoverForTask(
 
     const exclude = targetId ? new Set([targetId]) : new Set<string>()
     const conflicts = findClaimConflicts(existingEntries, claim, task_id, exclude)
-    const basis = kind === 'decision' ? 'user_statement' as const : 'observed' as const
     const data = {
       kind,
       claim,
@@ -552,11 +552,13 @@ function discoverForTask(
             registerProposal('decision', claim, undefined, allCheckIds, [singlePart])
             continue
           }
-          registerProposal(previous.category, claim, previous.target_id, previous.refs.map(r => r.dst), [singlePart])
+          // Preserve the original attribution on replay, including older observed corrections.
+          registerProposal(previous.category, claim, previous.target_id, previous.refs.map(r => r.dst), [singlePart],
+            previous.basis === 'user_statement' ? 'user_statement' : 'observed')
           continue
         }
         const target = allCheckIds.length && evidenceParts.length ? findCorrectionTarget(claim, currentTaskWikis) : undefined
-        if (target) registerProposal('correction', claim, target.id, allCheckIds, [singlePart])
+        if (target) registerProposal('correction', claim, target.id, allCheckIds, [singlePart], 'user_statement')
         else if (hasNewEvidenceForRejectedDecision) registerProposal('decision', claim, undefined, allCheckIds, [singlePart])
         else registerProposal('decision', claim, undefined, [], [singlePart])
       }

@@ -42,15 +42,24 @@ export type StandingRules = {instructions:string, description:(tool:string, code
 export function standingRules(p: RecallView): StandingRules|undefined {
   const rules: Rule[] = []
   const seen = new Set<string>()
-  const rows = p.db.prepare(`SELECT id FROM docs WHERE kind='wiki' AND review='approved'
+  // Read corrections in approval order too. A later correction of B must not
+  // resurrect another copy of A after A -> B -> C.
+  const rows = p.db.prepare(`SELECT id FROM docs WHERE kind='wiki' AND
+    (review='approved' OR EXISTS(SELECT 1 FROM refs WHERE src=docs.id AND relation='supersedes'))
     ORDER BY recorded_at DESC, id`).all()
   for (const row of rows) {
     const record = p.lookup(String(row.id))?.record
-    if (record?.kind!=='wiki' || p.review(record)!=='approved' || !stated(p,record)) continue
+    if (record?.kind!=='wiki' || !stated(p,record)) continue
     const text = normalizeClaim(record.body)
-    if (seen.has(text)) continue
-    seen.add(text)
-    rules.push({id:record.id,text})
+    if (p.review(record)==='approved' && !seen.has(text)) {
+      seen.add(text)
+      rules.push({id:record.id,text})
+    }
+    const link = record.refs.find(ref=>ref.relation==='supersedes')
+    if (!link) continue
+    const target = p.lookup(link.dst)
+    if (target?.record.kind==='wiki' && target.digest===link.expected_digest && stated(p,target.record))
+      seen.add(normalizeClaim(target.record.body))
   }
   const pending = pendingCount(p)
   const notice = pending ? waiting(pending) : ''
@@ -100,9 +109,8 @@ function fit(head:string, rules:Rule[], line:(rule:Rule)=>string, limit:number, 
   return {text:lines.join('\n'),rest}
 }
 
-// A correction replaces a rule only after the user approves it. Other wikis need a user statement.
+// Approval of an observation does not make it a user instruction.
 function stated(p: RecallView, record: Extract<RecordV1,{kind:'wiki'}>) {
-  if (record.type==='correction') return true
   if (record.type==='lesson') return false
   if (record.basis!==undefined) return record.basis==='user_statement'
   const proposal = record.refs.find(ref=>ref.relation==='proposal')
