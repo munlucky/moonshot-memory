@@ -4,7 +4,8 @@ import type { Wiki } from '../domain/records.js'
 import { home } from '../store/bindings.js'
 import type { RecallView } from '../store/recall-index.js'
 import { loadRejectedIds } from '../store/rejected.js'
-import { ruleFile } from './rule-file.js'
+import { createHash } from 'node:crypto'
+import { RULES_FILE, RULES_FILE_LIMIT, ruleFile } from './rule-file.js'
 
 // Measured 2026-12-22. Claude Code cuts server instructions and tool descriptions near
 // 4,096 characters. Codex cuts instructions near 250 and shows a loaded tool's description whole.
@@ -96,18 +97,26 @@ const LESSONS = 'Approved lessons from earlier work in this project are listed b
   'They record what a past check showed. Compare each one with the current code before you rely on it; the current code wins.'
 
 // The same rules as a block for a file the host always reads. No path: the file may move with the repository.
-export function ruleBlock(p: RecallView) {
+export function ruleBlock(p: RecallView): {count:number, lessons:number, body:string, side?:string} {
   const {rules,line} = currentRules(p)
   const lessons = approvedLessons(p)
   const parts = rules.length ? ["Approved rules from this project's user are listed here. Follow every rule that applies.",CORRECT,...rules.map(line)] : []
   if (lessons.length) parts.push(LESSONS,...lessons)
-  return {count:rules.length,lessons:lessons.length,body:parts.length ? parts.join('\n') : 'This project has no approved rules at the moment.'}
+  const full = parts.length ? parts.join('\n') : 'This project has no approved rules at the moment.'
+  const base = {count:rules.length,lessons:lessons.length}
+  if (Buffer.byteLength(full)<=RULES_FILE_LIMIT) return {...base,body:full}
+  // Past what Codex reads, the block points to a file searched like any rule file (H91 G, H93).
+  const version = createHash('sha256').update(full).digest('hex').slice(0,12)
+  const body = ["Approved rules from this project's user are in "+RULES_FILE+', '+parts.length+' lines (version '+version+
+    '), too many to read whole. Before your first edit, search '+RULES_FILE+' with Grep for the key terms of your task '+
+    '(file type, tool, language, naming) and follow every matching rule.',CORRECT].join('\n')
+  return {...base,body,side:full}
 }
 
 export function standingRules(p: RecallView): StandingRules|undefined {
   const {rules,short,line} = currentRules(p)
-  const {body} = ruleBlock(p)
-  const files = [ruleFile(p.binding.root,'claude',body),ruleFile(p.binding.root,'codex',body)]
+  const {body,side} = ruleBlock(p)
+  const files = [ruleFile(p.binding.root,'claude',body,side),ruleFile(p.binding.root,'codex',body,side)]
   const shown = files.filter(f=>f.state==='current' && f.whole)
   const old = files.filter(f=>f.state==='stale' || f.state==='conflict').map(f=>f.name)
   const pending = pendingCount(p)

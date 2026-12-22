@@ -94,7 +94,7 @@ async function runInteractiveSetup(asJson: boolean) {
 
 // Approval changes the current rules, so a block the user applied earlier follows it.
 function refreshed(binding: import('../store/bindings.js').Binding) {
-  const rule_files = refreshRules(binding.root,()=>withQuery(binding,ruleBlock).body)
+  const rule_files = refreshRules(binding.root,()=>withQuery(binding,ruleBlock))
   return rule_files.length ? {rule_files} : undefined
 }
 
@@ -474,8 +474,8 @@ function main() {
     return {...base,sync:{approval,collection,derivation,schedule,next}}
   })
   if (cmd === 'rules') {
-    const {body,count,lessons} = withQuery(binding,ruleBlock,trace)
-    const report = exportRules(binding.root,positionals[0]!,body,count,values)
+    const {body,count,lessons,side} = withQuery(binding,ruleBlock,trace)
+    const report = exportRules(binding.root,positionals[0]!,body,count,values,side)
     return lessons && 'rules' in report ? {...report,lessons} : report
   }
   if (cmd === 'review' && values.interactive) {
