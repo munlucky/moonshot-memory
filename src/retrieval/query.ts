@@ -154,29 +154,34 @@ function languageHint(p: RecallView, input: Query) {
   return {reason:'query_language' as const, records_language:records, message:RETRY[records]}
 }
 
+// A default page shows the current rule in place of a corrected copy and names every
+// replacement. Explicit task, run and history scopes keep what was recorded there.
+function currentRules(p: RecallView, input: Query, result: ReturnType<typeof runRecall>, environment?:string,
+    comparisons?:Map<string,ReturnType<typeof compare>>) {
+  if (input.task_id || input.run_id || input.include_superseded || result.conflicts.length) return
+  result.conflicts = ruleConflicts(p,result.wiki).slice(0,12)
+  const copies = supersededCopies(p,result.wiki)
+  if (!copies.size) return
+  const inspect = (r:Wiki) => inspector(p,environment,comparisons)(r,new Set(),new Set())
+  const original = new Set(result.wiki.map(hit=>hit.id))
+  const inserted = new Set<string>()
+  result.wiki = result.wiki.flatMap(hit => {
+    const now = copies.get(hit.id)
+    // When the current rule is on the page too, ruleConflicts already names both.
+    if (!now || original.has(now.id)) return [hit]
+    result.conflicts.push(hit.id+' 문안은 정정되어 현재 규칙 '+now.id+'(으)로 바꿔 보여 줍니다.')
+    if (inserted.has(now.id)) return []
+    inserted.add(now.id)
+    return [inspect(now)]
+  })
+  result.conflicts = result.conflicts.slice(0,12)
+}
+
 export function recall(p: RecallView, data: unknown, environment?:string, history=true) {
   const input = query(data)
   const result = runRecall(p,input,environment)
   const sourceConflict = result.conflicts.length>0
-  if (!input.task_id && !input.run_id && !input.include_superseded && !sourceConflict) {
-    result.conflicts = ruleConflicts(p,result.wiki).slice(0,12)
-    const copies = supersededCopies(p,result.wiki)
-    if (copies.size) {
-      const inspect = (r:Wiki) => inspector(p,environment)(r,new Set(),new Set())
-      const original = new Set(result.wiki.map(hit=>hit.id))
-      const inserted = new Set<string>()
-      result.wiki = result.wiki.flatMap(hit => {
-        const now = copies.get(hit.id)
-        // When the current rule is on the page too, ruleConflicts already names both.
-        if (!now || original.has(now.id)) return [hit]
-        result.conflicts.push(hit.id+' 문안은 정정되어 현재 규칙 '+now.id+'(으)로 바꿔 보여 줍니다.')
-        if (inserted.has(now.id)) return []
-        inserted.add(now.id)
-        return [inspect(now)]
-      })
-      result.conflicts = result.conflicts.slice(0,12)
-    }
-  }
+  currentRules(p,input,result,environment)
   if (!history || input.run_id) return result
   if (result.coverage==='both_searched' && !result.evidence.length && result.wiki.length &&
       !sourceConflict && !result.missing_source_ids.length) {
@@ -213,18 +218,20 @@ export function recall(p: RecallView, data: unknown, environment?:string, histor
 
 export function recallCurrent(p: RecallView, data: unknown, environment?:string, mode:SearchMode|boolean='lexical') {
   const selected = typeof mode === 'boolean' ? (mode ? 'korean' : 'lexical') : mode
-  return currentPage(p,data,environment,selected).page
+  return currentPage(p,data,environment,selected,undefined,selected!=='literal').page
 }
 
 export function recallScopedChecks(p:RecallView, data:unknown, scope:CheckScope, environment?:string) {
   return currentPage(p,data,environment,'lexical',scope).page
 }
 
-function currentPage(p: RecallView, data: unknown, environment?:string, mode:SearchMode='lexical', scope?:CheckScope) {
+function currentPage(p: RecallView, data: unknown, environment?:string, mode:SearchMode='lexical', scope?:CheckScope, rules=false) {
   const input = query(data)
   requireThat(!input.include_superseded)
   const comparisons = new Map<string,ReturnType<typeof compare>>()
   const result = runRecall(p,input,environment,comparisons,mode,scope)
+  // Exact strings and path-scoped checks report what matched, so only plain searches follow corrections.
+  if (rules) currentRules(p,input,result,environment,comparisons)
   return {input,result,comparisons,page:projectCurrent(p,result,comparisons)}
 }
 

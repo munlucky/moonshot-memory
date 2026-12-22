@@ -298,7 +298,7 @@ L0와 L2는 별도 색인과 갱신 시점을 둔다. 세션 저장은 기존 �
 
 ### 현재 구현을 위한 선택 조회
 
-CLI `recall --current`는 기본 검색 결과를 한 번 선별한다. `include_superseded=true`와 함께 쓰면 `INVALID_INPUT`이다. 프로젝트·작업·실행 필터, 계층별 순위와 한도, 비교 결과, coverage와 경고를 그대로 사용한다. 선별 후 다시 검색하거나 빈자리를 채우지 않는다. 기본 recall, read, MCP v1, 원본과 승인 상태는 그대로 둔다.
+CLI `recall --current`는 기본 검색 결과를 한 번 선별한다. `include_superseded=true`와 함께 쓰면 `INVALID_INPUT`이다. 프로젝트·작업·실행 필터, 계층별 순위와 한도, 비교 결과, coverage와 경고를 그대로 사용한다. 선별 후 다시 검색하거나 빈자리를 채우지 않는다. 기본 recall, read, MCP v1, 원본과 승인 상태는 그대로 둔다. 기본 조회처럼 정정된 문안의 사본은 현재 규칙으로 바꿔 보이고 `conflicts`에 적는다. 이때 `selection`은 `conflict`이며 `context`는 빈 목록을 반환한다. 작업·실행 범위와 `--literal`, 경로 검사는 기록된 문안을 그대로 보인다.
 
 로컬 CLI `recall --current --literal`은 선별 전 두 계층에서 코드 문자열을 찾는다. 예를 들어 `{"query":"=>"}`를 표준 입력으로 보내면 기존 범위와 승인 조건 안에서 `search.title` 또는 `search.body`(요약과 주제를 공백으로 연결) 한 필드에 전체 질의가 연속으로 들어 있는 행만 고른다. 검증한 질의는 NFC로만 정규화한다. 대소문자·공백·기호를 유지하고 공백뿐이면 빈 결과를 반환한다. 토큰 경계나 의미 일치는 보장하지 않는다.
 
