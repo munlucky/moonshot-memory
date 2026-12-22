@@ -200,7 +200,7 @@ moonmem session source <wiki_id> [--json]
 
 - **결정·근거 분리 지문**: 결정 동일성(극성·부정 표현을 보존한 정규화 문안 기준)과 근거 동일성(`evidence_ids` 및 검증된 출처)을 분리해 기록한다. 동일 결정 + 동일 근거는 자동 재제안을 억제하지만, 동일 결정에 새로운 검증 근거가 추가되거나 반대 결정이 제시되거나 사용자가 명시적으로 `memory_propose`로 재제안한 경우에는 재검토를 허용한다.
 - **집계 일관성과 거절 취소**: 거절한 후보는 `moonmem review`, `moonmem review --task <task-id>`, `moonmem status`, `moonmem status --summary` 전반의 검토 대기 집계에서 동일하게 제외된다. `moonmem reject --undo <proposal-id>` 또는 `moonmem unreject <proposal-id>`로 거절을 취소하면 모든 대기 집계가 원래대로 복원되며 원본 이력도 그대로 유지된다.
-- **대화형 일괄 검토**: `moonmem review --interactive`(선택 `--task <task-id>`, `--json`)는 대기 후보를 순차 확인하며 개별 승인(`a`), 거절(`r`), 보류(`s`), 나머지 일괄 승인(`A`), 나머지 일괄 거절(`R`), 종료(`q`)를 지원한다. 일괄 처리 시 나머지 후보까지 확인한 뒤 적용 여부를 선택한다. 확인하지 않으면 이번 검토에서 선택한 변경 전체를 보류한다. 기존 개별 `approve`/`reject` 검증 로직을 그대로 재사용하므로 일부 후보가 `STALE_TARGET`·`MISSING_EVIDENCE`·`DIGEST_MISMATCH` 등으로 실패해도 나머지 성공 항목은 유지하고 `승인 N건 / 거절 M건 / 보류 K건 (사유별)`로 분리 보고한다. 검토 시점 이후 변경된 후보는 자동으로 재승인하지 않는다.
+- **대화형 일괄 검토**: `moonmem review --interactive`(선택 `--task <task-id>`, `--json`)는 대기 후보를 순차 확인하며 개별 승인(`a`), 정정 제안에서 이전 규칙과 새 규칙을 둘 다 유지(`k`), 거절(`r`), 보류(`s`), 나머지 일괄 승인(`A`), 나머지 일괄 거절(`R`), 종료(`q`)를 지원한다. 일괄 처리 시 나머지 후보까지 확인한 뒤 적용 여부를 선택한다. 확인하지 않으면 이번 검토에서 선택한 변경 전체를 보류한다. 기존 개별 `approve`/`reject` 검증 로직을 그대로 재사용하므로 일부 후보가 `STALE_TARGET`·`MISSING_EVIDENCE`·`DIGEST_MISMATCH` 등으로 실패해도 나머지 성공 항목은 유지하고 `승인 N건 / 거절 M건 / 보류 K건 (사유별)`로 분리 보고한다. 검토 시점 이후 변경된 후보는 자동으로 재승인하지 않는다.
 
 ## Windows에서 요청별 진단
 

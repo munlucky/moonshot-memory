@@ -753,3 +753,88 @@ test('pending correction identifies another active copy before interactive confi
   assert.equal(same.target_id, latest)
   assert.equal(same.duplicate_wiki_id, undefined)
 })
+
+test('keeping both rules publishes a reviewed correction without retiring its target', t => {
+  const f = setup(t)
+  const task = 'config'
+  const old = 'Never use YAML for test configuration.'
+  const next = 'Always use YAML for production configuration.'
+  const run = fn => withProject(f.binding, fn)
+  const publish = (request_id, claim) => run(p => {
+    const { proposal_id: id } = propose(p, { request_id, task_id: task, claim, kind: 'decision', basis: 'user_statement', evidence_ids: [] })
+    return approve(p, id, review(p, id).digest).wiki_id
+  })
+  const passed = label => check(f.binding, task, [], [process.execPath, '-e', 'process.exit(0)'], undefined, label).evidence_id
+  const target = publish('old', old)
+  const first = passed('first')
+  const { session_key } = storeSession(f.binding, {
+    project_id: f.binding.project_id, session_id: 'scope', host: 'codex', start: 0,
+    cursor: { format: 'jsonl', position: 500, fingerprint: 'a'.repeat(64) },
+    events: [{ project_id: f.binding.project_id, role: 'user', observed_at: '2026-12-22T01:00:00.000Z', visibility: 'public', body: next }]
+  })
+  const discover = evidence_ids => {
+    const input = { ranges: [{ session_key, first_seq: 0, last_seq: 0 }], evidence_ids, discover: true }
+    return derive(f.binding, task, input, derive(f.binding, task, input).digest)
+  }
+  discover([first])
+  const [item] = run(p => pendingReviews(p).items)
+  assert.deepEqual([item.category, item.target_id], ['correction', target])
+  const id = item.proposal_id
+  const active = () => f.cliJson(['recall', '--json'], { query: 'YAML' }).wiki.map(w => w.id).sort()
+
+  // The choice is offered only for corrections and still needs the reviewed digest.
+  const plain = run(p => propose(p, { request_id: 'plain', task_id: task, claim: 'Store logs in UTC.', kind: 'decision', basis: 'user_statement', evidence_ids: [] }).proposal_id)
+  assert.throws(() => run(p => approve(p, plain, review(p, plain).digest, true)), /CONFLICT/)
+  assert.throws(() => run(p => approve(p, id, 'b'.repeat(64), true)), /CONFLICT/)
+  assert.deepEqual(active(), [target])
+  const order = run(p => pendingReviews(p).pending)
+  const out = f.cliRaw(['review', '--interactive'], order.map(x => x === id ? 'k' : 'k\ns').join('\n') + '\n').stdout
+  assert.equal(out.split('k:둘 다 유지').length, 2)
+  assert.match(out, /승인 1건 \/ 거절 0건 \/ 보류 1건/)
+
+  const kept = run(p => approve(p, id, item.digest, true).wiki_id)
+  assert.throws(() => run(p => approve(p, id, item.digest)), /CONFLICT/)
+  const both = [target, kept].sort()
+  assert.deepEqual(active(), both)
+  f.cliJson(['reindex', '--json'])
+  assert.deepEqual(active(), both)
+  run(p => {
+    const wiki = p.entries.get(kept).record
+    assert.equal(wiki.type, 'decision')
+    assert.deepEqual(wiki.refs.map(r => r.relation), ['proposal', 'evidence'])
+  })
+
+  // Neither the same span nor a later check offers the replacement again.
+  discover([first])
+  discover([first, passed('second')])
+  assert.deepEqual(run(p => pendingReviews(p).items.filter(x => x.category === 'correction')), [])
+})
+
+test('ordinary and bulk approval of a correction still replace its target', t => {
+  const f = setup(t)
+  const ev = check(f.binding, 'mode', [], [process.execPath, '-e', 'process.exit(0)']).evidence_id
+  const submit = (request_id, claim, target_id) => withProject(f.binding, p => propose(p, {
+    request_id, task_id: 'mode', claim, kind: target_id ? 'correction' : 'decision',
+    basis: target_id ? 'observed' : 'user_statement', target_id, evidence_ids: target_id ? [ev] : []
+  }).proposal_id)
+  const digest = id => withProject(f.binding, p => review(p, id).digest)
+  const base = submit('base', 'Never use YAML here.')
+  const first = f.cliJson(['approve', base, '--digest', digest(base), '--json']).wiki_id
+  const one = submit('one', 'Always use YAML here.', first)
+  const second = f.cliJson(['approve', one, '--digest', digest(one), '--json']).wiki_id
+  submit('two', 'Never use YAML here again.', second)
+  assert.equal(f.cliJson(['review', '--interactive', '--json'], 'A\ny\n').counts.approved, 1)
+  const [latest, ...rest] = f.cliJson(['recall', '--json'], { query: 'YAML' }).wiki
+  assert.deepEqual(rest, [])
+  // The flag reaches the same path; a retired target cannot be kept.
+  const three = submit('three', 'Use YAML for release files.', latest.id)
+  const reviewed = digest(three)
+  const rival = submit('rival', 'Use TOML here.', latest.id)
+  const late = submit('late', 'Use JSON here.', latest.id)
+  const stale = digest(late)
+  f.cliJson(['approve', three, '--digest', reviewed, '--keep-target', '--json'])
+  assert.equal(f.cliJson(['recall', '--json'], { query: 'YAML' }).wiki.length, 2)
+  f.cliJson(['approve', rival, '--digest', digest(rival), '--json'])
+  const held = withProject(f.binding, p => applyBatchReview(p, [{ proposal_id: late, action: 'keep_both', digest: stale }]))
+  assert.deepEqual([held.counts, held.held[0].reason], [{ approved: 0, rejected: 0, held: 1 }, 'STALE_TARGET'])
+})

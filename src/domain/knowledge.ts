@@ -432,24 +432,34 @@ export function projectStatus(p:Project,environment?:string) {
     superseded:p.superseded.size,diagnostics:p.diagnostics}
 }
 
-export function approve(p: Project, id: string, digest: string) {
+// keepTarget publishes a correction as a separate decision when both rules still
+// apply. The reviewed digest keeps binding the target, so stale reviews still fail.
+export function approve(p: Project, id: string, digest: string, keepTarget = false) {
   // A published correction has already superseded its target, including on INDEX_PENDING.
   for (const {record} of p.entries.values()) {
     if (record.kind === 'wiki' && record.refs.some(r => r.relation === 'proposal' && r.dst === id)) {
-      requireThat(record.review_digest === digest,'CONFLICT',3)
+      if (keepTarget) {
+        const kept = material(p,id)
+        requireThat(kept.note.category === 'correction' && record.type === 'decision' && kept.digest === digest,'CONFLICT',3)
+      } else requireThat(record.review_digest === digest,'CONFLICT',3)
       return {wiki_id:record.id,status:'approved'}
     }
   }
   const {note,refs,digest:actual,body,missing} = material(p,id)
-  requireThat(actual === digest && !missing.length,'CONFLICT',3)
+  requireThat(actual === digest && !missing.length && (!keepTarget || note.category === 'correction'),'CONFLICT',3)
   const {byId,rejectedIds} = groups(p,note.task_id)
   requireThat(!rejectedIds.has(id),'CONFLICT',3)
   const prior=byId.get(id)?.wiki
-  if (prior) return {wiki_id:prior.id,status:'approved'}
+  const type = keepTarget ? 'decision' : note.category
+  if (prior) {
+    requireThat(prior.type === type,'CONFLICT',3)
+    return {wiki_id:prior.id,status:'approved'}
+  }
+  const published = keepTarget ? refs.filter(ref=>ref.relation !== 'supersedes') : refs
   const record = base(p.binding.project_id,note.task_id,body)
   p.save({...record,...(note.producer==='moonmem-session' && {producer:note.producer}),kind:'wiki',...metadata(note),
-    ...(note.event || note.topics ? {basis:note.basis} : {}),type:note.category,title:body,body,refs,
-    review_digest:digest,verified:[{by:'user',at:record.recorded_at}]})
+    ...(note.event || note.topics ? {basis:note.basis} : {}),type,title:body,body,refs:published,
+    review_digest:reviewDigest(published,body,note),verified:[{by:'user',at:record.recorded_at}]})
   return {wiki_id:record.id,status:'approved'}
 }
 
@@ -548,7 +558,7 @@ export function unreject(p: Project, id: string) {
 
 export type BatchReviewAction = {
   proposal_id: string
-  action: 'approve' | 'reject' | 'skip'
+  action: 'approve' | 'keep_both' | 'reject' | 'skip'
   digest?: string
   reason?: string
 }
@@ -577,7 +587,7 @@ export type BatchHeldReason =
 
 export type BatchHeldItem = {
   proposal_id: string
-  action: 'approve' | 'reject' | 'skip'
+  action: BatchReviewAction['action']
   reason: BatchHeldReason
   code: string
   missing?: string[]
@@ -619,13 +629,13 @@ function classifyBatchFailure(
     if (item.action === 'reject') return { reason: 'ALREADY_APPROVED' }
     return { reason: 'DIGEST_MISMATCH' }
   }
-  if (item.action === 'approve' && rejectedIds.has(note.id)) {
+  if (item.action !== 'reject' && rejectedIds.has(note.id)) {
     return { reason: 'ALREADY_REJECTED' }
   }
   try {
     const m = material(p, note.id)
     if (!item.digest || m.digest !== item.digest) return { reason: 'DIGEST_MISMATCH' }
-    if (item.action === 'approve' && m.missing.length > 0) {
+    if (item.action !== 'reject' && m.missing.length > 0) {
       return { reason: 'MISSING_EVIDENCE', missing: m.missing }
     }
   } catch {
@@ -650,7 +660,7 @@ export function applyBatchReview(p: Project, actions: BatchReviewAction[]): Batc
       continue
     }
     if (!item.digest) {
-      const stale = item.action === 'approve' && isStaleTarget(p, entry.record)
+      const stale = item.action !== 'reject' && isStaleTarget(p, entry.record)
       held.push({
         proposal_id: item.proposal_id,
         action: item.action,
@@ -660,8 +670,8 @@ export function applyBatchReview(p: Project, actions: BatchReviewAction[]): Batc
       continue
     }
     try {
-      if (item.action === 'approve') {
-        const res = approve(p, item.proposal_id, item.digest)
+      if (item.action !== 'reject') {
+        const res = approve(p, item.proposal_id, item.digest, item.action === 'keep_both')
         approved.push({ proposal_id: item.proposal_id, wiki_id: res.wiki_id })
       } else {
         const res = reject(p, item.proposal_id, item.digest, item.reason)
@@ -710,7 +720,7 @@ export function applyBatchReview(p: Project, actions: BatchReviewAction[]): Batc
   }
 }
 
-export type BatchChoice = 'approve' | 'reject' | 'skip' | 'approve_all' | 'reject_all' | 'quit'
+export type BatchChoice = 'approve' | 'keep_both' | 'reject' | 'skip' | 'approve_all' | 'reject_all' | 'quit'
 
 export function parseBatchChoice(raw: string): BatchChoice | undefined {
   const trimmed = raw.trim()
@@ -723,6 +733,10 @@ export function parseBatchChoice(raw: string): BatchChoice | undefined {
     case 'yes':
     case '승인':
       return 'approve'
+    case 'k':
+    case 'keep_both':
+    case '둘 다 유지':
+      return 'keep_both'
     case 'r':
     case 'reject':
     case 'n':

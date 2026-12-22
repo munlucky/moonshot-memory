@@ -35,7 +35,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    approve:['digest'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -153,15 +153,17 @@ async function interactiveReview(
         })
         continue
       }
+      const replaces = item.category === 'correction' && 'diff' in item
       let choice: ReturnType<typeof parseBatchChoice>
       while (choice === undefined) {
-        const answer = await ask('선택 [a:승인 / r:거절 / s:보류 / A:나머지 일괄승인 / R:나머지 일괄거절 / q:종료]: ')
+        const answer = await ask(`선택 [${replaces ? 'a:승인(이전 규칙 대체) / k:둘 다 유지' : 'a:승인'} / r:거절 / s:보류 / A:나머지 일괄승인 / R:나머지 일괄거절 / q:종료]: `)
         if (answer === undefined) {
           choice = 'quit'
           break
         }
         choice = parseBatchChoice(answer)
-        if (choice === undefined) out.write('올바른 선택을 입력하세요 (a/r/s/A/R/q).\n')
+        if (choice === 'keep_both' && !replaces) choice = undefined
+        if (choice === undefined) out.write(`올바른 선택을 입력하세요 (a/${replaces ? 'k/' : ''}r/s/A/R/q).\n`)
       }
       if (choice === 'quit') break
       if (choice === 'approve_all' || choice === 'reject_all') {
@@ -179,7 +181,7 @@ async function interactiveReview(
         actions.push({
           proposal_id: item.proposal_id,
           action: choice,
-          digest: choice === 'approve' ? digest : rejectDigest
+          digest: choice === 'reject' ? rejectDigest : digest
         })
       }
     }
@@ -219,7 +221,7 @@ function main() {
     watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
     'python-executable':{type:'string',multiple:true},
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
-    undo:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}
+    undo:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
   }}))
   requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
@@ -477,7 +479,7 @@ function main() {
         : positionals.length ? review(p,positionals[0]!,environment) : pendingReviews(p,environment)
       case 'approve':
         requireThat(values.digest)
-        return approve(p,positionals[0]!,values.digest)
+        return approve(p,positionals[0]!,values.digest,!!values['keep-target'])
       case 'reject':
         if (values.undo) {
           requireThat(values.digest === undefined && values.reason === undefined)
