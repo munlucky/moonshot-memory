@@ -163,13 +163,15 @@ export function recall(p: RecallView, data: unknown, environment?:string, histor
     const copies = supersededCopies(p,result.wiki)
     if (copies.size) {
       const inspect = (r:Wiki) => inspector(p,environment)(r,new Set(),new Set())
-      const shown = new Set(result.wiki.map(hit=>hit.id))
+      const original = new Set(result.wiki.map(hit=>hit.id))
+      const inserted = new Set<string>()
       result.wiki = result.wiki.flatMap(hit => {
         const now = copies.get(hit.id)
         // When the current rule is on the page too, ruleConflicts already names both.
-        if (!now || shown.has(now.id)) return [hit]
-        shown.add(now.id)
+        if (!now || original.has(now.id)) return [hit]
         result.conflicts.push(hit.id+' 문안은 정정되어 현재 규칙 '+now.id+'(으)로 바꿔 보여 줍니다.')
+        if (inserted.has(now.id)) return []
+        inserted.add(now.id)
         return [inspect(now)]
       })
       result.conflicts = result.conflicts.slice(0,12)
