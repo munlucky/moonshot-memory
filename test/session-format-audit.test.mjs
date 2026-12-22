@@ -27,7 +27,7 @@ const RAW_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 function makeTempDir(t, prefix = 'moonmem-audit-') {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   t.after(() => {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   })
   return dir
 }

@@ -11,7 +11,7 @@ import {agySession} from '../research/host-discovery.mjs'
 
 test('research server counts exact hits and duplicates without retaining sensitive fields in traces',async t=>{
   const cwd=mkdtempSync(resolve('p1-metrics-'))
-  t.after(()=>rmSync(cwd,{recursive:true,force:true}))
+  t.after(()=>rmSync(cwd,{recursive:true,force:true,maxRetries:3}))
   const home=join(cwd,'disposable')
   const env={...process.env,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_TRACE:'0'}
   delete env.MOONSHOT_MEMORY_BINDING

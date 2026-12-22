@@ -10,7 +10,7 @@ const guard=fileURLToPath(new URL('../scripts/check-main-landing.mjs',import.met
 
 test('landing guard checks exact base, one commit, merge parents and verified tree', t=>{
   const cwd=mkdtempSync(join(tmpdir(),'moonmem-landing-'))
-  t.after(()=>rmSync(cwd,{recursive:true,force:true}))
+  t.after(()=>rmSync(cwd,{recursive:true,force:true,maxRetries:3}))
   function git(...args){
     return execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
   }

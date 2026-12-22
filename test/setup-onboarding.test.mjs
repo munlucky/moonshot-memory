@@ -140,7 +140,7 @@ function setupFixture(t, initGit = false) {
   t.after(() => {
     if (prevHome === undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME = prevHome
-    rmSync(temp, { recursive: true, force: true })
+    rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
   })
   return { temp, memHome, userHome, repoDir }
 }

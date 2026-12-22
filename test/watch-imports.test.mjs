@@ -9,7 +9,7 @@ import { discoverImports } from '../dist/domain/watch-imports.js'
 
 function fixture(t) {
   const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),'moonmem-watch-')))
-  t.after(()=>fs.rmSync(home,{recursive:true,force:true}))
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true,maxRetries:3}))
   const root = join(home,'project')
   fs.mkdirSync(root)
   const file = name => join(root,name)

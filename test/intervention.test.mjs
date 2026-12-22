@@ -177,7 +177,7 @@ test('item and byte budgets count only eligible unseen items and preserve whole 
 
 test('same-named sibling checkout, traversal and linked ancestors do not inherit watches', t => {
   const dir = mkdtempSync(resolve('intervention-'))
-  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  t.after(()=>rmSync(dir,{recursive:true,force:true,maxRetries:3}))
   const root = join(dir,'one','checkout'), sibling = join(dir,'two','checkout')
   mkdirSync(root,{recursive:true})
   mkdirSync(join(sibling,'src'),{recursive:true})

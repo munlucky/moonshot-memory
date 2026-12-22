@@ -27,7 +27,7 @@ function fixture(t) {
   const env = {...process.env,MOONSHOT_MEMORY_HOME:join(cwd,'home')}
   delete env[envKey]
   delete env.MOONSHOT_MEMORY_BINDING
-  t.after(() => rmSync(cwd,{recursive:true,force:true}))
+  t.after(() => rmSync(cwd,{recursive:true,force:true,maxRetries:3}))
   const run = (args,trace) => spawnSync(process.execPath,[entry,...args],{
     cwd,env:trace ? {...env,[envKey]:trace === true ? '1' : trace} : env,encoding:'utf8',timeout:15000
   })
@@ -164,7 +164,7 @@ test('a full or unavailable file sink preserves CLI output and its stderr fallba
   assert.equal(JSON.parse(dir.stdout).fts5,true)
   one(traces(dir.stderr),'cli','doctor','ok')
   assert.ok(statSync(path).isDirectory())
-  rmSync(path,{recursive:true})
+  rmSync(path,{recursive:true,maxRetries:3})
   writeFileSync(path,'')
   const limit = 4 * 1024 * 1024
   truncateSync(path,limit)

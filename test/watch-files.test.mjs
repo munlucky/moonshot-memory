@@ -18,7 +18,7 @@ function fixture(t) {
   process.chdir(path('run'))
   t.after(()=>{
     process.chdir(previous)
-    fs.rmSync(dir,{recursive:true,force:true})
+    fs.rmSync(dir,{recursive:true,force:true,maxRetries:3})
   })
   function scan(code) {
     save('run/main.ts',code)

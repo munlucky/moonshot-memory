@@ -21,7 +21,7 @@ function fixture(t) {
   t.after(()=>{
     if (prev === undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME = prev
-    rmSync(dir,{recursive:true,force:true})
+    rmSync(dir,{recursive:true,force:true,maxRetries:3})
   })
   const b = bind(dir)
   const run = (action,rebuild=false)=>withProject(b,action,rebuild)

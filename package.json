@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "pretest": "npm run build",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test test/*.test.mjs && npm run test:timing",
+    "test:timing": "node --test test/sync-contention.mjs",
     "test:stdio": "node --test test/stdio.mjs",
     "research:lifecycle": "node research/lifecycle-compare.mjs",
     "test:package": "node --test test/package.mjs"

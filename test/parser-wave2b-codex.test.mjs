@@ -50,7 +50,7 @@ function makeGitEnv(t) {
   t.after(() => {
     if (prevHome === undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME = prevHome
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   })
   const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
   const initRepo = name => {

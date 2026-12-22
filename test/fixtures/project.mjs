@@ -11,7 +11,7 @@ const ajv = new Ajv2020({strict:false})
 const valid = Object.fromEntries(catalog.map(t => [t.name, ajv.compile(t.outputSchema)]))
 export function fixture(t) {
   const dir = mkdtempSync(resolve('p1-'))
-  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  t.after(() => rmSync(dir, {recursive:true, force:true,maxRetries:3}))
   const root = join(dir,'캐시 작업')
   const home = join(dir,'home')
   mkdirSync(root)

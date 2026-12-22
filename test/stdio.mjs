@@ -30,7 +30,7 @@ test('real stdio: contracts, independent checks, review, correction and isolated
   const clients = new Set()
   t.after(async () => {
     for (const client of clients) await client.close()
-    rmSync(temp,{recursive:true,force:true})
+    rmSync(temp,{recursive:true,force:true,maxRetries:3})
   })
   function cli(args, status=0) {
     const r = spawnSync(process.execPath,[entry,...args],{cwd:root,env,encoding:'utf8',timeout:10000})

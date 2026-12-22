@@ -16,7 +16,7 @@ function project(t) {
   t.after(() => {
     if (before === undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME = before
-    rmSync(dir,{recursive:true,force:true})
+    rmSync(dir,{recursive:true,force:true,maxRetries:3})
   })
   return bind(dir)
 }

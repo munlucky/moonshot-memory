@@ -17,7 +17,7 @@ test('history rejects stale scope and unverified sources, and reuses pending pro
     process.chdir(cwd)
     if (before===undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME=before
-    rmSync(dir,{recursive:true,force:true})
+    rmSync(dir,{recursive:true,force:true,maxRetries:3})
   })
   mkdirSync(join(root,'tests'),{recursive:true})
   process.chdir(root)

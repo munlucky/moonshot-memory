@@ -314,7 +314,7 @@ test('P1-1: worktree & sibling approval changes invalidate PROJECT_MISMATCH / CW
   assert.equal(loadSyncState(bindingA).files[fkSibC].reason, 'CWD_DELETED_IN_BINDING_HISTORY')
 
   // Delete otherRepo on disk -> PROJECT_MISMATCH path no longer exists -> must re-evaluate to CWD_DELETED_UNKNOWN
-  rmSync(otherRepo, { recursive: true, force: true })
+  rmSync(otherRepo, { recursive: true, force: true, maxRetries: 3 })
   const tAfterOtherDelete = createReadTracker()
   await runSync(bindingA, {}, 'manual', { onFileRead: tAfterOtherDelete.onFileRead })
   assert.ok(tAfterOtherDelete.bytesOf(fOther) > 0)

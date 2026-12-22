@@ -26,7 +26,7 @@ const previous0dfc409=[
 
 export const setupTest = (host,config,guide) => test(host+' isolated setup preview, merge, diagnose, replay, 0616f38/0dfc409 upgrade and restore',t=>{
   const root = mkdtempSync(resolve('p1-홈 '))
-  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:3}))
   const env = {...process.env,HOME:root,USERPROFILE:root,CODEX_HOME:join(root,'.codex'),
     MOONSHOT_MEMORY_HOME:join(root,'data')}
   const file = join(root,config)

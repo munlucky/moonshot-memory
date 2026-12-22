@@ -12,7 +12,7 @@ const python = execFileSync(process.platform==='win32'?'py':'python3',
 
 function fixture(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(resolve('python-watch-')))
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:3}))
   const root = join(dir,'프로젝트')
   const path = name=>join(root,name)
   function save(name,data='') {
