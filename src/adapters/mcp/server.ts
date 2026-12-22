@@ -72,7 +72,8 @@ export async function serve(args: string[], observe?: Observer) {
   }
   const extra = episodes ? await import('./episode.js') : undefined
   const bindings = args.slice(index)
-  const instructions = episodes ? startupRules(bindings) : undefined
+  const rules = episodes ? startupRules(bindings) : undefined
+  const instructions = rules?.instructions
   const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}},...(instructions && {instructions})})
   const ajv = new Ajv2020({strict:false,ownProperties:true})
   const inputs = new Map<string, ReturnType<typeof ajv.compile>>()
@@ -102,7 +103,9 @@ export async function serve(args: string[], observe?: Observer) {
   server.setRequestHandler(ListToolsRequestSchema, () => {
     const trace = timing('mcp','tools/list')
     trace.finish('ok')
-    return {tools}
+    if (!rules) return {tools}
+    const codex = /codex/i.test(server.getClientVersion()?.name ?? '')
+    return {tools:tools.map(t=>t.name==='memory_recall' ? {...t,description:rules.description(t.description ?? '',codex)} : t)}
   })
   let pinned: Awaited<ReturnType<typeof forMcp>> | undefined
   let pending=Promise.resolve()
@@ -147,7 +150,9 @@ export async function serve(args: string[], observe?: Observer) {
       const service = services.get(params.name)
       const inspect=extra && params.name===extra.episodeTool.name ? extra.queryEpisode : undefined
       requireThat(query || service || inspect)
-      const data = params.arguments ?? {}
+      let data = params.arguments ?? {}
+      if (rules && params.name==='memory_propose' && typeof data.target_id==='string')
+        data = {...data,target_id:rules.target(data.target_id)}
       const input = inputs.get(params.name)
       if (input) requireThat(input(data))
       const validate = (result: Record<string,unknown>) => {

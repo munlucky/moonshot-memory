@@ -16,7 +16,9 @@ function setup(t) {
   const temp = mkdtempSync(join(tmpdir(),'moonmem-rules-'))
   const old = process.env.MOONSHOT_MEMORY_HOME
   const home = process.env.MOONSHOT_MEMORY_HOME = join(temp,'home')
-  t.after(() => {
+  const clients = []
+  t.after(async () => {
+    for (const client of clients) await client.close()
     if (old === undefined) delete process.env.MOONSHOT_MEMORY_HOME
     else process.env.MOONSHOT_MEMORY_HOME = old
     rmSync(temp,{recursive:true,force:true,maxRetries:3})
@@ -35,17 +37,22 @@ function setup(t) {
     return {b,root,submit,publish,data:join(home,'projects',b.project_id)}
   }
   // Returns the initialize instructions and proves the server still answers.
-  const connect = async (cwd,args=[],env={}) => {
-    const client = new Client({name:'test',version:'1'})
+  const open = async (cwd,args=[],env={},name='test') => {
+    const client = new Client({name,version:'1'})
+    clients.push(client)
     await client.connect(new StdioClientTransport({command:process.execPath,args:[entry,'serve',...args],cwd,
       env:{MOONSHOT_MEMORY_HOME:home,...env},stderr:'ignore'}))
     const text = client.getInstructions()
     const {tools} = await client.listTools()
+    const {description} = tools.find(tool => tool.name === 'memory_recall')
+    return {client,text,description,tools}
+  }
+  const connect = async (...options) => {
+    const {client,text} = await open(...options)
     await client.close()
-    assert.ok(tools.some(tool => tool.name === 'memory_recall'))
     return text
   }
-  return {temp,project,connect}
+  return {temp,project,open,connect}
 }
 
 test('connecting states only current approved user rules of the folder the server runs in', async t => {
@@ -65,8 +72,8 @@ test('connecting states only current approved user rules of the folder the serve
 
   const text = await connect(a.root)
   const lines = text.split('\n')
-  assert.ok(lines[0].includes(a.b.root) && lines[0].includes('Ignore them for any other folder'))
-  assert.deepEqual(lines.slice(1),['- ['+yaml+'] Allow YAML in tests again.','- ['+bun+'] Use `bun install` instead of `npm install`.'])
+  assert.ok(lines[1].includes(a.b.root) && lines[1].includes('Ignore them for any other folder'))
+  assert.deepEqual(lines.slice(2),['- ['+yaml.slice(0,8)+'] Allow YAML in tests again.','- ['+bun.slice(0,8)+'] Use `bun install` instead of `npm install`.'])
   const nested = join(a.root,'src')
   mkdirSync(nested)
   assert.equal(await connect(nested),text)
@@ -81,10 +88,23 @@ test('connecting states only current approved user rules of the folder the serve
 })
 
 test('a user changes a rule in a later task with the ID stated at connect', async t => {
-  const {project,connect} = setup(t)
+  const {project,open,connect} = setup(t)
   const a = project('a')
   a.publish('Always throw AppError.')
-  const [,id] = (await connect(a.root)).match(/^- \[(.+?)\] Always throw AppError\.$/m)
+  const {client,text} = await open(a.root,[a.b.binding_id])
+  const [,listed] = text.match(/^- \[(.+?)\] Always throw AppError\.$/m)
+  assert.equal(listed.length,8)
+  // The listed ID works on this connection and is stored as the full wiki ID.
+  const call = async target_id => {
+    const result = await client.callTool({name:'memory_propose',arguments:{request_id:'mcp-'+target_id,task_id:'later',
+      kind:'correction',basis:'user_statement',claim:'Always throw a typed error.',target_id,evidence_ids:[]}})
+    return JSON.parse(result.content[0].text)
+  }
+  const viaHost = (await call(listed)).proposal_id
+  assert.equal((await call('00000000')).code,'INVALID_REFERENCE')
+  await client.close()
+  const id = withProject(a.b,p => review(p,viaHost)).target_id
+  assert.ok(id.startsWith(listed) && id.length===36)
   const next = {kind:'correction',task_id:'later',target_id:id}
 
   // Only the user's own statement crosses tasks or stands without a check.
@@ -102,28 +122,50 @@ test('a user changes a rule in a later task with the ID stated at connect', asyn
   const wiki = withProject(a.b,p => approve(p,first,seen.digest).wiki_id)
   assert.throws(() => withProject(a.b,p => approve(p,rival,stale)),{code:'CONFLICT'})
   assert.throws(() => a.submit('Always throw RangeError.',next),{code:'CONFLICT'})
-  const current = '- ['+wiki+'] Always throw DomainError.'
-  assert.deepEqual((await connect(a.root)).split('\n').slice(1),[current])
+  const current = '- ['+wiki.slice(0,8)+'] Always throw DomainError.'
+  assert.deepEqual((await connect(a.root)).split('\n').slice(2),[current])
   rmSync(join(a.data,'index.sqlite'))
   withProject(a.b,p => assert.ok(p.superseded.has(id)))
-  assert.deepEqual((await connect(a.root)).split('\n').slice(1),[current])
+  assert.deepEqual((await connect(a.root)).split('\n').slice(2),[current])
 })
 
-test('rules are capped whole, and a damaged store starts the server without rules', async t => {
-  const {project,connect} = setup(t)
+test('rules stay whole within each host limit, and a damaged store starts the server without rules', async t => {
+  const {project,open,connect} = setup(t)
   const a = project('a')
+  const plain = await open(a.root)
+  await plain.client.close()
+  assert.ok(!plain.description.includes('Approved rules'))
+
   const long = 'Never deploy on Friday unless '+'the release owner agrees and '.repeat(50)+'signs.'
+  const texts = Array.from({length:60},(_,i) => 'Rule number '+i+' applies to '+'every '.repeat(12)+'file.')
   a.publish(long)
-  for (let i = 0; i < 22; i++) a.publish('Rule number '+i+' applies.')
-  const lines = (await connect(a.root)).split('\n')
-  assert.equal(lines.length,22)
-  assert.match(lines[1],/^- \[[0-9a-f-]{36}\] Rule number 21 applies\.$/)
-  assert.equal(lines.at(-1),'3 more not shown. Search them with memory_recall.')
-  assert.ok(!lines.some(line => line.includes('Never deploy')))
+  for (const text of texts) a.publish(text)
+  const listed = text => [...text.matchAll(/^- \[[0-9a-f]{8}\] (.+)$/gm)].map(m => m[1])
+  const all = [...texts].reverse()
+
+  // Claude Code cuts both fields near 4,096 characters. Codex shows about 250 of the first and all of the second.
+  const other = await open(a.root)
+  await other.client.close()
+  assert.ok(other.text.length<=4000 && other.description.length<=4000)
+  const first = listed(other.text), rest = listed(other.description)
+  assert.ok(first.length>20 && rest.length>20)
+  assert.deepEqual([...first,...rest],all.slice(0,first.length+rest.length))
+  assert.match(other.text,new RegExp('\\n'+(61-first.length)+' more in the description of the memory_recall tool\\.$'))
+  assert.match(other.description,new RegExp('\\n'+(61-first.length-rest.length)+' more not shown\\. Search them with memory_recall\\.$'))
+  assert.match(other.text.slice(0,240),/load the memory_recall tool before your first edit/)
+
+  const codex = await open(a.root,[],{},'codex-mcp-client')
+  await codex.client.close()
+  assert.deepEqual(listed(codex.description),[...all,long])
+  assert.ok(codex.description.length<=12000)
+  assert.deepEqual(codex.tools.filter(x => x.name!=='memory_recall'),other.tools.filter(x => x.name!=='memory_recall'))
+  const fixed = await open(a.root,['--v1-only'],{},'codex-mcp-client')
+  await fixed.client.close()
+  assert.ok(!fixed.description.includes('Approved rules'))
 
   const folder = join(a.data,'wiki')
   const file = join(folder,readdirSync(folder)[0])
-  writeFileSync(file,readFileSync(file,'utf8').replace('applies','is void'))
+  writeFileSync(file,readFileSync(file,'utf8').replace('applies to','is void for'))
   const damaged = await connect(a.root)
-  assert.ok(damaged === undefined || !damaged.includes('is void'))
+  assert.ok(damaged === undefined || !damaged.includes('is void for'))
 })
