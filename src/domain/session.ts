@@ -127,14 +127,16 @@ function uuidSpans(value:string) {
   }
   return spans
 }
-function insideUuid(start:number,end:number,spans:Array<[number,number]>) {
-  return spans.some(([a,b])=>start>=a && end<=b)
+// A number match may include one trailing separator. Only its digits decide.
+function insideUuid(match:RegExpExecArray,spans:Array<[number,number]>) {
+  const end=match.index+match[0].replace(/[ -]$/,'').length
+  return spans.some(([a,b])=>match.index>=a && end<=b)
 }
 export function safeMetadata(value:string) {
   if (hold.test(value) || value.match(credential)) return false
   const spans=uuidSpans(value)
   for (const m of value.matchAll(personal)) {
-    if (!insideUuid(m.index,m.index+m[0].length,spans)) return false
+    if (!insideUuid(m,spans)) return false
   }
   return true
 }
@@ -156,7 +158,7 @@ function select(e:z.infer<typeof source>) {
   for (const [type,pattern] of [['credential',credential],['personal',personal]] as const) {
     for (const m of e.body.matchAll(pattern)) {
       const start=m.index, end=m.index+m[0].length
-      if (type==='personal' && insideUuid(start,end,spans)) continue
+      if (type==='personal' && insideUuid(m,spans)) continue
       masks.push({type,start,end})
     }
   }

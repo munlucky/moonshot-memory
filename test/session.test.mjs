@@ -1060,3 +1060,17 @@ test('correction can readopt a prior claim and rejects stale targets and source 
   assert.deepEqual(withQuery(b,p=>recall(p,{query:'JSON'})).wiki.map(r=>r.id),[current])
   assert.equal(withQuery(b,p=>read(p,{ids:[initial]})).records[0].review,'superseded')
 })
+
+test('a record ID stays readable before a separator while real numbers stay masked',t=>{
+  const f=fixture(t)
+  const id='013b7045-e6c1-410b-9314-134064501858'
+  const card='4111 1111 1111 1111'
+  const bodies=[`기록 ${id} 확인`,`${id}- 다음`,id,`${id}\n끝`,`카드 ${card} 확인`,`${id} ${card} 확인`,'134064501858 5 확인']
+  const stored=storeSession(f.b,f.batch(bodies.map((body,i)=>f.event(body,{event_id:'e'+i}))))
+  const saved=showSession(f.b,stored.session_key).events
+  assert.deepEqual(saved.slice(0,4).map(e=>[e.masking,e.body]),bodies.slice(0,4).map(b=>['clear',b]))
+  for (const e of saved.slice(4)) {
+    assert.equal(e.masking,'masked')
+    assert.ok(!e.body.includes('4111') && !e.body.includes('134064501858 5'))
+  }
+})
