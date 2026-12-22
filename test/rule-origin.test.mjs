@@ -95,10 +95,34 @@ test('replacing a listed rule does not revive an older copy on the next connecti
 })
 
 test('an observed update does not retire a separately approved user rule',t=>{
-  const {evidence,publish,submit,rules}=setup(t)
+  const {b,evidence,publish,submit,rules}=setup(t)
   const claim='Use local port 4100.'
   publish(submit(claim,{task_id:'earlier'}))
   const observed=publish(submit('Use local port ４１００.',{basis:'observed',evidence_ids:[evidence]}))
   publish(submit('Port changed to 4200.',{basis:'observed',kind:'correction',target_id:observed,evidence_ids:[evidence]}))
   assert.ok(rules().includes(claim))
+  const result=withQuery(b,p=>recall(p,{query:'port'}))
+  assert.equal(result.wiki.length,2)
+  assert.deepEqual(result.conflicts,[])
+})
+
+test('recall identifies an older copy of a corrected rule without changing its approval',t=>{
+  const {b,publish,submit}=setup(t)
+  const claim='Always use tabs in generated fixtures.'
+  const copy=publish(submit(claim,{task_id:'early'}))
+  const original=publish(submit(claim.replace('tabs','ｔａｂｓ')))
+  const first=publish(submit('Always use spaces in generated fixtures.',{kind:'correction',target_id:original}))
+  const query=(extra={},history=true)=>withQuery(b,p=>recall(p,{query:'fixtures',limit:6,...extra},undefined,history))
+  const warning=id=>[copy+' 문안은 '+id+' 정정 이력의 이전 지시와 같습니다.']
+  assert.deepEqual(query().conflicts,warning(first))
+  const latest=publish(submit('Always indent generated fixtures with two spaces.',{kind:'correction',target_id:first}))
+  assert.deepEqual(query().conflicts,warning(latest))
+  assert.deepEqual(query({},false).conflicts,warning(latest))
+  assert.deepEqual(new Map(query().wiki.map(x=>[x.id,x.review])),new Map([[latest,'approved'],[copy,'approved']]))
+  assert.deepEqual(query({task_id:'early'}).conflicts,[])
+  assert.deepEqual(query({include_superseded:true}).conflicts,[])
+  assert.deepEqual(query({query:'tabs'}).conflicts,[])
+  assert.deepEqual(query({limit:1}).conflicts,[])
+  publish(submit(claim.replace('use',' use'),{task_id:'restored'}))
+  assert.deepEqual(query().conflicts,[])
 })

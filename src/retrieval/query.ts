@@ -1,4 +1,5 @@
 import { hash, requireThat, sessionKey, validator, type Check, type RecordV1 } from '../domain/records.js'
+import { ruleConflicts } from './standing-rules.js'
 import { projectCurrent } from './current.js'
 import { expansion, supplement } from './korean.js'
 import { scopedSearch } from './scoped-search.js'
@@ -156,9 +157,12 @@ function languageHint(p: RecallView, input: Query) {
 export function recall(p: RecallView, data: unknown, environment?:string, history=true) {
   const input = query(data)
   const result = runRecall(p,input,environment)
+  const sourceConflict = result.conflicts.length>0
+  if (!input.task_id && !input.run_id && !input.include_superseded && !sourceConflict)
+    result.conflicts = ruleConflicts(p,result.wiki).slice(0,12)
   if (!history || input.run_id) return result
   if (result.coverage==='both_searched' && !result.evidence.length && result.wiki.length &&
-      !result.conflicts.length && !result.missing_source_ids.length) {
+      !sourceConflict && !result.missing_source_ids.length) {
     const wiki = result.wiki.map(hit => {
       if (hit.review!=='approved' || !hit.source_ids.length) return hit
       const w = p.lookup(hit.id)?.record

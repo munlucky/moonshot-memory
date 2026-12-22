@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { normalizeClaim } from '../domain/knowledge.js'
-import type { RecordV1 } from '../domain/records.js'
+import type { Wiki } from '../domain/records.js'
 import { home } from '../store/bindings.js'
 import type { RecallView } from '../store/recall-index.js'
 import { loadRejectedIds } from '../store/rejected.js'
@@ -55,11 +55,8 @@ export function standingRules(p: RecallView): StandingRules|undefined {
       seen.add(text)
       rules.push({id:record.id,text})
     }
-    const link = record.refs.find(ref=>ref.relation==='supersedes')
-    if (!link) continue
-    const target = p.lookup(link.dst)
-    if (target?.record.kind==='wiki' && target.digest===link.expected_digest && stated(p,target.record))
-      seen.add(normalizeClaim(target.record.body))
+    const prior = previousRule(p,record)
+    if (prior) seen.add(normalizeClaim(prior.body))
   }
   const pending = pendingCount(p)
   const notice = pending ? waiting(pending) : ''
@@ -109,8 +106,46 @@ function fit(head:string, rules:Rule[], line:(rule:Rule)=>string, limit:number, 
   return {text:lines.join('\n'),rest}
 }
 
+function previousRule(p:RecallView, record:Wiki) {
+  const link = record.refs.find(ref=>ref.relation==='supersedes')
+  if (!link) return
+  const target = p.lookup(link.dst)
+  if (target?.record.kind==='wiki' && target.digest===link.expected_digest && stated(p,target.record))
+    return target.record
+}
+
+// An independent approval is still valid history. Describe only the relationship
+// between visible hits, without exposing IDs or text from intermediate records.
+export function ruleConflicts(p:RecallView, hits: {id:string}[]) {
+  if (hits.length<2) return []
+  const page = hits.map(hit=>p.lookup(hit.id)?.record).filter((r):r is Wiki=>r?.kind==='wiki')
+  if (!page.some(r=>r.type==='correction')) return []
+  const latest = new Map<string,Wiki>()
+  for (const rule of page) {
+    if (!stated(p,rule)) continue
+    const text = normalizeClaim(rule.body)
+    const other = latest.get(text)
+    if (!other || other.recorded_at<rule.recorded_at) latest.set(text,rule)
+  }
+  const warnings = new Set<string>()
+  for (const rule of latest.values()) {
+    let cursor = rule
+    const visited = new Set<string>()
+    while (cursor.type==='correction' && !visited.has(cursor.id)) {
+      visited.add(cursor.id)
+      const prior = previousRule(p,cursor)
+      if (!prior) break
+      const copy = latest.get(normalizeClaim(prior.body))
+      if (copy && copy.id!==rule.id && copy.recorded_at<cursor.recorded_at)
+        warnings.add(copy.id+' 문안은 '+rule.id+' 정정 이력의 이전 지시와 같습니다.')
+      cursor = prior
+    }
+  }
+  return [...warnings]
+}
+
 // Approval of an observation does not make it a user instruction.
-function stated(p: RecallView, record: Extract<RecordV1,{kind:'wiki'}>) {
+function stated(p: RecallView, record: Wiki) {
   if (record.type==='lesson') return false
   if (record.basis!==undefined) return record.basis==='user_statement'
   const proposal = record.refs.find(ref=>ref.relation==='proposal')
