@@ -25,6 +25,7 @@ function load() {
   requireThat(result.success, 'CONFLICT', 3)
   return result.data
 }
+export const boundRoots = () => load().map(({root,binding_id})=>({root,binding_id}))
 const same = (a:string,b:string) => relative(a,b)===''
 const hasGit = (root:string) => existsSync(join(root,'.git'))
 

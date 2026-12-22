@@ -32,7 +32,7 @@ $cli = Join-Path $version 'node_modules/.bin/moonmem.cmd'
 
 ## 2. 선택 활성화와 복구
 
-`moonmem setup` 또는 `moonmem setup --diagnose`로 네 호스트의 설치 경로·홈·등록과 관리 지침 상태를 읽는다. host별 next를 따라 미리보기에서 install 또는 upgrade와 변경 파일을 대조한다. 적용 결과의 restore 명령과 해당 설치본을 보관한다. 경로 충돌 시 이전 설치본으로 복원한 뒤 새 설치본에서 다시 미리본다. 사용자 수정은 보존한다. configured는 파일 일치만 나타낸다. roots·지침 로딩·도구 발견·호스트 호출은 실제 새 세션에서 따로 확인한다.
+`moonmem setup` 또는 `moonmem setup --diagnose`로 네 호스트의 설치 경로·홈·등록과 관리 지침 상태를 읽는다. host별 next를 따라 미리보기에서 install 또는 upgrade와 변경 파일을 대조한다. 적용 결과의 restore 명령과 해당 설치본을 보관한다. 같은 상위 폴더의 다른 커밋 설치본에서 옮기는 경우 새 설치본의 setup이 등록 경로와 프로젝트별 Codex 고정 경로를 upgrade로 바꾼다. 그 밖의 경로 충돌은 이전 설치본으로 복원한 뒤 새 설치본에서 다시 미리본다. 예약 작업은 자동으로 옮기지 않는다. 이전 설치본에서 해제하고 새 설치본에서 등록한다. 사용자 수정은 보존한다. configured는 파일 일치만 나타낸다. roots·지침 로딩·도구 발견·호스트 호출은 실제 새 세션에서 따로 확인한다.
 
 기존 AGY Stop을 설치한 사용자는 새 버전으로 경로를 전환하기 전에 아래 해제 절차를 수행한다. 신규 설치나 Hook을 사용하지 않은 환경에서는 건너뛴다.
 
@@ -54,7 +54,7 @@ if ($pathPlan.status -eq 'preview') {
 & $cli setup codex --dry-run
 ~~~
 
-PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Scope Process를 사용한다. 새 PowerShell에서 Get-Command moonmem.cmd -All로 우선순위를 대조한다. 호스트별로 [설정 계약](CLIENTS.md)을 따라 필요한 경우에만 setup HOST --apply DIGEST를 실행한다. 기존 동명 설정은 자동 대체하지 않는다. 이전 버전에서 관리한 항목은 해당 설치본의 setup HOST --restore DIGEST로 되돌린 뒤 새 미리보기를 검토한다. PATH와 호스트별 적용 digest를 따로 보관한다. 복원 시 새 설정을 먼저 되돌리고 이전 설치본의 설정을 재적용한다.
+PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Scope Process를 사용한다. 새 PowerShell에서 Get-Command moonmem.cmd -All로 우선순위를 대조한다. 호스트별로 [설정 계약](CLIENTS.md)을 따라 필요한 경우에만 setup HOST --apply DIGEST를 실행한다. 기존 동명 설정은 자동 대체하지 않는다. 미리보기가 upgrade이면 그대로 적용한다. conflict이고 이전 버전에서 관리한 항목이면 해당 설치본의 setup HOST --restore DIGEST로 되돌린 뒤 새 미리보기를 검토한다. PATH와 호스트별 적용 digest를 따로 보관한다. 복원 시 새 설정을 먼저 되돌리고 이전 설치본의 설정을 재적용한다.
 
 ~~~powershell
 & $cli setup codex --restore <호스트-적용-digest>
@@ -65,7 +65,7 @@ PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Sco
 
 ### Qwen Code 설치 경로 전환
 
-1. 이전 설치본의 절대 경로를 `$oldCli`로 보관한다. 같은 사용자와 데이터 홈에서 `& $cli setup qwen --dry-run`을 실행한다. 기존 일반 `serve` 등록이나 다른 진입점은 conflict다. 이미 configured이면 재적용할 필요가 없다.
+1. 이전 설치본의 절대 경로를 `$oldCli`로 보관한다. 같은 사용자와 데이터 홈에서 `& $cli setup qwen --dry-run`을 실행한다. upgrade이면 3단계의 적용만 한다. 기존 일반 `serve` 등록이나 다른 상위 폴더의 진입점은 conflict다. 이미 configured이면 재적용할 필요가 없다.
 2. 이전 setup이 등록한 항목이면 `& $oldCli setup qwen --restore <이전-digest>`로 복원한다. 수동 등록, digest 분실, 복원 충돌 시 자동 전환을 중단하고 settings.json과 QWEN.md의 소유자와 변경 내역을 확인한다.
 3. `& $cli setup qwen --dry-run`을 다시 실행한다. 파일별 변경과 지침, 데이터 홈, args의 새 진입점과 `serve --qwen`을 확인하고 `& $cli setup qwen --apply <새-digest>`로 적용한다. 이전 digest를 재사용하지 않는다.
 4. `& $cli setup qwen --diagnose`에서 configured를 확인한다. [새 Qwen 세션](CLIENTS.md)에서 승인 위키 검색과 상세 읽기를 확인한다. 진단만으로 호스트 호출이나 지침 로딩을 판정할 수 없다.

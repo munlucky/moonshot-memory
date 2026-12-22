@@ -23,7 +23,7 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 ## 사용자 범위 직접 설정
 
-`moonmem setup HOST`는 기본 미리보기다. `--dry-run`도 같다. 파일별 변경과 digest를 확인한 뒤 `--apply DIGEST`로 적용한다. 기존 동명 서버 정의가 다르면 conflict다. `--diagnose`는 설정과 지침 일치 여부만 확인한다. 실제 호출은 아래 절차로 별도 확인한다.
+`moonmem setup HOST`는 기본 미리보기다. `--dry-run`도 같다. 파일별 변경과 digest를 확인한 뒤 `--apply DIGEST`로 적용한다. 기존 동명 서버 정의가 다르면 conflict다. 같은 상위 폴더의 다른 커밋 설치본을 가리키는 것만 다르면 upgrade로 표시하고 커밋 부분만 바꾼다. codex는 등록한 프로젝트의 .codex/config.toml이 해당 바인딩을 옛 설치본에 고정한 경우도 upgrade 파일로 함께 보여 주고 바꾼다. `--diagnose`는 설정과 지침 일치 여부만 확인한다. 실제 호출은 아래 절차로 별도 확인한다.
 
 지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md) 또는 0dfc409, f205dc7, 613ae5a(Claude·Codex) 관리 블록이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 0dfc409에서 선택 등록했던 동일 진입점의 `--episodes-v1` 서버 설정도 기본 `serve`(Qwen은 `serve --qwen`)로 upgrade·복원한다. 현행 블록과 서버 설정 한 건은 matched다. 편집·중복·불완전한 블록이나 다른 진입점·누락된 `--qwen`은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록·설정을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전 표지(`f205dc7`, `0616f38`, `0dfc409`, `0dfc409-episodes-v1`)만 기록하며 사용자 설정 본문은 복사하지 않는다.
 

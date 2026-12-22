@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
-import { bind, current, home, type Binding } from '../store/bindings.js'
+import { bind, boundRoots, current, home, type Binding } from '../store/bindings.js'
 import { stage } from '../store/files.js'
 import {
   discoverOnboardingScope, formatOnboardingScopePreview, resolveHostHomes, writeScopeManifest,
@@ -172,13 +172,57 @@ function moonmemSpan(text:string, mcpOpenEnd:number): [number, number] | undefin
   return span
 }
 
-type Upgrade = {start:number, length:number, previous:keyof typeof previousGuides|'0dfc409-episodes-v1'}
+type Upgrade = {start:number, length:number, previous:keyof typeof previousGuides|'0dfc409-episodes-v1'|`release:${string}`}
 type Change = {file:string, before:string|null, after:string|null, upgrade?:Upgrade}
 
 function codexBlock(command:string, args:string[]) {
   return ['[mcp_servers.moonmem]','command = '+JSON.stringify(command),
     'args = '+JSON.stringify(args),'env_vars = ["MOONSHOT_MEMORY_BINDING"]',
     'env = { MOONSHOT_MEMORY_HOME = '+JSON.stringify(home())+' }'].join('\n')
+}
+
+// Releases sit side by side in folders named by commit. A registration that differs from
+// this release only by that name was written by setup and moves without losing user edits.
+function releases(text:string, entry:string) {
+  const own = /[\\/]([0-9a-f]{40})[\\/]node_modules[\\/]moonshot-memory[\\/]dist[\\/]cli[\\/]main\.js$/.exec(entry)?.[1]
+  if (!own) return []
+  const [head,tail] = JSON.stringify(entry).split(own) as [string,string]
+  const found:Array<{start:number, after:string, previous:`release:${string}`}> = []
+  for (let at = text.indexOf(head); at >= 0; at = text.indexOf(head,at+1)) {
+    const start = at+head.length
+    const old = text.slice(start,start+own.length)
+    if (old !== own && /^[0-9a-f]{40}$/.test(old) && text.startsWith(tail,start+own.length))
+      found.push({start,after:text.slice(0,start)+own+text.slice(start+own.length),previous:`release:${old}`})
+  }
+  return found
+}
+
+function moved(host:string, file:string, before:string|null, args:string[]):Change|undefined {
+  const matches = releases(before ?? '',args[0]!).filter(({after})=>{
+    const change = configure(host,file,after,args)
+    return change && change.before === change.after
+  })
+  if (matches.length !== 1) return
+  const {start,after,previous} = matches[0]!
+  return {file,before,after,upgrade:{start,length:40,previous}}
+}
+
+// A bound project can pin Codex to one release in its own config, which overrides the user entry.
+const projectConfig = (root:string) => join(root,'.codex','config.toml')
+function pins(entry:string):Change[] {
+  let roots:ReturnType<typeof boundRoots>
+  try { roots = boundRoots() } catch { return [] }
+  return roots.flatMap(({root,binding_id}) => {
+    const file = projectConfig(root)
+    let before:string|null
+    try { before = read(file) } catch { return [] }
+    if (before === null) return []
+    const line = 'args = '+JSON.stringify([entry,'serve',binding_id])
+    const matches = releases(before,entry).filter(({after})=>after.split(/\r?\n/).filter(row=>row === line).length === 1)
+    if (matches.length !== 1) return []
+    const {start,after,previous} = matches[0]!
+    return [{file,before,after,upgrade:{start,length:40,previous}}]
+  })
 }
 
 function configure(host:string, file:string, before:string|null, args:string[]):Change|undefined {
@@ -317,14 +361,18 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
     const raw = read(join(directory,restore+'.json'))
     requireThat(raw,'CONFLICT',3)
     const entries:ReturnType<typeof receipt>[] = JSON.parse(raw)
-    requireThat(inputDigest(host,entries) === restore && entries.length === files.length,'CONFLICT',3)
-    const changes = files.map((file,i)=>{
+    requireThat(inputDigest(host,entries) === restore && entries.length >= files.length,'CONFLICT',3)
+    const extra = entries.slice(files.length).map(item=>item.file)
+    const allowed = new Set(extra.length && host === 'codex' ? boundRoots().map(({root})=>projectConfig(root)) : [])
+    requireThat(extra.every(file=>allowed.has(file)),'CONFLICT',3)
+    const changes = [...files,...extra].map((file,i)=>{
       const item = entries[i]!
       const before = read(file)
       requireThat(file === item.file,'CONFLICT',3)
       if (signature(before) === item.before) return {file,before,after:before}
       requireThat(before !== null && signature(before) === item.after,'CONFLICT',3)
-      const removed = item.previous==='613ae5a' ? previousGuides['613ae5a']
+      const removed = item.previous?.startsWith('release:') ? item.previous.slice('release:'.length)
+        : item.previous==='613ae5a' ? previousGuides['613ae5a']
         : item.previous==='f205dc7' ? previousF205dc7
         : item.previous==='0616f38' ? previous0616f38
         : item.previous==='0dfc409' ? previous0dfc409
@@ -341,13 +389,17 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
   const changes:Change[] = []
   const report = files.map((file,i)=>{
     const before = read(file)
-    const change = i===0 ? configure(host,file,before,args) : guide(file,before,instructions)
+    const change = i===0 ? configure(host,file,before,args) ?? moved(host,file,before,args) : guide(file,before,instructions)
     if (!change) return {file,state:'conflict'}
     changes.push(change)
     return {file,state:change.upgrade!==undefined?'upgrade':before===change.after?'matched':before===null?'create':'insert'}
   })
-  const result = {...checks,files:report,operation:changes.some(c=>c.upgrade)?'upgrade':'install'}
   const conflict = changes.length !== files.length
+  if (host === 'codex') for (const pin of pins(entry)) {
+    changes.push(pin)
+    report.push({file:pin.file,state:'upgrade'})
+  }
+  const result = {...checks,files:report,operation:changes.some(c=>c.upgrade)?'upgrade':'install'}
   const configured=changes.every(c=>c.before === c.after)
   if (conflict || diagnose || configured) {
     requireThat(!conflict || apply === undefined,'CONFLICT',3)
