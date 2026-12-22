@@ -33,6 +33,17 @@ function proposeFastIds(projectId: string, data: unknown): string[] | undefined 
   return ids
 }
 
+// Codex loses the argument names of a tool whose input schema has a top-level
+// allOf, and then guesses them. List the plain shape and say the condition in
+// words. The service still validates every call against the full contract.
+function advertised(t: Tool): Tool {
+  const {allOf,...plain} = t.inputSchema as Tool['inputSchema'] & {allOf?:unknown}
+  if (!allOf) return t
+  const properties = {...plain.properties,
+    target_id:{...plain.properties?.target_id,description:'Approved wiki ID to replace. Required when kind is correction.'}}
+  return {...t,inputSchema:{...plain,properties}}
+}
+
 // Only the isolated research entry supplies an observer. Never serialize its inputs.
 type Observer = (name:string, input:unknown, result?:Record<string,unknown>)=>Observation
 export async function serve(args: string[], observe?: Observer) {
@@ -56,7 +67,7 @@ export async function serve(args: string[], observe?: Observer) {
   for (const t of catalog) {
     outputs.set(t.name,ajv.compile(t.outputSchema))
     if (!qwen || !queries.has(t.name)) {
-      tools.push(t)
+      tools.push(advertised(t))
       continue
     }
     const {required,properties} = t.inputSchema

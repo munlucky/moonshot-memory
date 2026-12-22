@@ -64,7 +64,7 @@ const previousF205dc7 = [
   '<!-- moonmem:end -->'
 ].join('\n')
 
-// Exact 613ae5a output, still current for hosts other than Claude.
+// Exact 613ae5a output, still current for Qwen and agy.
 function reuseGuide(qwen:boolean) {
   const guide=previousF205dc7.replace('For past decisions',
     'In a new session, check relevant existing memory before repeating prior work. For past decisions')
@@ -75,14 +75,14 @@ function reuseGuide(qwen:boolean) {
     .replace('Separate user decisions', 'Use only required query inputs in Qwen. Call memory_resume with {}. Separate user decisions') : guide
 }
 
-// Measured with Claude Code only: without an explicit moment to act, stated rules were never proposed.
+// Measured with Claude Code and Codex: without an explicit moment to act, stated rules were rarely proposed.
 const PROPOSE_RULE = 'Before ending a turn, check whether the user stated a rule or preference that should hold beyond this task. ' +
   'If so, call memory_propose once for each such rule with basis user_statement, quoting their sentence in its original language, ' +
   'even when the task itself is done. One-off instructions for the current change are not rules.'
 
 function hostGuide(host:string) {
   const guide = reuseGuide(host==='qwen')
-  return host==='claude' ? guide.replace('<!-- moonmem:start -->\n','<!-- moonmem:start -->\n'+PROPOSE_RULE+'\n') : guide
+  return host==='claude' || host==='codex' ? guide.replace('<!-- moonmem:start -->\n','<!-- moonmem:start -->\n'+PROPOSE_RULE+'\n') : guide
 }
 
 const previousGuides = {

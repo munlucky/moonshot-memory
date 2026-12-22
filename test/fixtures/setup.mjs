@@ -117,8 +117,8 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
   const prefix='\uFEFF# private-setting 🌕\r\n'
   const suffix='\r\n사용자 지침\r\n'
   const priors=[['0616f38',previous0616f38],['0dfc409',previous0dfc409]]
-  if (host==='claude') {
-    // Claude adds one line to the 613ae5a guide. Releases already in use must upgrade, not conflict.
+  if (host==='claude' || host==='codex') {
+    // These hosts add one line to the 613ae5a guide. Releases already in use must upgrade, not conflict.
     const lines=empty.instructions.split('\n')
     assert.match(lines[1],/^Before ending a turn, .*memory_propose.*original language.*One-off instructions/)
     const installed=[lines[0],...lines.slice(2)].join('\n')

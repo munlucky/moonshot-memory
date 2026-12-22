@@ -59,6 +59,12 @@ test('real stdio: contracts, independent checks, review, correction and isolated
     const listed = await client.listTools()
     const v1Only = extraFlags.includes('--v1-only')
     const expected = structuredClone(catalog)
+    // memory_propose is listed without its top-level condition. Calls still enforce it below.
+    const proposal = expected.tools.find(t=>t.name==='memory_propose').inputSchema
+    assert.equal(proposal.allOf.length,1)
+    delete proposal.allOf
+    proposal.properties.target_id.description = 'Approved wiki ID to replace. Required when kind is correction.'
+    for (const tool of listed.tools) assert.ok(!['allOf','anyOf','oneOf','if'].some(key=>key in tool.inputSchema),tool.name)
     if (qwen) {
       for (const [name,required] of Object.entries({memory_resume:[],memory_recall:['query'],memory_read:['ids']})) {
         const tool = expected.tools.find(t=>t.name===name)

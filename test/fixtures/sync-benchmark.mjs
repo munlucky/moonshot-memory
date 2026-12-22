@@ -120,6 +120,10 @@ async function connectMcp(root, home, bindingId, scope) {
   await bounded(client.connect(transport), 'MCP connect', 10000)
   const listed = await bounded(client.listTools(), 'MCP listTools', 10000)
   const expected = structuredClone(catalog)
+  // The listing states memory_propose's condition in words instead of a top-level allOf.
+  const proposal = expected.tools.find(t => t.name === 'memory_propose').inputSchema
+  delete proposal.allOf
+  proposal.properties.target_id.description = 'Approved wiki ID to replace. Required when kind is correction.'
   expected.tools.push(episodeTool)
   assert.deepEqual(listed, expected)
 

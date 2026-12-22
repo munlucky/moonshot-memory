@@ -25,9 +25,9 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 `moonmem setup HOST`는 기본 미리보기다. `--dry-run`도 같다. 파일별 변경과 digest를 확인한 뒤 `--apply DIGEST`로 적용한다. 기존 동명 서버 정의가 다르면 conflict다. `--diagnose`는 설정과 지침 일치 여부만 확인한다. 실제 호출은 아래 절차로 별도 확인한다.
 
-지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md) 또는 0dfc409, f205dc7, 613ae5a(Claude) 관리 블록이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 0dfc409에서 선택 등록했던 동일 진입점의 `--episodes-v1` 서버 설정도 기본 `serve`(Qwen은 `serve --qwen`)로 upgrade·복원한다. 현행 블록과 서버 설정 한 건은 matched다. 편집·중복·불완전한 블록이나 다른 진입점·누락된 `--qwen`은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록·설정을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전 표지(`f205dc7`, `0616f38`, `0dfc409`, `0dfc409-episodes-v1`)만 기록하며 사용자 설정 본문은 복사하지 않는다.
+지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md) 또는 0dfc409, f205dc7, 613ae5a(Claude·Codex) 관리 블록이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 0dfc409에서 선택 등록했던 동일 진입점의 `--episodes-v1` 서버 설정도 기본 `serve`(Qwen은 `serve --qwen`)로 upgrade·복원한다. 현행 블록과 서버 설정 한 건은 matched다. 편집·중복·불완전한 블록이나 다른 진입점·누락된 `--qwen`은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록·설정을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전 표지(`f205dc7`, `0616f38`, `0dfc409`, `0dfc409-episodes-v1`)만 기록하며 사용자 설정 본문은 복사하지 않는다.
 
-Claude 지침에는 턴을 끝내기 전에 이번 작업을 넘어 적용할 사용자 규칙을 확인하고 memory_propose로 제안하라는 문장이 하나 더 있다. 격리한 Claude Code 단일 실행에서 이 문장이 없으면 규칙 18개 중 0개, 있으면 16개 중 5개를 제안했고 일회성 지시 6개는 제안하지 않았다. 다른 호스트는 측정하지 않아 문구를 바꾸지 않았다. 제안은 검토 대기이며 자동 승인하지 않는다.
+Claude와 Codex 지침에는 턴을 끝내기 전에 이번 작업을 넘어 적용할 사용자 규칙을 확인하고 memory_propose로 제안하라는 문장이 하나 더 있다. 격리한 Claude Code 단일 실행에서 이 문장이 없으면 규칙 18개 중 0개, 있으면 16개 중 5개를 제안했고 일회성 지시 6개는 제안하지 않았다. Codex는 규칙 16개 중 6개에서 16개로 늘었고 일회성 지시 6개는 제안하지 않았다. Qwen과 agy는 측정하지 않아 문구를 바꾸지 않았다. 제안은 검토 대기이며 자동 승인하지 않는다.
 
 | HOST | MCP | 작업 지침 |
 |---|---|---|
@@ -81,7 +81,7 @@ memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwe
 
 사용자 선택과 에이전트 계획은 실행 증거가 아니다. 독립 검사와 현재 코드·지침을 대조한다. 근거 변경·충돌·누락, 부분 실패와 정상 0건을 구별하고 확인되지 않은 사실을 밝힌다. 답이 확인됐거나 새 근거가 없으면 종료한다. 별도 확인할 사실과 새 단서가 모두 있을 때만 검색을 좁힌다. 거부를 우회하거나 셸·호스트 로그·L0·다른 메모리 서버로 자동 확장하지 않는다. 권한을 일괄 허용하지 않는다.
 
-[공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 기본 `serve`는 initialize 후 tools/list에 [v1 계약](mcp-tools.v1.json)의 핵심 도구 5개와 버전이 명시된 `memory_episode_v1`을 함께 노출한다. `--episodes-v1`은 하위 호환 플래그로 계속 허용하며, 구버전 5도구 전용 클라이언트가 필요할 때만 `serve [--qwen] --v1-only [binding-id]`를 사용한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다.
+[공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 기본 `serve`는 initialize 후 tools/list에 [v1 계약](mcp-tools.v1.json)의 핵심 도구 5개와 버전이 명시된 `memory_episode_v1`을 함께 노출한다. `--episodes-v1`은 하위 호환 플래그로 계속 허용하며, 구버전 5도구 전용 클라이언트가 필요할 때만 `serve [--qwen] --v1-only [binding-id]`를 사용한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다. memory_propose는 최상위 allOf를 뺀 입력 스키마로 알리고 correction의 target_id 필수 조건은 필드 설명에 적는다. Codex가 allOf 있는 스키마의 인자 이름을 잃어 저장이 모두 실패했기 때문이다. 호출 검증은 계약 스키마 그대로다.
 
 Qwen Code 전용으로 서버 인수를 `serve --qwen [binding-id]`로 지정한다. 모델이 임의의 작업이나 실행 ID로 검색 범위를 좁히지 않도록 memory_resume은 `{}`, memory_recall은 `{"query":"캐시"}`, memory_read는 검색 결과에서 얻은 `{"ids":["D1"]}`, memory_episode_v1은 `memory_recall`·`memory_resume`의 허용 기록 ID를 넘기는 `{"record_ids":["E1"]}` 형태만 받는다. 바인딩 확인 후 목록에 노출한 스키마로 검증하며 추가 필드(Qwen의 `task_id` 포함)는 INVALID_INPUT으로 거부한다. 조회 기본값, 쓰기 두 도구와 모든 출력은 v1과 같다. 아래 표의 선택 입력이 필요하면 일반 serve를 사용한다.
 
