@@ -64,6 +64,7 @@ const previousF205dc7 = [
   '<!-- moonmem:end -->'
 ].join('\n')
 
+// Exact 613ae5a output, still current for hosts other than Claude.
 function reuseGuide(qwen:boolean) {
   const guide=previousF205dc7.replace('For past decisions',
     'In a new session, check relevant existing memory before repeating prior work. For past decisions')
@@ -74,7 +75,18 @@ function reuseGuide(qwen:boolean) {
     .replace('Separate user decisions', 'Use only required query inputs in Qwen. Call memory_resume with {}. Separate user decisions') : guide
 }
 
+// Measured with Claude Code only: without an explicit moment to act, stated rules were never proposed.
+const PROPOSE_RULE = 'Before ending a turn, check whether the user stated a rule or preference that should hold beyond this task. ' +
+  'If so, call memory_propose once for each such rule with basis user_statement, quoting their sentence in its original language, ' +
+  'even when the task itself is done. One-off instructions for the current change are not rules.'
+
+function hostGuide(host:string) {
+  const guide = reuseGuide(host==='qwen')
+  return host==='claude' ? guide.replace('<!-- moonmem:start -->\n','<!-- moonmem:start -->\n'+PROPOSE_RULE+'\n') : guide
+}
+
 const previousGuides = {
+  '613ae5a': reuseGuide(false),
   'f205dc7': previousF205dc7,
   '0616f38': previous0616f38,
   '0dfc409': previous0dfc409
@@ -293,7 +305,7 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
   const command='moonmem setup '+host
   const preview=command+' --dry-run'
   const qwen=host==='qwen'
-  const instructions=reuseGuide(qwen)
+  const instructions=hostGuide(host)
   const capabilities={query_inputs:qwen?'required_only':'standard',
     episode_inputs:qwen?['record_ids']:['record_ids','task_id'],guide:files[1],config:files[0]}
   const checks={host,entry,capabilities,memory_home:home(),host_call:'NOT_RUN',roots:'NOT_RUN',
@@ -312,7 +324,8 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
       requireThat(file === item.file,'CONFLICT',3)
       if (signature(before) === item.before) return {file,before,after:before}
       requireThat(before !== null && signature(before) === item.after,'CONFLICT',3)
-      const removed = item.previous==='f205dc7' ? previousF205dc7
+      const removed = item.previous==='613ae5a' ? previousGuides['613ae5a']
+        : item.previous==='f205dc7' ? previousF205dc7
         : item.previous==='0616f38' ? previous0616f38
         : item.previous==='0dfc409' ? previous0dfc409
         : item.previous==='0dfc409-episodes-v1'

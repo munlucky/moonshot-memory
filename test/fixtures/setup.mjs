@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
@@ -115,7 +116,16 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
   // Upgrade & restore from both 0616f38 and 0dfc409 managed blocks (with CRLF + BOM surrounding user text).
   const prefix='\uFEFF# private-setting 🌕\r\n'
   const suffix='\r\n사용자 지침\r\n'
-  for (const [label,prior] of [['0616f38',previous0616f38],['0dfc409',previous0dfc409]]) {
+  const priors=[['0616f38',previous0616f38],['0dfc409',previous0dfc409]]
+  if (host==='claude') {
+    // Claude adds one line to the 613ae5a guide. Releases already in use must upgrade, not conflict.
+    const lines=empty.instructions.split('\n')
+    assert.match(lines[1],/^Before ending a turn, .*memory_propose.*original language.*One-off instructions/)
+    const installed=[lines[0],...lines.slice(2)].join('\n')
+    assert.equal(createHash('sha256').update(installed).digest('hex'),'4807f0daedba212655269ab41e1e54f8dbe828887379ccc0abcb32293f750147')
+    priors.push(['613ae5a',installed])
+  } else assert.ok(!empty.instructions.includes('Before ending a turn'))
+  for (const [label,prior] of priors) {
     const original=prefix+prior+suffix
     writeFileSync(rules,original)
     writeFileSync(file,configText)
