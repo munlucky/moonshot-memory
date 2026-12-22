@@ -838,3 +838,37 @@ test('ordinary and bulk approval of a correction still replace its target', t =>
   const held = withProject(f.binding, p => applyBatchReview(p, [{ proposal_id: late, action: 'keep_both', digest: stale }]))
   assert.deepEqual([held.counts, held.held[0].reason], [{ approved: 0, rejected: 0, held: 1 }, 'STALE_TARGET'])
 })
+
+test('a rule queued by the host and by session discovery is marked as the same text without merging', t => {
+  const f = setup(t)
+  const claim = 'Never use tree.set() from client code.'
+  const submit = (request_id, task_id, text = claim) => withProject(f.binding, p => propose(p, {
+    request_id, task_id, claim: text, kind: 'preference', basis: 'user_statement', evidence_ids: []
+  }).proposal_id)
+  const { session_key } = storeSession(f.binding, {
+    project_id: f.binding.project_id, session_id: 'rule', host: 'claude', start: 0,
+    cursor: { format: 'jsonl', position: 500, fingerprint: 'c'.repeat(64) },
+    events: [{ project_id: f.binding.project_id, role: 'user', observed_at: '2026-12-22T01:00:00.000Z', visibility: 'public', body: 'Edit greet.js please. ' + claim }]
+  })
+  const host = submit('host', 'client')
+  submit('elsewhere', 'another')
+  const input = { ranges: [{ session_key, first_seq: 0, last_seq: 0 }], discover: true }
+  const found = derive(f.binding, 'client', input, derive(f.binding, 'client', input).digest).proposal_ids[0]
+  const items = () => withProject(f.binding, p => pendingReviews(p).items)
+  const marks = () => Object.fromEntries(items().map(i => [i.proposal_id, [i.duplicate_proposal_id, i.duplicate_wiki_id]]))
+  const before = marks()
+  assert.equal(Object.keys(before).length, 3)
+  // Whichever is listed later points at the earlier one. Another task stays unmarked.
+  const [first, second] = items().filter(i => i.task_id === 'client').map(i => i.proposal_id)
+  assert.deepEqual([before[first], before[second]], [[undefined, undefined], [first, undefined]])
+  assert.equal(Object.values(before).filter(([p, w]) => p || w).length, 1)
+  const out = f.cliRaw(['review', '--interactive', '--task', 'client'], 's\ns\n').stdout
+  assert.equal(out.split('앞의 대기 항목과 같은 문안입니다').length, 2)
+
+  const digest = items().find(i => i.proposal_id === found).digest
+  const wiki = withProject(f.binding, p => approve(p, host, review(p, host).digest).wiki_id)
+  assert.deepEqual(marks()[found], [undefined, wiki])
+  assert.equal(items().find(i => i.proposal_id === found).digest, digest)
+  assert.match(f.cliRaw(['review', '--interactive', '--task', 'client'], 's\n').stdout, /같은 기록이 하나 더 생깁니다/)
+  assert.ok(Object.values(marks()).filter(([, w]) => w).length === 1)
+})

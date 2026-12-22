@@ -140,7 +140,11 @@ async function interactiveReview(
       if ('diff' in item && item.diff.before) out.write(`  이전: ${item.diff.before}\n`)
       out.write(`  제안: ${claim}\n`)
       if ('duplicate_wiki_id' in item && item.duplicate_wiki_id) {
-        out.write(`  같은 문안이 이미 승인됐습니다(${item.duplicate_wiki_id}). 승인하면 이전 규칙이 대체됩니다.\n`)
+        out.write(`  같은 문안이 이미 승인됐습니다(${item.duplicate_wiki_id}). ` + (item.category === 'correction'
+          ? '승인하면 이전 규칙이 대체됩니다.\n' : '승인하면 같은 기록이 하나 더 생깁니다.\n'))
+      }
+      if ('duplicate_proposal_id' in item && item.duplicate_proposal_id) {
+        out.write(`  앞의 대기 항목과 같은 문안입니다(${item.duplicate_proposal_id}). 하나만 승인하면 됩니다.\n`)
       }
       if ('blocked' in item && item.blocked) out.write(`  상태: 차단됨 (${item.blocked})\n`)
       if ('missing' in item && item.missing.length) out.write(`  부족한 근거: ${item.missing.join(', ')}\n`)

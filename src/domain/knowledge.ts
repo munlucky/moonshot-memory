@@ -383,7 +383,7 @@ export function pendingReviews(p:Project,environment?:string) {
   const {pending}=groups(p)
   const copies=new Map<string,Map<string,string[]>>()
   for (const {activeNotes:[n]} of pending) {
-    if (n?.category!=='correction') continue
+    if (!n) continue
     const claims=copies.get(n.task_id) ?? new Map<string,string[]>()
     claims.set(normalizeClaim(n.claim),[])
     copies.set(n.task_id,claims)
@@ -396,17 +396,20 @@ export function pendingReviews(p:Project,environment?:string) {
       if (ids && ids.length<2) ids.push(r.id)
     }
   }
+  const firstPending=new Map<string,string>()
   const items=pending.map(({activeNotes})=>{
     const note=activeNotes[0]!
+    const key=JSON.stringify([note.task_id,normalizeClaim(note.claim)])
+    const earlier=firstPending.get(key)
+    if (!earlier) firstPending.set(key,note.id)
     const proposal_ids=activeNotes.map(n=>n.id)
     const summary={proposal_id:note.id,proposal_ids,task_id:note.task_id,category:note.category,
       basis:note.basis,target_id:note.target_id,event:note.event,sources:origins(p,note)}
     if (note.target_id && (p.superseded.has(note.target_id) || !p.lookup(note.target_id)))
       return {...summary,blocked:'STALE_TARGET',claim:note.claim,note_digest:p.entries.get(note.id)!.digest}
     const {before,body,evidence,missing,digest}=material(p,note.id,environment)
-    const duplicate=note.category==='correction' &&
-      copies.get(note.task_id)?.get(normalizeClaim(body))?.find(id=>id!==note.target_id)
-    return {...summary,...(duplicate && {duplicate_wiki_id:duplicate}),diff:{before,after:body},evidence,missing,digest}
+    const duplicate=copies.get(note.task_id)?.get(normalizeClaim(body))?.find(id=>id!==note.target_id)
+    return {...summary,...(duplicate && {duplicate_wiki_id:duplicate}),...(earlier && {duplicate_proposal_id:earlier}),diff:{before,after:body},evidence,missing,digest}
   })
   return {project_id:p.binding.project_id,pending:items.map(i=>i.proposal_id),items}
 }
