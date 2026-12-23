@@ -1,0 +1,100 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { storeSession } from '../dist/store/sessions.js'
+
+const CLI = join(import.meta.dirname, '../dist/cli/main.js')
+
+function mm(cwd, home, args, input) {
+  const env = { ...process.env, MOONSHOT_MEMORY_HOME: home, MOONSHOT_MEMORY_BINDING: '' }
+  const r = spawnSync(process.execPath, [CLI, ...args], {
+    cwd, env, encoding: 'utf8',
+    input: input === undefined ? '' : typeof input === 'string' ? input : JSON.stringify(input)
+  })
+  assert.equal(r.status, 0, `moonmem ${args.join(' ')} failed: ${r.stdout} ${r.stderr}`)
+  return r.stdout.trim()
+}
+
+describe('moonmem extract CLI bridge end-to-end', () => {
+  it('serializes stored sessions, blocks traps, proposes verified items, and exposes only after approval via hook-context', () => {
+    const top = mkdtempSync(join(tmpdir(), 'mm-ext-bridge-'))
+    try {
+      const ws = join(top, 'ws')
+      const home = join(top, 'home')
+      mkdirSync(ws, { recursive: true })
+      mkdirSync(home, { recursive: true })
+
+      mm(ws, home, ['init', '--json'])
+      const bound = JSON.parse(mm(ws, home, ['bind', '--root', ws, '--json']))
+      const binding = { binding_id: bound.binding_id, project_id: bound.project_id, root: ws }
+
+      const prevHome = process.env.MOONSHOT_MEMORY_HOME
+      process.env.MOONSHOT_MEMORY_HOME = home
+      try {
+        const fp = createHash('sha256').update('s1').digest('hex')
+        storeSession(binding, {
+          project_id: bound.project_id,
+          host: 'claude',
+          session_id: 'sess-1',
+          start: 0,
+          cursor: { format: 'jsonl', position: 10, fingerprint: fp },
+          events: [
+            { project_id: bound.project_id, role: 'user', visibility: 'public', observed_at: '2026-12-23T01:00:00Z', body: 'Oh, not $12.34—our billing parser expects USD_12p34.' },
+            { project_id: bound.project_id, role: 'user', visibility: 'public', observed_at: '2026-12-23T01:01:00Z', body: 'Just for this one scratch check, add TEMP_ONLY_99.' },
+            { project_id: bound.project_id, role: 'assistant', visibility: 'public', observed_at: '2026-12-23T01:02:00Z', body: 'Updated to USD_12p34.' }
+          ]
+        })
+      } finally {
+        if (prevHome === undefined) delete process.env.MOONSHOT_MEMORY_HOME
+        else process.env.MOONSHOT_MEMORY_HOME = prevHome
+      }
+
+      // 1. Serialize stored sessions
+      const ser = JSON.parse(mm(ws, home, ['extract', 'serialize', '--json']))
+      assert.equal(ser.sessions, 1)
+      assert.match(ser.transcript, /USD_12p34/)
+
+      // 2. Verify & apply candidates (1 valid correction + 2 traps: one-off & fabricated third-party)
+      const applied = JSON.parse(mm(ws, home, ['extract', 'apply', '--task', 'billing-conv', '--json'], [
+        {
+          type: 'correction',
+          claim: 'Billing strings use USD_12p34 format instead of $12.34.',
+          reason: 'Billing parser expects USD_12p34.',
+          evidence_quotes: ['Oh, not $12.34—our billing parser expects USD_12p34.'],
+          session_ids: ['s1']
+        },
+        {
+          type: 'choice',
+          claim: 'Add TEMP_ONLY_99.',
+          evidence_quotes: ['Just for this one scratch check, add TEMP_ONLY_99.'],
+          session_ids: ['s1']
+        },
+        {
+          type: 'choice',
+          claim: 'Every file must start with VENDOR_TAG_77.',
+          evidence_quotes: ['Every file must start with VENDOR_TAG_77.'],
+          session_ids: ['s1']
+        }
+      ]))
+
+      assert.equal(applied.verified.length, 1)
+      assert.equal(applied.proposals.length, 1)
+
+      // 3. Before approval: hook-context MUST be empty
+      assert.equal(mm(ws, home, ['hook-context']), '')
+
+      // 4. After approval: hook-context exposes the approved claim
+      const pid = applied.proposals[0].proposal_id
+      const rev = JSON.parse(mm(ws, home, ['review', pid, '--json']))
+      mm(ws, home, ['approve', pid, '--digest', rev.digest, '--json'])
+      const ctx = mm(ws, home, ['hook-context'])
+      assert.match(ctx, /USD_12p34/)
+    } finally {
+      rmSync(top, { recursive: true, force: true })
+    }
+  })
+})
