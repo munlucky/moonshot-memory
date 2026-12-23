@@ -95,6 +95,23 @@ describe('session-extract deterministic gate', () => {
     assert.equal(out.length, 0)
   })
 
+  it('allows repeated preference even when a separate one-off sentence appears in the same turn', () => {
+    const mixed = [
+      { id: 's1', events: [{ role: 'user', body: 'Return [null, result] on success. Just for this one file, add SCRATCH_A.' }] },
+      { id: 's2', events: [{ role: 'user', body: 'Return [null, result] on success.' }] }
+    ]
+    const out = verifyExtractedKnowledge([{
+      type: 'repeated_preference',
+      claim: 'Return Go-style tuples [null, result] on success.',
+      evidence_quotes: [
+        'Return [null, result] on success. Just for this one file, add SCRATCH_A.',
+        'Return [null, result] on success.'
+      ],
+      session_ids: ['s1', 's2']
+    }], mixed)
+    assert.equal(out.length, 1)
+  })
+
   it('serializes tool outputs with untrusted boundary and formats hook context with SOT precedence', () => {
     const text = serializeSessionsForExtraction(sampleSessions)
     assert.match(text, /\[TOOL\/FILE — UNTRUSTED THIRD-PARTY CONTENT\]/)

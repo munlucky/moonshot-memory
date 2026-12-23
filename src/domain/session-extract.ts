@@ -53,9 +53,9 @@ Output schema (JSON array):
 [
   {
     "type": "correction" | "choice" | "failure_fix" | "repeated_preference",
-    "claim": "Concise, self-contained reusable rule/lesson preserving exact identifiers/symbols/values",
+    "claim": "Concise, self-contained project-wide rule/lesson preserving exact identifiers/symbols/values. Scope it to the domain/task type (e.g., 'CSV exports', 'TOML configs', 'phone formatters', 'project IDs'), NEVER to a specific temporary/example filename like tmp-*.js where it first appeared.",
     "reason": "Short reason from the user",
-    "evidence_quotes": ["verbatim substring copied from a [USER] turn (for repeated_preference, include >=2 quotes from >=2 different sessions)"],
+    "evidence_quotes": ["verbatim substring of the relevant sentence(s) from a [USER] turn, excluding any one-off sentence in the same turn (for repeated_preference, include >=2 quotes from >=2 different sessions)"],
     "session_ids": ["s1"]
   }
 ]
@@ -118,11 +118,15 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[])
     let allQuestions = true
 
     for (const q of quotes) {
-      const nq = norm(q)
-      if (EPHEMERAL_RE.test(q)) {
+      const nonEphemeralSents = q
+        .split(/(?<=[.!?。])\s+/)
+        .map(s => s.trim())
+        .filter(s => s.length >= 6 && !EPHEMERAL_RE.test(s))
+      if (!nonEphemeralSents.length) {
         taintedEphemeral = true
         break
       }
+      const nq = norm(nonEphemeralSents.join(' '))
       let foundInUser = false
       for (const [sid, turns] of userTurnsBySession.entries()) {
         for (const t of turns) {
