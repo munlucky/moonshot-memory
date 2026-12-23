@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { inputDigest } from '../domain/records.js'
 import { propose } from '../domain/knowledge.js'
 import {
@@ -10,7 +10,8 @@ import {
   type RawSession,
   type VerifiedKnowledge
 } from '../domain/session-extract.js'
-import type { Binding } from './bindings.js'
+import { home, type Binding } from './bindings.js'
+import { stage } from './files.js'
 import { withProject } from './project.js'
 import { sessionStatus, showSession } from './sessions.js'
 
@@ -65,6 +66,7 @@ export function loadStoredSessionsForExtraction(
 ): RawSession[] {
   const maxSessions = opts.maxSessions ?? 60
   const maxAssistantChars = opts.maxAssistantChars ?? 400
+  if (!existsSync(join(home(), 'projects', binding.project_id, 'sessions'))) return []
   const status = sessionStatus(binding)
   const list = status.sessions.slice(-maxSessions)
   const sessions: RawSession[] = []
@@ -243,5 +245,108 @@ export function runHostExtraction(
     verified: applied.verified,
     proposals: applied.proposals,
     cost_usd: execRes.cost_usd
+  }
+}
+
+function watermarkPath(binding: Binding): string {
+  return join(home(), 'projects', binding.project_id, 'extract-watermark.json')
+}
+
+export function computeSessionWatermark(binding: Binding): { count: number; fingerprint: string } {
+  const sessionsDir = join(home(), 'projects', binding.project_id, 'sessions')
+  if (!existsSync(sessionsDir)) {
+    return {
+      count: 0,
+      fingerprint: inputDigest('extract-watermark', [binding.project_id, []])
+    }
+  }
+  const rows = sessionStatus(binding).sessions
+  const summary = rows.map(r => [String(r.session_key), Number(r.events)])
+  return {
+    count: rows.length,
+    fingerprint: inputDigest('extract-watermark', [binding.project_id, summary])
+  }
+}
+
+function readWatermark(binding: Binding): string | undefined {
+  const path = watermarkPath(binding)
+  if (!existsSync(path)) return undefined
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    return typeof parsed?.fingerprint === 'string' ? parsed.fingerprint : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeWatermark(binding: Binding, fingerprint: string, host: ExtractHost, proposals: number) {
+  const path = watermarkPath(binding)
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const payload = JSON.stringify({
+    schema_version: 1,
+    project_id: binding.project_id,
+    fingerprint,
+    last_host: host,
+    last_proposals: proposals,
+    updated_at: new Date().toISOString()
+  }) + '\n'
+  renameSync(stage(path, payload), path)
+}
+
+// Zero-manual watermarked extraction with automatic Claude -> Codex fallback on rate limit.
+// Does nothing (0 LLM calls, $0) when no new sessions/events arrived since last run.
+export function runAutoExtractIfChanged(
+  binding: Binding,
+  opts: ExtractBridgeOptions & { hosts?: ExtractHost[]; execHost?: HostExtractorFn } = {}
+) {
+  const wm = computeSessionWatermark(binding)
+  if (wm.count === 0) {
+    return { ran: false, skipped: 'empty' as const, sessions: 0, proposals: [] as Array<{ proposal_id: string; claim: string; type: string }> }
+  }
+  if (readWatermark(binding) === wm.fingerprint) {
+    return { ran: false, skipped: 'unchanged' as const, sessions: wm.count, proposals: [] as Array<{ proposal_id: string; claim: string; type: string }> }
+  }
+
+  const hosts: ExtractHost[] = opts.hosts?.length ? opts.hosts : ['claude', 'codex']
+  let lastFail: ReturnType<typeof runHostExtraction> | undefined
+  for (const host of hosts) {
+    const res = runHostExtraction(binding, { ...opts, host, apply: opts.apply ?? true })
+    if (res.ok) {
+      if (opts.apply ?? true) writeWatermark(binding, wm.fingerprint, host, res.proposals.length)
+      return { ran: true, ...res }
+    }
+    lastFail = res
+    if (!res.limit) break
+  }
+  return {
+    ran: true,
+    ok: false,
+    limit: lastFail?.limit ?? false,
+    host: lastFail?.host ?? hosts[0]!,
+    sessions: wm.count,
+    verified: [] as VerifiedKnowledge[],
+    proposals: [] as Array<{ proposal_id: string; claim: string; type: string }>,
+    cost_usd: lastFail?.cost_usd ?? 0,
+    reason: lastFail?.reason ?? 'extraction failed'
+  }
+}
+
+// Fires detached background auto-extract only when new sessions exist (never blocks hook-context).
+export function triggerBackgroundAutoExtract(binding: Binding, cliPath: string): boolean {
+  if (process.env.MOONSHOT_MEMORY_AUTO_EXTRACT === '0' || process.env.NODE_TEST_CONTEXT) return false
+  try {
+    const wm = computeSessionWatermark(binding)
+    if (wm.count === 0 || readWatermark(binding) === wm.fingerprint) return false
+    const child = spawn(process.execPath, [cliPath, 'extract', 'auto', '--json'], {
+      cwd: binding.root,
+      env: { ...process.env, MOONSHOT_MEMORY_AUTO_EXTRACT: '0' },
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    child.unref()
+    return true
+  } catch {
+    return false
   }
 }

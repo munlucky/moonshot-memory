@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { storeSession } from '../dist/store/sessions.js'
-import { buildSessionStartHookConfig, runHostExtraction } from '../dist/store/session-extract-bridge.js'
+import { buildSessionStartHookConfig, runAutoExtractIfChanged, runHostExtraction } from '../dist/store/session-extract-bridge.js'
 
 const CLI = join(import.meta.dirname, '../dist/cli/main.js')
 
@@ -166,6 +166,72 @@ describe('moonmem extract CLI bridge end-to-end', () => {
         assert.equal(okRes.ok, true)
         assert.equal(okRes.verified.length, 1)
         assert.equal(okRes.proposals.length, 1)
+      } finally {
+        if (prevHome === undefined) delete process.env.MOONSHOT_MEMORY_HOME
+        else process.env.MOONSHOT_MEMORY_HOME = prevHome
+      }
+    } finally {
+      rmSync(top, { recursive: true, force: true })
+    }
+  })
+
+  it('runAutoExtractIfChanged skips unchanged watermark and falls back from Claude limit to Codex automatically', () => {
+    const top = mkdtempSync(join(tmpdir(), 'mm-auto-ext-'))
+    try {
+      const ws = join(top, 'ws'), home = join(top, 'home')
+      mkdirSync(ws, { recursive: true }); mkdirSync(home, { recursive: true })
+      mm(ws, home, ['init', '--json'])
+      const bound = JSON.parse(mm(ws, home, ['bind', '--root', ws, '--json']))
+      const binding = { binding_id: bound.binding_id, project_id: bound.project_id, root: ws }
+
+      const prevHome = process.env.MOONSHOT_MEMORY_HOME
+      process.env.MOONSHOT_MEMORY_HOME = home
+      try {
+        // 1. Empty store skips with 0 host calls
+        let calls = 0
+        const emptyRes = runAutoExtractIfChanged(binding, {
+          execHost: () => { calls++; return { ok: true, limit: false, text: '[]', cost_usd: 0 } }
+        })
+        assert.equal(emptyRes.ran, false)
+        assert.equal(emptyRes.skipped, 'empty')
+        assert.equal(calls, 0)
+
+        // 2. Store a session; Claude hits limit -> automatic fallback to Codex succeeds
+        storeSession(binding, {
+          project_id: bound.project_id, host: 'claude', session_id: 'auto-s1', start: 0,
+          cursor: { format: 'jsonl', position: 10, fingerprint: createHash('sha256').update('auto-1').digest('hex') },
+          events: [{ project_id: bound.project_id, role: 'user', visibility: 'public', observed_at: '2026-12-24T01:00:00Z', body: 'Use tilde ~ in URL slugs because our router rejects hyphens with 404.' }]
+        })
+        const hostsTried = []
+        const firstRun = runAutoExtractIfChanged(binding, {
+          execHost: (host) => {
+            hostsTried.push(host)
+            if (host === 'claude') return { ok: false, limit: true, text: '', cost_usd: 0, reason: 'rate limit' }
+            return {
+              ok: true, limit: false, cost_usd: 0,
+              text: JSON.stringify([{
+                type: 'failure_fix',
+                claim: 'Use tilde (~) in URL slugs instead of hyphens because the router returns 404 on hyphens.',
+                reason: 'Router rejects hyphens.',
+                evidence_quotes: ['Use tilde ~ in URL slugs because our router rejects hyphens with 404.'],
+                session_ids: ['s1']
+              }])
+            }
+          }
+        })
+        assert.deepEqual(hostsTried, ['claude', 'codex'])
+        assert.equal(firstRun.ran, true)
+        assert.equal(firstRun.host, 'codex')
+        assert.equal(firstRun.proposals.length, 1)
+
+        // 3. Running again with unchanged sessions skips immediately (0 LLM calls)
+        let secondCalls = 0
+        const secondRun = runAutoExtractIfChanged(binding, {
+          execHost: () => { secondCalls++; return { ok: true, limit: false, text: '[]', cost_usd: 0 } }
+        })
+        assert.equal(secondRun.ran, false)
+        assert.equal(secondRun.skipped, 'unchanged')
+        assert.equal(secondCalls, 0)
       } finally {
         if (prevHome === undefined) delete process.env.MOONSHOT_MEMORY_HOME
         else process.env.MOONSHOT_MEMORY_HOME = prevHome

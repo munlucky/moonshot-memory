@@ -25,8 +25,10 @@ import { ruleBlock } from '../retrieval/standing-rules.js'
 import { formatHookContext } from '../domain/session-extract.js'
 import {
   buildSessionStartHookConfig,
+  runAutoExtractIfChanged,
   runHostExtraction,
   serializeStoredSessions,
+  triggerBackgroundAutoExtract,
   verifyAndApplyExtracted
 } from '../store/session-extract-bridge.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
@@ -347,7 +349,18 @@ function main() {
         requireThat(values.source===undefined && interval===undefined && cycles===undefined && !values['dry-run'])
         if (id==='scheduled') {
           requireThat(!positionals[2] || positionals[2]===binding.binding_id,'UNBOUND',3)
-          return import('../adapters/sessions/sync.js').then(({runSync})=>runSync(binding,{},'scheduled'))
+          return import('../adapters/sessions/sync.js').then(({runSync})=>{
+            const synced = runSync(binding,{},'scheduled')
+            if (process.env.MOONSHOT_MEMORY_AUTO_EXTRACT !== '0' && !process.env.NODE_TEST_CONTEXT) {
+              try {
+                const auto_extract = runAutoExtractIfChanged(binding)
+                return {...synced, auto_extract}
+              } catch {
+                return synced
+              }
+            }
+            return synced
+          })
         }
         if (id==='status' && values.summary) {
           requireThat(!values.diagnose)
@@ -490,6 +503,7 @@ function main() {
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     const text = formatHookContext(bullets.slice(0, count), bullets.slice(count))
+    triggerBackgroundAutoExtract(binding, process.argv[1]!)
     return values.json ? {count, lessons, text} : text
   }
   if (cmd === 'hook-config') {
@@ -500,11 +514,18 @@ function main() {
   }
   if (cmd === 'extract') {
     const sub = positionals[0]
-    requireThat(sub === 'serialize' || sub === 'verify' || sub === 'apply' || sub === 'run')
+    requireThat(sub === 'serialize' || sub === 'verify' || sub === 'apply' || sub === 'run' || sub === 'auto')
     const maxSessions = values.limit ? Number(values.limit) : undefined
     if (sub === 'serialize') {
       const out = serializeStoredSessions(binding, { maxSessions })
       return values.json ? out : out.transcript
+    }
+    if (sub === 'auto') {
+      return runAutoExtractIfChanged(binding, {
+        maxSessions,
+        taskId: task,
+        apply: !values['dry-run']
+      })
     }
     if (sub === 'run') {
       const h = (values.host ?? 'claude') as 'claude' | 'codex'
