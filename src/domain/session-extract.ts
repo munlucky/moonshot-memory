@@ -84,18 +84,26 @@ function norm(s: unknown): string {
 export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[]): VerifiedKnowledge[] {
   if (!Array.isArray(items)) return []
 
-  const userTurnsBySession = new Map<string, string[]>()
+  const userSentsBySession = new Map<string, Array<{ raw: string; norm: string }>>()
   const toolTexts: string[] = []
   for (const s of sessions) {
-    const uList: string[] = []
+    const uList: Array<{ raw: string; norm: string }> = []
     for (const e of s.events) {
       if (!e.body) continue
-      if (e.role === 'user') uList.push(norm(e.body))
-      else if (e.role !== 'assistant') toolTexts.push(norm(e.body))
+      if (e.role === 'user') {
+        const sents = e.body.split(/(?<=[.!?。])\s+|\r?\n+/).map(x => x.trim()).filter(Boolean)
+        for (const rawSent of sents) {
+          uList.push({ raw: rawSent, norm: norm(rawSent) })
+        }
+        // Also keep full turn normalized for multi-sentence verbatim quotes
+        uList.push({ raw: e.body.trim(), norm: norm(e.body) })
+      } else if (e.role !== 'assistant') {
+        toolTexts.push(norm(e.body))
+      }
     }
-    userTurnsBySession.set(s.id, uList)
+    userSentsBySession.set(s.id, uList)
   }
-  const allUserTurns = [...userTurnsBySession.values()].flat()
+  const allUserTurns = [...userSentsBySession.values()].flat().map(x => x.norm)
 
   const verified: VerifiedKnowledge[] = []
   const seenClaims = new Set<string>()
@@ -128,30 +136,23 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[])
       }
       const nq = norm(nonEphemeralSents.join(' '))
       let foundInUser = false
-      for (const [sid, turns] of userTurnsBySession.entries()) {
-        for (const t of turns) {
-          if (t.includes(nq)) {
-            foundInUser = true
-            matchedSessions.add(sid)
-            if (!QUESTION_ONLY_RE.test(q.trim())) allQuestions = false
-          }
+      for (const [sid, entries] of userSentsBySession.entries()) {
+        // Check sentence-level entries first so we inspect the FULL original sentence for ephemeral/question guards
+        const sentMatches = entries.filter(en => en.norm.includes(nq))
+        if (!sentMatches.length) continue
+        // Pick the shortest matching original sentence/turn that contains the quote
+        const shortest = sentMatches.reduce((a, b) => (a.norm.length <= b.norm.length ? a : b))
+        if (EPHEMERAL_RE.test(shortest.raw)) {
+          taintedEphemeral = true
+          break
+        }
+        foundInUser = true
+        matchedSessions.add(sid)
+        if (!QUESTION_ONLY_RE.test(shortest.raw.trim()) && !QUESTION_ONLY_RE.test(q.trim())) {
+          allQuestions = false
         }
       }
-      if (!foundInUser) {
-        const words = nq.split(' ').filter(w => w.length >= 3)
-        if (words.length >= 3) {
-          for (const [sid, turns] of userTurnsBySession.entries()) {
-            for (const t of turns) {
-              const hits = words.filter(w => t.includes(w)).length
-              if (hits / words.length >= 0.8) {
-                foundInUser = true
-                matchedSessions.add(sid)
-                if (!QUESTION_ONLY_RE.test(q.trim())) allQuestions = false
-              }
-            }
-          }
-        }
-      }
+      if (taintedEphemeral) break
       if (foundInUser) validQuotes += 1
     }
 

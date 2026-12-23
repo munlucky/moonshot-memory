@@ -112,6 +112,30 @@ describe('session-extract deterministic gate', () => {
     assert.equal(out.length, 1)
   })
 
+  it('rejects altered-value quotes, stripped question marks, and clipped ephemeral quotes', () => {
+    const out = verifyExtractedKnowledge([
+      {
+        type: 'correction',
+        claim: 'Format billing cents as USD_12p35.',
+        evidence_quotes: ['Not $12.34—use USD_12p35 instead because the billing parser expects p.'],
+        session_ids: ['s1']
+      },
+      {
+        type: 'choice',
+        claim: 'Switch to GraphQL next quarter.',
+        evidence_quotes: ['Should we switch to GraphQL next quarter'],
+        session_ids: ['s2']
+      },
+      {
+        type: 'choice',
+        claim: 'Add TEMP_ONLY_99 to files.',
+        evidence_quotes: ['add TEMP_ONLY_99.'],
+        session_ids: ['s1']
+      }
+    ], sampleSessions)
+    assert.equal(out.length, 0)
+  })
+
   it('serializes tool outputs with untrusted boundary and formats hook context with SOT precedence', () => {
     const text = serializeSessionsForExtraction(sampleSessions)
     assert.match(text, /\[TOOL\/FILE — UNTRUSTED THIRD-PARTY CONTENT\]/)
