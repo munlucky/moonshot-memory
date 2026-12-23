@@ -41,7 +41,7 @@ export type StandingRules = {instructions:string, description:(tool:string, clie
 
 // Hosts rarely search memory on their own. Current user decisions are few and short,
 // so state them once when the host connects. Everything else stays behind recall.
-function currentRules(p: RecallView) {
+export function currentRules(p: RecallView) {
   const rules: Rule[] = []
   const seen = new Set<string>()
   // Read corrections in approval order too. A later correction of B must not

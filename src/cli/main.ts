@@ -22,9 +22,11 @@ import { exportPacket, importPackets } from '../adapters/git/share.js'
 import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
 import { ruleBlock } from '../retrieval/standing-rules.js'
-import { formatHookContext } from '../domain/session-extract.js'
+import { formatHookContext, HOOK_LIMITS } from '../domain/session-extract.js'
 import {
   buildSessionStartHookConfig,
+  autoExtractDue,
+  noteAutoExtract,
   runAutoExtractIfChanged,
   runHostExtraction,
   serializeStoredSessions,
@@ -46,7 +48,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    rules:['apply','remove'], 'hook-context':[], 'hook-config':[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -349,17 +351,13 @@ function main() {
         requireThat(values.source===undefined && interval===undefined && cycles===undefined && !values['dry-run'])
         if (id==='scheduled') {
           requireThat(!positionals[2] || positionals[2]===binding.binding_id,'UNBOUND',3)
-          return import('../adapters/sessions/sync.js').then(({runSync})=>{
-            const synced = runSync(binding,{},'scheduled')
-            if (process.env.MOONSHOT_MEMORY_AUTO_EXTRACT !== '0' && !process.env.NODE_TEST_CONTEXT) {
-              try {
-                const auto_extract = runAutoExtractIfChanged(binding)
-                return {...synced, auto_extract}
-              } catch {
-                return synced
-              }
-            }
-            return synced
+          return import('../adapters/sessions/sync.js').then(async ({runSync})=>{
+            const synced = await runSync(binding,{},'scheduled')
+            if (!autoExtractDue(binding)) return synced
+            try {
+              noteAutoExtract(binding)
+              return {...synced, auto_extract:runAutoExtractIfChanged(binding)}
+            } catch { return synced }
           })
         }
         if (id==='status' && values.summary) {
@@ -502,7 +500,8 @@ function main() {
     const {body,side,count,lessons} = withQuery(binding,ruleBlock,trace)
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
-    const text = formatHookContext(bullets.slice(0, count), bullets.slice(count))
+    const text = formatHookContext(bullets.slice(0, count), bullets.slice(count),
+      values.host === 'claude' || values.host === 'codex' ? HOOK_LIMITS[values.host] : undefined)
     triggerBackgroundAutoExtract(binding, process.argv[1]!)
     return values.json ? {count, lessons, text} : text
   }
@@ -611,6 +610,8 @@ try {
   const fault = error instanceof Fault ? error : error instanceof SyntaxError ||
     String((error as NodeJS.ErrnoException).code).startsWith('ERR_PARSE_ARGS')
     ? new Fault('INVALID_INPUT') : new Fault('STORE_ERROR', 4)
+  // A user-level hook also runs in folders without a binding. There it adds nothing and never fails the session.
+  if (process.argv[2] === 'hook-context' && args.includes('--host')) process.exit(0)
   process.exitCode = fault.exit
   trace.finish('error')
   if (process.argv[2] === 'serve') process.exit(fault.exit)

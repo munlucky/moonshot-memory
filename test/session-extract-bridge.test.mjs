@@ -102,7 +102,7 @@ describe('moonmem extract CLI bridge end-to-end', () => {
   it('generates pwsh-safe SessionStart hook configs for claude and codex via hook-config', () => {
     const codexCfg = buildSessionStartHookConfig('codex', 'C:\\Program Files\\moonmem\\dist\\cli\\main.js')
     assert.ok(codexCfg.command.startsWith('node '), 'command must start with node (not a quoted path) for pwsh compatibility')
-    assert.equal(codexCfg.config.hooks.SessionStart[0].hooks[0].command, 'node "C:/Program Files/moonmem/dist/cli/main.js" hook-context')
+    assert.equal(codexCfg.config.hooks.SessionStart[0].hooks[0].command, 'node "C:/Program Files/moonmem/dist/cli/main.js" hook-context --host codex')
 
     const top = mkdtempSync(join(tmpdir(), 'mm-hook-cfg-'))
     try {
@@ -113,7 +113,7 @@ describe('moonmem extract CLI bridge end-to-end', () => {
       const out = JSON.parse(mm(ws, home, ['hook-config', 'codex', '--json']))
       assert.equal(out.host, 'codex')
       assert.ok(out.command.startsWith('node '))
-      assert.match(out.command, /hook-context$/)
+      assert.match(out.command, /hook-context --host codex$/)
     } finally {
       rmSync(top, { recursive: true, force: true })
     }
@@ -175,7 +175,7 @@ describe('moonmem extract CLI bridge end-to-end', () => {
     }
   })
 
-  it('runAutoExtractIfChanged skips unchanged watermark and falls back from Claude limit to Codex automatically', () => {
+  it('runAutoExtractIfChanged skips unchanged watermark and uses a second host only when the caller lists it', () => {
     const top = mkdtempSync(join(tmpdir(), 'mm-auto-ext-'))
     try {
       const ws = join(top, 'ws'), home = join(top, 'home')
@@ -203,7 +203,11 @@ describe('moonmem extract CLI bridge end-to-end', () => {
           events: [{ project_id: bound.project_id, role: 'user', visibility: 'public', observed_at: '2026-12-24T01:00:00Z', body: 'Use tilde ~ in URL slugs because our router rejects hyphens with 404.' }]
         })
         const hostsTried = []
+        const alone = runAutoExtractIfChanged(binding, { execHost: host => { hostsTried.push(host); return { ok: false, limit: true, text: '', cost_usd: 0, reason: 'rate limit' } } })
+        assert.equal(alone.ok, false)
+        assert.deepEqual(hostsTried.splice(0), ['claude'])
         const firstRun = runAutoExtractIfChanged(binding, {
+          hosts: ['claude', 'codex'],
           execHost: (host) => {
             hostsTried.push(host)
             if (host === 'claude') return { ok: false, limit: true, text: '', cost_usd: 0, reason: 'rate limit' }

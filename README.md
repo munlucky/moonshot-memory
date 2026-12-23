@@ -214,6 +214,21 @@ moonmem rules claude --remove
 
 첫 명령은 미리보기다. 적용한 뒤에는 승인과 정정에 맞춰 그 블록만 갱신한다. 블록을 직접 고치면 `CONFLICT`로 멈추고 덮어쓰지 않는다. 이 파일을 커밋하면 규칙도 저장소를 보는 사람에게 공개된다. 블록 전체를 매 세션 읽으므로 규칙이 많을수록 입력 토큰이 늘어난다. 블록 본문이 24 KiB를 넘으면 규칙 전체를 프로젝트 폴더의 `moonmem-rules.md`에 쓰고, 블록에는 첫 수정 전에 그 파일을 Grep하라는 문장만 남긴다(Codex는 프로젝트 지시를 32 KiB까지만 읽는다). 이 파일도 함께 갱신되고, 마지막 블록을 지우면 함께 지운다. moonmem이 쓰지 않은 같은 이름의 파일이 있으면 `CONFLICT`로 멈춘다.
 
+### 저장소에 파일을 남기지 않고 승인한 지식 전달하기
+
+~~~powershell
+moonmem extract run --host claude --dry-run
+moonmem extract run --host claude
+moonmem review --interactive
+moonmem hook-config claude
+~~~
+
+`extract run`은 저장된 최근 세션 최대 60개를 고른 호스트의 모델에 보내 사용자가 말한 규칙, 교정, 이유 있는 선택, 실패와 해결, 반복 요청을 제안으로 만든다. 모델 사용량이 든다. 제안은 승인 전에는 전달되지 않는다. 이미 승인된 규칙을 바꾸는 말이면 그 규칙을 대체하는 정정으로 제안한다. 제안의 `event`로 `moonmem session show <session_id> --from <N>`을 실행하면 사용자가 말한 원문을 볼 수 있다.
+
+`hook-config`가 출력한 SessionStart 훅을 사용자 설정에 넣으면 세션 시작, 재개, 초기화, 압축 때 승인한 지식을 넣는다. 등록하지 않은 폴더에서는 아무것도 출력하지 않는다. 호스트의 길이 한도를 넘는 항목은 줄이지 않고 남은 수와 `memory_recall` 안내를 적는다. 저장소의 SOT와 다르면 SOT를 따르고 사용자에게 알리게 한다.
+
+자동 추출은 기본으로 꺼져 있다. 환경 변수 `MOONSHOT_MEMORY_AUTO_EXTRACT`를 `claude`나 `codex`로 정하면 새 세션이 있을 때 프로젝트마다 약 하루 한 번 실행한다. 지정하지 않은 호스트로는 세션을 보내지 않는다.
+
 ## Windows에서 요청별 진단
 
 평소에는 기록하지 않는다. 문제를 재현하는 PowerShell에만 켠다.
