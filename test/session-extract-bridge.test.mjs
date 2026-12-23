@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { storeSession } from '../dist/store/sessions.js'
+import { buildSessionStartHookConfig, runHostExtraction } from '../dist/store/session-extract-bridge.js'
 
 const CLI = join(import.meta.dirname, '../dist/cli/main.js')
 
@@ -93,6 +94,82 @@ describe('moonmem extract CLI bridge end-to-end', () => {
       mm(ws, home, ['approve', pid, '--digest', rev.digest, '--json'])
       const ctx = mm(ws, home, ['hook-context'])
       assert.match(ctx, /USD_12p34/)
+    } finally {
+      rmSync(top, { recursive: true, force: true })
+    }
+  })
+
+  it('generates pwsh-safe SessionStart hook configs for claude and codex via hook-config', () => {
+    const codexCfg = buildSessionStartHookConfig('codex', 'C:\\Program Files\\moonmem\\dist\\cli\\main.js')
+    assert.ok(codexCfg.command.startsWith('node '), 'command must start with node (not a quoted path) for pwsh compatibility')
+    assert.equal(codexCfg.config.hooks.SessionStart[0].hooks[0].command, 'node "C:/Program Files/moonmem/dist/cli/main.js" hook-context')
+
+    const top = mkdtempSync(join(tmpdir(), 'mm-hook-cfg-'))
+    try {
+      const ws = join(top, 'ws'), home = join(top, 'home')
+      mkdirSync(ws, { recursive: true }); mkdirSync(home, { recursive: true })
+      mm(ws, home, ['init', '--json'])
+      mm(ws, home, ['bind', '--root', ws, '--json'])
+      const out = JSON.parse(mm(ws, home, ['hook-config', 'codex', '--json']))
+      assert.equal(out.host, 'codex')
+      assert.ok(out.command.startsWith('node '))
+      assert.match(out.command, /hook-context$/)
+    } finally {
+      rmSync(top, { recursive: true, force: true })
+    }
+  })
+
+  it('runHostExtraction handles verified proposals and propagates rate-limit cleanly without proposing', () => {
+    const top = mkdtempSync(join(tmpdir(), 'mm-ext-run-'))
+    try {
+      const ws = join(top, 'ws'), home = join(top, 'home')
+      mkdirSync(ws, { recursive: true }); mkdirSync(home, { recursive: true })
+      mm(ws, home, ['init', '--json'])
+      const bound = JSON.parse(mm(ws, home, ['bind', '--root', ws, '--json']))
+      const binding = { binding_id: bound.binding_id, project_id: bound.project_id, root: ws }
+
+      const prevHome = process.env.MOONSHOT_MEMORY_HOME
+      process.env.MOONSHOT_MEMORY_HOME = home
+      try {
+        const fp = createHash('sha256').update('s-run').digest('hex')
+        storeSession(binding, {
+          project_id: bound.project_id, host: 'codex', session_id: 'sess-run', start: 0,
+          cursor: { format: 'jsonl', position: 10, fingerprint: fp },
+          events: [{ project_id: bound.project_id, role: 'user', visibility: 'public', observed_at: '2026-12-23T02:00:00Z', body: 'Use snake_case query params instead of camelCase because the gateway strips camelCase.' }]
+        })
+
+        // 1. Rate-limit path
+        const limited = runHostExtraction(binding, {
+          host: 'codex',
+          execHost: () => ({ ok: false, limit: true, text: '', cost_usd: 0, reason: 'usage limit reached' })
+        })
+        assert.equal(limited.ok, false)
+        assert.equal(limited.limit, true)
+        assert.equal(limited.proposals.length, 0)
+
+        // 2. Success path with injected runner
+        const okRes = runHostExtraction(binding, {
+          host: 'codex',
+          apply: true,
+          taskId: 'run-test',
+          execHost: () => ({
+            ok: true, limit: false, cost_usd: 0,
+            text: JSON.stringify([{
+              type: 'choice',
+              claim: 'Use snake_case query parameters in API endpoints because the gateway strips camelCase.',
+              reason: 'Gateway strips camelCase.',
+              evidence_quotes: ['Use snake_case query params instead of camelCase because the gateway strips camelCase.'],
+              session_ids: ['s1']
+            }])
+          })
+        })
+        assert.equal(okRes.ok, true)
+        assert.equal(okRes.verified.length, 1)
+        assert.equal(okRes.proposals.length, 1)
+      } finally {
+        if (prevHome === undefined) delete process.env.MOONSHOT_MEMORY_HOME
+        else process.env.MOONSHOT_MEMORY_HOME = prevHome
+      }
     } finally {
       rmSync(top, { recursive: true, force: true })
     }

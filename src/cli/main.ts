@@ -23,7 +23,12 @@ import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
 import { ruleBlock } from '../retrieval/standing-rules.js'
 import { formatHookContext } from '../domain/session-extract.js'
-import { serializeStoredSessions, verifyAndApplyExtracted } from '../store/session-extract-bridge.js'
+import {
+  buildSessionStartHookConfig,
+  runHostExtraction,
+  serializeStoredSessions,
+  verifyAndApplyExtracted
+} from '../store/session-extract-bridge.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
@@ -39,7 +44,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    rules:['apply','remove'], 'hook-context':[], extract:['task','limit'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    rules:['apply','remove'], 'hook-context':[], 'hook-config':[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -223,7 +228,7 @@ function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract'].includes(cmd)
+  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -487,13 +492,29 @@ function main() {
     const text = formatHookContext(bullets.slice(0, count), bullets.slice(count))
     return values.json ? {count, lessons, text} : text
   }
+  if (cmd === 'hook-config') {
+    const h = positionals[0]
+    requireThat(h === 'claude' || h === 'codex')
+    const out = buildSessionStartHookConfig(h, process.argv[1]!)
+    return values.json ? out : JSON.stringify(out.config, null, 2)
+  }
   if (cmd === 'extract') {
     const sub = positionals[0]
-    requireThat(sub === 'serialize' || sub === 'verify' || sub === 'apply')
+    requireThat(sub === 'serialize' || sub === 'verify' || sub === 'apply' || sub === 'run')
     const maxSessions = values.limit ? Number(values.limit) : undefined
     if (sub === 'serialize') {
       const out = serializeStoredSessions(binding, { maxSessions })
       return values.json ? out : out.transcript
+    }
+    if (sub === 'run') {
+      const h = (values.host ?? 'claude') as 'claude' | 'codex'
+      requireThat(h === 'claude' || h === 'codex')
+      return runHostExtraction(binding, {
+        host: h,
+        maxSessions,
+        taskId: task,
+        apply: !values['dry-run']
+      })
     }
     const raw = readFileSync(0, 'utf8').trim()
     const candidates = raw ? JSON.parse(raw) : []
