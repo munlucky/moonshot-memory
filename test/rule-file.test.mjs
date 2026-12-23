@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -142,6 +142,12 @@ test('approved lessons join the block with the date and files of their passed ch
   assert.match(after,/Compare each one with the current code/)
   assert.match(after,/- Awaiting push from queue\.js hung until it was wrapped in a Promise\. \(check passed \d{4}-\d\d-\d\d, against queue\.js\)\n<!-- moonmem:rules:end/)
   assert.equal(cli(['rules','claude']).lessons,1)
+  const hook = cli(['hook-context'])
+  assert.equal(hook.count,1)
+  assert.equal(hook.lessons,1)
+  assert.match(hook.text,/User decisions and preferences:\n- .*Use tabs\./)
+  assert.match(hook.text,/Verified lessons from prior failures:\n- Awaiting push.*against queue\.js/)
+  assert.equal(readFileSync(file('CLAUDE.md'),'utf8'),after)
 })
 
 // H93: 1,200 rules in the block cost 0.216 USD a session and Codex stops reading at 32 KiB.
@@ -149,6 +155,11 @@ test('a block past the limit moves the rules to moonmem-rules.md and points to i
   const {root,cli,publish,open,apply,file} = setup(t)
   const long = k => 'Rule '+k+' '+'keep this exact wording for every generated report file. '.repeat(25).trim()
   for (let k=0;k<18;k++) publish(long(k))
+  const hook = cli(['hook-context'])
+  assert.equal(hook.count,18)
+  assert.equal(hook.text.split('\n').filter(l=>l.startsWith('- ')).length,hook.count)
+  for (let k=0;k<18;k++) assert.ok(hook.text.includes(long(k)))
+  assert.deepEqual(readdirSync(root),[])
   const preview = cli(['rules','codex'])
   assert.equal(preview.rules_file,'moonmem-rules.md')
   assert.match(preview.block,/^Approved rules from this project's user are in moonmem-rules\.md, \d+ lines \(version [0-9a-f]{12}\)/)

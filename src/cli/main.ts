@@ -480,8 +480,9 @@ function main() {
     return lessons && 'rules' in report ? {...report,lessons} : report
   }
   if (cmd === 'hook-context') {
-    const {body,count,lessons} = withQuery(binding,ruleBlock,trace)
-    const bullets = body.split(/\r?\n/).filter(l => l.startsWith('- '))
+    const {body,side,count,lessons} = withQuery(binding,ruleBlock,trace)
+    // The hook does not export files. Above the file limit, body is only a pointer.
+    const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     const text = formatHookContext(bullets.slice(0, count), bullets.slice(count))
     return values.json ? {count, lessons, text} : text
   }
