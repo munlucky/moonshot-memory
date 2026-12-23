@@ -22,6 +22,7 @@ import { exportPacket, importPackets } from '../adapters/git/share.js'
 import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
 import { ruleBlock } from '../retrieval/standing-rules.js'
+import { formatHookContext } from '../domain/session-extract.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
@@ -37,7 +38,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    rules:['apply','remove'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    rules:['apply','remove'], 'hook-context':[], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -477,6 +478,12 @@ function main() {
     const {body,count,lessons,side} = withQuery(binding,ruleBlock,trace)
     const report = exportRules(binding.root,positionals[0]!,body,count,values,side)
     return lessons && 'rules' in report ? {...report,lessons} : report
+  }
+  if (cmd === 'hook-context') {
+    const {body,count,lessons} = withQuery(binding,ruleBlock,trace)
+    const bullets = body.split(/\r?\n/).filter(l => l.startsWith('- '))
+    const text = formatHookContext(bullets.slice(0, count), bullets.slice(count))
+    return values.json ? {count, lessons, text} : text
   }
   if (cmd === 'review' && values.interactive) {
     return interactiveReview(binding, task, environment, !!values.json)
