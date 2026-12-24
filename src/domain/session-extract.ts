@@ -99,32 +99,47 @@ function norm(s: unknown): string {
   return String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
+// Match across line wraps, but judge each overlap in its full source sentence.
+function groundedQuote(turn: string, pattern: RegExp): string[] {
+  for (const match of turn.matchAll(pattern)) {
+    const end = match.index + match[0].length
+    const runs = ['']
+    let offset = 0
+    // People often write one instruction per line without punctuation. Neighbours that hold stay together.
+    for (const sentence of turn.split(/(?<=[.!?。？！])(?=\s)|(?<=\n)/u)) {
+      const from = Math.max(offset, match.index)
+      offset += sentence.length
+      if (from >= offset) continue
+      if (EPHEMERAL_RE.test(sentence) || QUESTION_ONLY_RE.test(sentence)) runs.push('')
+      else runs[runs.length - 1] += turn.slice(from, Math.min(end, offset))
+      if (offset >= end) break
+    }
+    const parts = runs.map(run => run.trim()).filter(run => run.length >= 6)
+    if (parts.length) return parts
+  }
+  return []
+}
+
 // Deterministic post-extraction verification gate:
 // Enforces verbatim user-turn grounding, blocks third-party tool/file leakage,
 // blocks one-off/question traps, and requires >=2 distinct sessions for repeated_preference.
 export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[], known: KnownKnowledge[] = []): VerifiedKnowledge[] {
   if (!Array.isArray(items)) return []
 
-  const userSentsBySession = new Map<string, Array<{ raw: string; norm: string; seq?: number; at?: string }>>()
+  const userTurns: Array<{ body: string; source: VerifiedKnowledge['source'] }> = []
   const toolTexts: string[] = []
   for (const s of sessions) {
-    const uList: Array<{ raw: string; norm: string; seq?: number; at?: string }> = []
     for (const e of s.events) {
       if (!e.body) continue
       if (e.role === 'user') {
-        const sents = e.body.split(/(?<=[.!?。])\s+|\r?\n+/).map(x => x.trim()).filter(Boolean)
-        for (const rawSent of sents) {
-          uList.push({ raw: rawSent, norm: norm(rawSent), seq: e.seq, at: e.at })
-        }
-        // Also keep full turn normalized for multi-sentence verbatim quotes
-        uList.push({ raw: e.body.trim(), norm: norm(e.body), seq: e.seq, at: e.at })
+        const source = { session_id: s.id, ...(e.seq !== undefined && { seq: e.seq }), ...(e.at && { at: e.at }) }
+        userTurns.push({ body: e.body, source })
       } else if (e.role !== 'assistant') {
         toolTexts.push(norm(e.body))
       }
     }
-    userSentsBySession.set(s.id, uList)
   }
-  const allUserTurns = [...userSentsBySession.values()].flat().map(x => x.norm)
+  const allUserTurns = userTurns.map(turn => norm(turn.body))
 
   const verified: VerifiedKnowledge[] = []
   const seenClaims = new Set<string>(known.map(k => norm(k.text)))
@@ -137,51 +152,30 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[],
     if (typeof item.claim !== 'string' || item.claim.trim().length < 8) continue
     if (EPHEMERAL_RE.test(item.claim)) continue
 
-    const quotes = Array.isArray(item.evidence_quotes)
-      ? item.evidence_quotes.filter((q): q is string => typeof q === 'string' && q.trim().length >= 6)
-      : []
-    if (!quotes.length) continue
+    const quotes = item.evidence_quotes
+    if (!Array.isArray(quotes) || !quotes.length) continue
 
     const matchedSessions = new Set<string>()
-    let validQuotes = 0
-    let taintedEphemeral = false
-    let allQuestions = true
-    // Sessions are oldest first, so the last match is where the user said it most recently.
-    let source: VerifiedKnowledge['source'] | undefined
-
-    for (const q of quotes) {
-      const nonEphemeralSents = q
-        .split(/(?<=[.!?。])\s+/)
-        .map(s => s.trim())
-        .filter(s => s.length >= 6 && !EPHEMERAL_RE.test(s))
-      if (!nonEphemeralSents.length) {
-        taintedEphemeral = true
-        break
+    const evidence: string[] = []
+    let latest = -1
+    const supported = quotes.every(q => {
+      if (typeof q !== 'string' || q.trim().length < 6) return false
+      const literal = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const pattern = new RegExp(literal.replace(/\s+/g, '\\s+'), 'giu')
+      let parts: string[] = []
+      // Turns are oldest first. Quote order must not move the source backwards.
+      for (const [index, turn] of userTurns.entries()) {
+        const match = groundedQuote(turn.body, pattern)
+        if (!match.length) continue
+        parts = match
+        matchedSessions.add(turn.source.session_id)
+        latest = Math.max(latest, index)
       }
-      const nq = norm(nonEphemeralSents.join(' '))
-      let foundInUser = false
-      for (const [sid, entries] of userSentsBySession.entries()) {
-        // Check sentence-level entries first so we inspect the FULL original sentence for ephemeral/question guards
-        const sentMatches = entries.filter(en => en.norm.includes(nq))
-        if (!sentMatches.length) continue
-        // Pick the shortest matching original sentence/turn that contains the quote
-        const shortest = sentMatches.reduce((a, b) => (a.norm.length <= b.norm.length ? a : b))
-        if (EPHEMERAL_RE.test(shortest.raw)) {
-          taintedEphemeral = true
-          break
-        }
-        foundInUser = true
-        matchedSessions.add(sid)
-        source = { session_id: sid, ...(shortest.seq !== undefined && { seq: shortest.seq }), ...(shortest.at && { at: shortest.at }) }
-        if (!QUESTION_ONLY_RE.test(shortest.raw.trim()) && !QUESTION_ONLY_RE.test(q.trim())) {
-          allQuestions = false
-        }
-      }
-      if (taintedEphemeral) break
-      if (foundInUser) validQuotes += 1
-    }
-
-    if (taintedEphemeral || validQuotes === 0 || allQuestions || !source) continue
+      evidence.push(...parts)
+      return parts.length > 0
+    })
+    const source = userTurns[latest]?.source
+    if (!supported || !source) continue
     if (item.type === 'repeated_preference' && matchedSessions.size < 2) continue
 
     // Block uppercase identifiers that appear ONLY in tool/file content and NEVER in any user turn.
@@ -200,7 +194,7 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[],
       type: item.type as ExtractedKind,
       claim: item.claim.trim(),
       reason: String(item.reason ?? '').trim(),
-      evidence_quotes: quotes,
+      evidence_quotes: evidence,
       session_ids: [...matchedSessions],
       ...(typeof item.replaces === 'string' && replaceable.has(item.replaces) && { replaces: item.replaces }),
       source
