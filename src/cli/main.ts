@@ -29,7 +29,7 @@ import {
   serializeStoredSessions,
   verifyAndApplyExtracted
 } from '../store/session-extract-bridge.js'
-import { autoNews, autoStatus, runAuto, setAuto, startAuto, undoAuto } from '../store/auto-loop.js'
+import { answer, autoNews, autoStatus, runAuto, setAuto, startAuto, undoAuto } from '../store/auto-loop.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
@@ -45,7 +45,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:[], undo:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:[], undo:[], answer:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -229,7 +229,7 @@ function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo'].includes(cmd)
+  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -244,7 +244,7 @@ function main() {
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
     undo:{type:'boolean'}, remove:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
   }}))
-  requireThat(!targeted || cmd==='session' || (cmd==='setup' && !positionals.length) ||
+  requireThat(!targeted || cmd==='session' || cmd==='answer' || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   if (values.korean || values.literal) requireThat(values.current && !(values.korean && values.literal))
@@ -509,6 +509,10 @@ function main() {
     requireThat(sub === 'on' || sub === 'off' || sub === 'status' || sub === 'run')
     if (sub === 'run') return runAuto(binding)
     return sub === 'status' ? autoStatus(binding) : setAuto(sub === 'on')
+  }
+  if (cmd === 'answer') {
+    requireThat(positionals.length === 2)
+    return answer(binding,positionals[0]!,positionals[1]!)
   }
   if (cmd === 'undo') return undoAuto(binding,positionals[0]!)
   if (cmd === 'hook-config') {

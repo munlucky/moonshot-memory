@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { storeSession } from '../dist/store/sessions.js'
@@ -64,19 +64,60 @@ test('only a plain, recent rule is applied without asking, it is announced once 
   assert.ok(!raw('hook-context').stdout.includes('Use tabs.'))
 })
 
-test('a change to an approved rule waits for the user',async t => {
-  const {raw,cli,say,run} = setup(t)
+test('a plain change replaces the old rule at once, names it, and undo brings it back',async t => {
+  const {raw,cli,say,run} = setup(t), hook = () => raw('hook-context','--host','claude').stdout
   say('a',0,'Always use tabs here.')
   await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
   const [{wiki_id}] = cli('auto','status').applied
+  hook()
   say('b',0,'From now on use spaces.')
   await run(() => [item('declared_rule','Use spaces.','From now on use spaces.',{replaces:wiki_id})])
+  const text = hook()
+  assert.match(text,/Use spaces\..* \| replaces: Use tabs\./)
+  assert.ok(!/^- \[\w{8}\] Use tabs/m.test(text))
+  cli('undo',cli('auto','status').applied.at(-1).wiki_id)
   assert.ok(raw('hook-context').stdout.includes('Use tabs.') && !raw('hook-context').stdout.includes('Use spaces.'))
-  assert.equal(cli('review').items[0].category,'correction')
-  // The same holds when the model failed to name the rule it contradicts.
-  say('c',0,'Never use tabs here.')
-  await run(() => [item('declared_rule','Never use tabs.','Never use tabs here.')])
-  assert.ok(!raw('hook-context').stdout.includes('Never use tabs'))
+})
+
+test('anything unclear is asked once, two at a time, and only an answer changes it',async t => {
+  const {raw,cli,say,run} = setup(t), hook = () => raw('hook-context','--host','claude').stdout
+  const ids = text => [...text.matchAll(/^- \[([0-9a-f-]{36})\]/gm)].map(m => m[1])
+  say('a',0,'Always use tabs here.')
+  await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
+  hook()
+  say('b',0,'Never use tabs here.','claude'); say('c',0,'Not that, make banners amber.'); say('d',0,'Not that, make footers green.')
+  // The first contradicts an approved rule that the model did not name.
+  await run(() => [item('declared_rule','Never use tabs.','Never use tabs here.'),item('correction','Banners are amber.','Not that, make banners amber.'),
+    item('correction','Footers are green.','Not that, make footers green.')])
+  assert.ok(!raw('hook-context').stdout.includes('not in effect'))
+  const first = hook(), two = ids(first)
+  assert.ok(first.includes('not in effect') && two.length===2)
+  const [last] = ids(hook())
+  assert.ok(last && !two.includes(last))
+  assert.ok(!hook().includes('not in effect'),'asked once')
+  assert.ok(!raw('hook-context').stdout.includes('amber'))
+  cli('answer',two[0],'no')
+  cli('answer',two[1],'yes')
+  const now = raw('hook-context').stdout
+  assert.equal([/Never use tabs/,/amber/,/green/].filter(x => x.test(now)).length,1)
+  assert.notEqual(raw('answer','00000000-0000-4000-8000-000000000000','yes').status,0)
+})
+
+test('the hook command never changes, and follows the release that was set up last',t => {
+  const {raw,cli,say} = setup(t), home = process.env.MOONSHOT_MEMORY_HOME
+  const {command} = cli('hook-config','codex')
+  assert.ok(command.endsWith('/hook.mjs" --host codex') && !command.includes('dist'))
+  const {proposal_id:id} = JSON.parse(spawnSync(process.execPath,[entry,'propose','--json'],{cwd:join(home,'../project'),encoding:'utf8',
+    input:JSON.stringify({request_id:'r',task_id:'t',kind:'preference',basis:'user_statement',claim:'Use tabs.',evidence_ids:[]})}).stdout)
+  cli('approve',id,'--digest',cli('review',id).digest)
+  const start = () => spawnSync(process.execPath,[join(home,'hook.mjs'),'--host','codex'],{cwd:join(home,'../project'),encoding:'utf8',input:'',
+    env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1'}})
+  assert.ok(start().stdout.includes('Use tabs.'))
+  writeFileSync(join(home,'release.json'),JSON.stringify({cli:join(home,'gone.js')}))
+  const missing = start()
+  assert.deepEqual([missing.status,missing.stdout],[0,''])
+  assert.equal(cli('hook-config','codex').command,command)
+  assert.ok(start().stdout.includes('Use tabs.'))
 })
 
 test('each host sees only its own sessions, and only what is new',async t => {

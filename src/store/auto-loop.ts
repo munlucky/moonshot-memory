@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { approve, compareClaims, reject, review } from '../domain/knowledge.js'
+import { approve, compareClaims, pendingReviews, reject, review } from '../domain/knowledge.js'
 import { requireThat } from '../domain/records.js'
 import type { VerifiedKnowledge } from '../domain/session-extract.js'
 import { currentRules } from '../retrieval/standing-rules.js'
@@ -16,8 +16,9 @@ import { sessionStatus } from './sessions.js'
 const HOSTS: ExtractHost[] = ['claude','codex']
 const INTERVAL_MS = 20 * 3600_000
 const FRESH_MS = 3 * 86400_000
-type Applied = {wiki_id:string, proposal_id:string, text:string, at:string, told:boolean}
-type State = {seen:Record<string,number>, applied:Applied[]}
+type Applied = {wiki_id:string, proposal_id:string, text:string, before?:string, at:string, told:boolean}
+type Question = {proposal_id:string, asked:boolean}
+type State = {seen:Record<string,number>, applied:Applied[], questions?:Question[]}
 
 const settings = () => join(home(),'auto.json')
 const folder = (b:Binding) => join(home(),'projects',b.project_id)
@@ -58,17 +59,19 @@ export function startAuto(b:Binding, cli:string) {
   } catch { return false }
 }
 
-// Applied without asking only when the user plainly declared it, recently, and nothing else is affected.
+// Applied without asking only when the user plainly said it, recently. A plain change of a rule counts too:
+// the old text is named in the notice, and undo brings it back.
 export function certain(item:VerifiedKnowledge, now=Date.now()) {
   const age = now-Date.parse(item.source.at ?? '')
-  return item.type==='declared_rule' && !item.replaces && age>=-3600_000 && age<=FRESH_MS
+  return (item.type==='declared_rule' || (item.type==='correction' && !!item.replaces)) && age>=-3600_000 && age<=FRESH_MS
 }
 
 // The model may miss a contradiction, so an opposite statement about mostly the same words waits
 // for the user. Compare the rules themselves, without the quotes and reasons stored after them.
 const bare = (text:string) => text.replace(/ \((?:user said|사용자 원문|reason|이유): [^]*\)$/,'')
-function opposes(b:Binding, claim:string) {
+function opposes(b:Binding, claim:string, replaces?:string) {
   return withQuery(b,p=>currentRules(p).rules).some(rule=>{
+    if (rule.id===replaces) return false
     const c = compareClaims(claim,bare(rule.text))
     return c?.relation==='conflicting' && c.score>=0.6
   })
@@ -94,34 +97,65 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
       if (!Object.entries(now).some(([key,n])=>n>(seen[key] ?? 0))) continue
       const res = runHostExtraction(b,{host,only:host,seen,maxSessions:20,taskId:'auto',execHost})
       if (!res.ok) { hosts.push({host,ok:false,limit:res.limit}); continue }
-      const applied: Applied[] = []
+      const applied: Applied[] = [], questions: Question[] = []
       for (const {proposal_id,item} of res.proposals) {
-        if (!certain(item) || opposes(b,item.claim)) continue
+        if (!certain(item) || opposes(b,item.claim,item.replaces)) { questions.push({proposal_id,asked:false}); continue }
         withProject(b,p=>{
           const r = review(p,proposal_id)
-          if (r.missing.length || r.diff.before) return
+          if (r.missing.length) return
           const {wiki_id} = approve(p,proposal_id,r.digest)
-          applied.push({wiki_id,proposal_id,text:r.diff.after,at:new Date().toISOString(),told:false})
+          applied.push({wiki_id,proposal_id,text:r.diff.after,...(r.diff.before && {before:r.diff.before}),at:new Date().toISOString(),told:false})
         })
       }
       const latest = state(b)
-      save(file(b),{seen:{...latest.seen,...now},applied:[...latest.applied,...applied].slice(-200)})
+      save(file(b),{seen:{...latest.seen,...now},applied:[...latest.applied,...applied].slice(-200),
+        questions:[...(latest.questions ?? []),...questions].slice(-50)})
       hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,cost_usd:res.cost_usd})
     }
     return {ran:true,collected,hosts}
   } finally { rmSync(lock,{recursive:true,force:true}) }
 }
 
+// At most two questions at a start, each asked once. No answer means it is neither applied nor asked again.
+function questions(b:Binding, s:State) {
+  const all = s.questions ?? [], lines: string[] = [], asked = new Set<string>()
+  if (all.some(q=>!q.asked)) {
+    const open = new Map(withProject(b,p=>pendingReviews(p)).items.flatMap(i=>'diff' in i ? [[i.proposal_id,i.diff] as const] : []))
+    for (const q of all) {
+      if (q.asked || asked.size===2) continue
+      const diff = open.get(q.proposal_id)
+      if (!diff) { asked.add(q.proposal_id); continue }
+      asked.add(q.proposal_id)
+      lines.push(`- [${q.proposal_id}] ${diff.after}${diff.before ? ` | would replace: ${diff.before}` : ''}`)
+    }
+  }
+  if (lines.length) lines.unshift('Possible knowledge from earlier sessions, not in effect. After finishing the user\'s request, ask about each in one short, natural question in their language. '+
+    'Only after the user answers, run: moonmem answer ID yes, or: moonmem answer ID no. If they do not answer, drop it.')
+  return {lines,rest:all.map(q=>asked.has(q.proposal_id) ? {...q,asked:true} : q)}
+}
+
+export function answer(b:Binding, id:string, reply:string) {
+  requireThat(reply==='yes' || reply==='no')
+  const hit = (state(b).questions ?? []).filter(q=>q.asked && id.length>=8 && q.proposal_id.startsWith(id))
+  requireThat(hit.length===1,'INVALID_REFERENCE')
+  const {proposal_id} = hit[0]!
+  return withProject(b,p=>{
+    const {digest} = review(p,proposal_id)
+    return reply==='yes' ? approve(p,proposal_id,digest) : reject(p,proposal_id,digest,'사용자가 질문에 아니라고 답했다.')
+  })
+}
+
 // Said once, at the next session start. Nothing is applied silently.
 export function autoNews(b:Binding) {
   try {
     const s = state(b), fresh = s.applied.filter(a=>!a.told)
-    if (!fresh.length) return ''
-    save(file(b),{...s,applied:s.applied.map(a=>({...a,told:true}))})
-    return ['Newly remembered from earlier sessions without asking. In your first reply, tell the user in one short line per item, in their language, '+
+    const ask = questions(b,s)
+    if (!fresh.length && !ask.lines.length) return ''
+    save(file(b),{...s,applied:s.applied.map(a=>({...a,told:true})),questions:ask.rest})
+    return [...(fresh.length ? ['Newly remembered from earlier sessions without asking. In your first reply, tell the user in one short line per item, in their language, '+
       'and that saying "undo" is enough. If they want one undone, run: moonmem undo ID',
-      ...fresh.slice(-5).map(a=>`- [${a.wiki_id}] ${a.text}`),
-      ...(fresh.length>5 ? [`${fresh.length-5} more: moonmem auto status`] : [])].join('\n')
+      ...fresh.slice(-5).map(a=>`- [${a.wiki_id}] ${a.text}${a.before ? ` | replaces: ${a.before}` : ''}`),
+      ...(fresh.length>5 ? [`${fresh.length-5} more: moonmem auto status`] : [])] : []),...ask.lines].join('\n')
   } catch { return '' }
 }
 

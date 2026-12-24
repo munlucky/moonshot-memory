@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { storeSession } from '../dist/store/sessions.js'
-import { buildSessionStartHookConfig, runHostExtraction } from '../dist/store/session-extract-bridge.js'
+import { runHostExtraction } from '../dist/store/session-extract-bridge.js'
 
 const CLI = join(import.meta.dirname, '../dist/cli/main.js')
 
@@ -100,10 +100,6 @@ describe('moonmem extract CLI bridge end-to-end', () => {
   })
 
   it('generates pwsh-safe SessionStart hook configs for claude and codex via hook-config', () => {
-    const codexCfg = buildSessionStartHookConfig('codex', 'C:\\Program Files\\moonmem\\dist\\cli\\main.js')
-    assert.ok(codexCfg.command.startsWith('node '), 'command must start with node (not a quoted path) for pwsh compatibility')
-    assert.equal(codexCfg.config.hooks.SessionStart[0].hooks[0].command, 'node "C:/Program Files/moonmem/dist/cli/main.js" hook-context --host codex')
-
     const top = mkdtempSync(join(tmpdir(), 'mm-hook-cfg-'))
     try {
       const ws = join(top, 'ws'), home = join(top, 'home')
@@ -113,7 +109,7 @@ describe('moonmem extract CLI bridge end-to-end', () => {
       const out = JSON.parse(mm(ws, home, ['hook-config', 'codex', '--json']))
       assert.equal(out.host, 'codex')
       assert.ok(out.command.startsWith('node '))
-      assert.match(out.command, /hook-context --host codex$/)
+      assert.match(out.command, /^node "[^"]+\/home\/hook\.mjs" --host codex$/)
     } finally {
       rmSync(top, { recursive: true, force: true })
     }

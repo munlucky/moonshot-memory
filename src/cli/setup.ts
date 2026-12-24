@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
 import { bind, boundRoots, current, home, type Binding } from '../store/bindings.js'
 import { stage } from '../store/files.js'
+import { installLauncher } from '../store/session-extract-bridge.js'
 import {
   discoverOnboardingScope, formatOnboardingScopePreview, resolveHostHomes, writeScopeManifest,
   type HostHomeOverrides, type OnboardingScopePreview
@@ -416,6 +417,8 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
   requireThat(apply === digest,'CONFLICT',3)
   write(join(directory,digest+'.json'),JSON.stringify(entries))
   commit(changes)
+  // The session hook follows the release that was set up last.
+  if (existsSync(join(home(),'hook.mjs'))) installLauncher(entry)
   return {...result,status:'applied',digest,restore:command+' --restore '+digest,next:command+' --diagnose'}
 }
 
