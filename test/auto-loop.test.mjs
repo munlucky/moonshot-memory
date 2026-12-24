@@ -18,8 +18,10 @@ function setup(t) {
     rmSync(temp,{recursive:true,force:true,maxRetries:3})
   })
   mkdirSync(root)
+  // The tests themselves may run inside an agent, whose marks must not leak in.
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k)))
   const raw = (...args) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:'',
-    env:{...process.env,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}})
+    env:{...clean,...setup.extra,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}})
   const cli = (...args) => {
     const r = raw(...args,'--json')
     assert.equal(r.status,0,args.join(' ')+r.stdout+r.stderr)
@@ -118,6 +120,19 @@ test('the hook command never changes, and follows the release that was set up la
   assert.deepEqual([missing.status,missing.stdout],[0,''])
   assert.equal(cli('hook-config','codex').command,command)
   assert.ok(start().stdout.includes('Use tabs.'))
+})
+
+test('an unattended run does not use up a notice',async t => {
+  const {raw,say,run} = setup(t), start = (host,extra) => { setup.extra = extra; const {stdout} = raw('hook-context','--host',host); setup.extra = {}; return stdout.includes('Newly remembered') }
+  t.after(() => { setup.extra = {} })
+  say('a',0,'Always use tabs here.')
+  await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
+  for (const extra of [{CLAUDE_CODE_SESSION_ATTENDED:'0'},{CLAUDE_CODE_ENTRYPOINT:'sdk-cli'}]) assert.equal(start('claude',extra),false)
+  assert.equal(start('codex',{CLAUDECODE:'1'}),false)
+  assert.deepEqual([start('codex',{}),start('claude',{CLAUDE_CODE_SESSION_ATTENDED:'1'}),start('claude',{}),start('codex',{})],[true,true,false,false])
+  say('b',0,'Always sort imports.')
+  await run(() => [item('declared_rule','Sort imports.','Always sort imports.')])
+  assert.deepEqual([1,2,3,4].map(() => start('codex',{})),[true,true,true,false])
 })
 
 test('the goal of a piece of work never becomes a standing rule by itself',async t => {

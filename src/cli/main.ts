@@ -500,7 +500,7 @@ function main() {
     const known = [work, formatHookContext(bullets.slice(0, count), bullets.slice(count),
       room)].filter(Boolean).join('\n\n')
     // Only a real host start tells the user and starts background work. A manual look changes nothing.
-    const text = values.host ? [known, autoNews(binding)].filter(Boolean).join('\n\n') : known
+    const text = values.host ? [known, autoNews(binding,values.host)].filter(Boolean).join('\n\n') : known
     if (values.host) startAuto(binding,process.argv[1]!)
     return values.json ? {count, lessons, text} : text
   }

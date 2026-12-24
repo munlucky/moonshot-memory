@@ -16,8 +16,8 @@ import { sessionStatus } from './sessions.js'
 const HOSTS: ExtractHost[] = ['claude','codex']
 const INTERVAL_MS = 20 * 3600_000
 const FRESH_MS = 3 * 86400_000
-type Applied = {wiki_id:string, proposal_id:string, text:string, before?:string, at:string, told:boolean}
-type Question = {proposal_id:string, asked:boolean}
+type Applied = {wiki_id:string, proposal_id:string, text:string, before?:string, at:string, told:boolean, shown?:number}
+type Question = {proposal_id:string, asked:boolean, shown?:number}
 type State = {seen:Record<string,number>, applied:Applied[], questions?:Question[]}
 
 const settings = () => join(home(),'auto.json')
@@ -120,27 +120,38 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
   } finally { rmSync(lock,{recursive:true,force:true}) }
 }
 
+// An unattended run must not use up what is said only once. Claude Code marks such runs. Codex does not,
+// so there an item is retired after three starts, and at once never. A Codex started by another agent is unattended.
+type Reader = 'person'|'maybe'|'nobody'
+export function reader(host:string|undefined, env:NodeJS.ProcessEnv = process.env): Reader {
+  if (host==='codex') return env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT ? 'nobody' : 'maybe'
+  return env.CLAUDE_CODE_SESSION_ATTENDED==='0' || env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-') ? 'nobody' : 'person'
+}
+const MAYBE_LIMIT = 3
+const retire = (who:Reader, shown=0) => who==='person' || shown+1>=MAYBE_LIMIT
+
 // At most two questions at a start, each asked once. No answer means it is neither applied nor asked again.
-function questions(b:Binding, s:State) {
-  const all = s.questions ?? [], lines: string[] = [], asked = new Set<string>()
+function questions(b:Binding, s:State, who:Reader) {
+  const all = s.questions ?? [], lines: string[] = [], asked = new Set<string>(), gone = new Set<string>()
   if (all.some(q=>!q.asked)) {
     const open = new Map(withProject(b,p=>pendingReviews(p)).items.flatMap(i=>'diff' in i ? [[i.proposal_id,i.diff] as const] : []))
     for (const q of all) {
       if (q.asked || asked.size===2) continue
       const diff = open.get(q.proposal_id)
-      if (!diff) { asked.add(q.proposal_id); continue }
+      if (!diff) { gone.add(q.proposal_id); continue }
       asked.add(q.proposal_id)
       lines.push(`- [${q.proposal_id}] ${diff.after}${diff.before ? ` | would replace: ${diff.before}` : ''}`)
     }
   }
   if (lines.length) lines.unshift('Possible knowledge from earlier sessions, not in effect. After finishing the user\'s request, ask about each in one short, natural question in their language. '+
     'Only after the user answers, run: moonmem answer ID yes, or: moonmem answer ID no. If they do not answer, drop it.')
-  return {lines,rest:all.map(q=>asked.has(q.proposal_id) ? {...q,asked:true} : q)}
+  return {lines,rest:all.map(q=>gone.has(q.proposal_id) ? {...q,asked:true}
+    : asked.has(q.proposal_id) ? {...q,shown:(q.shown ?? 0)+1,asked:retire(who,q.shown)} : q)}
 }
 
 export function answer(b:Binding, id:string, reply:string) {
   requireThat(reply==='yes' || reply==='no')
-  const hit = (state(b).questions ?? []).filter(q=>q.asked && id.length>=8 && q.proposal_id.startsWith(id))
+  const hit = (state(b).questions ?? []).filter(q=>(q.asked || q.shown) && id.length>=8 && q.proposal_id.startsWith(id))
   requireThat(hit.length===1,'INVALID_REFERENCE')
   const {proposal_id} = hit[0]!
   return withProject(b,p=>{
@@ -150,12 +161,14 @@ export function answer(b:Binding, id:string, reply:string) {
 }
 
 // Said once, at the next session start. Nothing is applied silently.
-export function autoNews(b:Binding) {
+export function autoNews(b:Binding, host?:string) {
   try {
+    const who = reader(host)
+    if (who==='nobody') return ''
     const s = state(b), fresh = s.applied.filter(a=>!a.told)
-    const ask = questions(b,s)
+    const ask = questions(b,s,who)
     if (!fresh.length && !ask.lines.length) return ''
-    save(file(b),{...s,applied:s.applied.map(a=>({...a,told:true})),questions:ask.rest})
+    save(file(b),{...s,applied:s.applied.map(a=>a.told ? a : {...a,shown:(a.shown ?? 0)+1,told:retire(who,a.shown)}),questions:ask.rest})
     return [...(fresh.length ? ['Newly remembered from earlier sessions without asking. In your first reply, tell the user in one short line per item, in their language, '+
       'and that saying "undo" is enough. If they want one undone, run: moonmem undo ID',
       ...fresh.slice(-5).map(a=>`- [${a.wiki_id}] ${a.text}${a.before ? ` | replaces: ${a.before}` : ''}`),
