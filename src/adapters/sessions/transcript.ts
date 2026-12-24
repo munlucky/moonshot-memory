@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path'
 import { Fault, hash, inputDigest, requireThat } from '../../domain/records.js'
 import { localKey, safeMetadata, tool, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import { canCollectSibling, classifyPathAttribution, inside, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
+import { excludedFolder } from '../../store/auto-loop.js'
 import { fullObjectId } from '../git/checkout.js'
 
 export type Row=Record<string,unknown>
@@ -30,6 +31,9 @@ export function faultAttribution(error?:Fault) {
 }
 export function checkRoot(binding:Binding,cwd:unknown,commit?:unknown,accepted?:ReadonlySet<string>) {
   const reason=classifyPathAttribution(binding,cwd)
+  // A different checkout can otherwise collect an excluded sibling or deleted folder.
+  if (reason!=='MATCHED' && typeof cwd==='string' && isAbsolute(cwd) && excludedFolder(normalizeAttributionPath(cwd)))
+    throw new Fault('PROJECT_MISMATCH')
   if (typeof cwd==='string' && (reason==='MATCHED' || canCollectSibling(binding,cwd,reason))) return cwd
   const err=new Fault(reason)
   if (typeof cwd==='string' && cwd.length) {

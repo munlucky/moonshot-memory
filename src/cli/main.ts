@@ -29,7 +29,8 @@ import {
   serializeStoredSessions,
   verifyAndApplyExtracted
 } from '../store/session-extract-bridge.js'
-import { answer, autoNews, autoStatus, runAuto, setAuto, startAuto, undoAuto } from '../store/auto-loop.js'
+import { answer, autoNews, startAuto, undoAuto } from '../store/auto-loop.js'
+import { autoCommand, hookBinding, pauseByUser } from './auto-project.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
@@ -37,6 +38,7 @@ import { rebuildSessions, transaction } from '../store/session-index.js'
 const isRecallMode = (arg:string) => ['--korean','--literal'].includes(arg.split('=',1)[0]!)
 const [cmd, ...args] = process.argv.slice(2)
 const allowed: Record<string, string[]> = {
+    install:['yes','dry-run'], uninstall:['yes','dry-run'],
     session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','target','root','dry-run','diagnose','summary','quiet'],
     history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run','interactive'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
     check:['host','event','session','topic','task','watch','watch-imports','python-executable','environment','label'],
@@ -238,19 +240,21 @@ function main() {
     ids:{type:'string'}, to:{type:'string'}, 'dry-run':{type:'boolean'},
     remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
     run:{type:'string'}, confirm:{type:'string'},
-    json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
+    yes:{type:'boolean'}, json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
     watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
     'python-executable':{type:'string',multiple:true},
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
     undo:{type:'boolean'}, remove:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
   }}))
-  requireThat(!targeted || cmd==='session' || cmd==='answer' || (cmd==='setup' && !positionals.length) ||
+  requireThat(!targeted || cmd==='session' || cmd==='answer' || cmd==='auto' || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   if (values.korean || values.literal) requireThat(values.current && !(values.korean && values.literal))
   requireThat(!values.quiet || values.summary)
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
+  if (cmd==='install' || cmd==='uninstall') return import('./install.js').then(api=>api.installCommand(cmd,values))
+  if (cmd==='auto') return autoCommand(positionals)
   if (cmd === 'setup') {
     if (positionals.length) {
       requireThat(!values.interactive)
@@ -269,7 +273,7 @@ function main() {
     const binding = trace.measure('binding', () => bind(root, project))
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
-  const binding = trace.measure('binding', () => current(cmd==='hook-context' && !!values.host))
+  const binding = trace.measure('binding', () => cmd==='hook-context' && values.host ? hookBinding() : current())
   async function showSummary() {
     const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
     const {buildHeldFingerprint,decideAlert,deliverAlert,loadAlertWatermark}=await import('../adapters/sessions/alert-watermark.js')
@@ -364,7 +368,7 @@ function main() {
           const {inspectSchedule}=await import('../adapters/sessions/schedule.js')
           return {...report,schedule:{...report.schedule,...inspectSchedule(binding)}}
         })
-        if (id==='pause') return import('../adapters/sessions/sync.js').then(({pauseSync})=>pauseSync(binding))
+        if (id==='pause') return pauseByUser(binding)
         return import('../adapters/sessions/sync.js').then(({disableSync})=>disableSync(binding))
       }
       requireThat(positionals.length===1 && values.source && limit===undefined && digest===undefined &&
@@ -504,12 +508,6 @@ function main() {
     if (values.host) startAuto(binding,process.argv[1]!)
     return values.json ? {count, lessons, text} : text
   }
-  if (cmd === 'auto') {
-    const sub = positionals[0]
-    requireThat(sub === 'on' || sub === 'off' || sub === 'status' || sub === 'run')
-    if (sub === 'run') return runAuto(binding)
-    return sub === 'status' ? autoStatus(binding) : setAuto(sub === 'on')
-  }
   if (cmd === 'answer') {
     requireThat(positionals.length === 2)
     return answer(binding,positionals[0]!,positionals[1]!)
@@ -608,15 +606,15 @@ try {
     const out = await main()
     if (out !== undefined) console.log(typeof out === 'string' ? out : JSON.stringify(out))
   }
-  trace.finish(process.exitCode ? 'error' : 'ok')
+  if (cmd!=='install' && cmd!=='uninstall') trace.finish(process.exitCode ? 'error' : 'ok')
 } catch (error) {
   const fault = error instanceof Fault ? error : error instanceof SyntaxError ||
     String((error as NodeJS.ErrnoException).code).startsWith('ERR_PARSE_ARGS')
     ? new Fault('INVALID_INPUT') : new Fault('STORE_ERROR', 4)
   // A user-level hook also runs in folders without a binding. There it adds nothing and never fails the session.
-  if (process.argv[2] === 'hook-context' && args.includes('--host')) process.exit(0)
+  if (cmd==='hook-context' && args.some(arg=>arg==='--host' || arg.startsWith('--host='))) process.exit(0)
   process.exitCode = fault.exit
-  trace.finish('error')
+  if (cmd!=='install' && cmd!=='uninstall') trace.finish('error')
   if (process.argv[2] === 'serve') process.exit(fault.exit)
   if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({code:fault.code,retryable:true}))
   else console.log(JSON.stringify({code:fault.code, record_id:fault.record_id,

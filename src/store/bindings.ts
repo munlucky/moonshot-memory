@@ -26,6 +26,7 @@ function load() {
   return result.data
 }
 export const boundRoots = () => load().map(({root,binding_id})=>({root,binding_id}))
+export const registeredBindings = () => load()
 const same = (a:string,b:string) => relative(a,b)===''
 const hasGit = (root:string) => existsSync(join(root,'.git'))
 

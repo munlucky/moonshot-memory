@@ -12,15 +12,27 @@ Node.js 24에서 프로젝트별 검사 결과, 독립 인계와 승인한 지�
 
 ## 설치와 시작
 
-[라이프사이클 검증 결과](research/lifecycle-acceptance.ko.md)에서 격리 설치, 수동 단계 비교, 합성 회계와 실환경 미검증 항목을 확인할 수 있다.
+```text
+moonmem install
+```
 
-실사용은 [검증한 main의 버전별 설치·복원과 여섯 프로젝트 이력 선별](docs/sot/ROLLOUT.md)을 따른다. 아래는 개발용 설치 예시다.
+감지한 에이전트와 바뀔 파일, 읽을 세션 폴더를 확인하고 한 번 동의한다. Codex는 `/hooks`에서 SessionStart 훅을 한 번 승인한다. 충돌한 에이전트는 건너뛴다. 문제를 해결한 뒤 같은 명령을 다시 실행해도 된다.
 
-소스 루트에서 `npm ci`, `npm run build`, `npm pack` 순으로 배포 파일을 만든다. 별도 설치 폴더에서 `npm install --offline --no-audit <tgz의 절대 경로>`로 설치한다. 실행 파일은 해당 폴더의 `node_modules/.bin/moonmem`이다. Windows에서는 `moonmem.cmd`를 쓴다. 이 폴더를 PATH에 넣었다면 작업할 프로젝트 루트에서 다음처럼 시작한다.
+현재 Git 프로젝트를 등록한다. 다른 Git 프로젝트도 Codex나 Claude Code에서 세션을 시작하면 자동으로 등록한다. 약 하루 한 번 뒤에서 새 대화를 읽는다. Claude 대화는 Claude로만, Codex 대화는 Codex로만 보내며 내 사용량에서 차감된다. Qwen은 로컬에만 저장한다. AGY는 대화별 승인이 필요하다.
+
+- `moonmem auto status`로 동의와 제외 목록을 본다. `moonmem auto off`로 자동 등록과 백그라운드 실행을 끈다.
+- `moonmem auto exclude <폴더>`로 하위 폴더까지 제외한다. `moonmem auto include <폴더>`는 제외로 멈춘 수집만 재개한다.
+- `moonmem uninstall`로 설정을 제거한다. 기억과 세션은 `~/.moonshot-memory` 또는 지정한 `MOONSHOT_MEMORY_HOME`에 남는다.
+
+설치와 제거 모두 `--dry-run`으로 미리 보고 `--json`으로 결과를 받을 수 있다. 터미널 없이 적용하려면 `--yes`를 붙인다.
+
+### 실행 파일 준비와 개발 예시
+
+[버전별 패키지 설치](docs/sot/ROLLOUT.md) 후 `moonmem`을 PATH에 넣는다. Windows에서는 `moonmem.cmd`를 쓴다. 개발용 패키지는 소스 루트에서 `npm ci`, `npm run build`, `npm pack` 순서로 만든다. 별도 폴더에서 `npm install --offline --no-audit <tgz의 절대 경로>`로 설치한다. 실행 파일은 `node_modules/.bin/moonmem`이다.
+
+[라이프사이클 검증 결과](research/lifecycle-acceptance.ko.md)에서 실환경 미검증 항목을 확인할 수 있다.
 
 ```text
-moonmem setup
-moonmem bind
 moonmem doctor
 moonmem check --task T1 --watch cache.cjs -- node test.cjs
 moonmem resume --task T1
@@ -59,7 +71,9 @@ moonmem check --task T1 --watch main.py --watch-imports --python-executable $pyt
 - `issues`는 사유별 실행 전후 최대 발생 횟수다. 예를 들어 `missing`은 누락, `ambiguous`는 후보 충돌, `dynamic`은 동적 참조, `blocked`는 보호 경로, `unstable`은 읽기나 실행 전후 상태 불일치를 뜻한다. 링크·중첩 checkout·프로젝트 밖 경로, 조건부 호출, 파싱 실패나 탐색 한도 초과도 불완전한 범위다. 한도는 256파일, 깊이 32, 파일당 1 MiB, 총 8 MiB, 참조 4096개다. 불완전하면 파일 해시를 저장하지 않고 파일 비교는 `unknown`이다.
 - `outside`는 탐색에서 제외한 내장 모듈과 외부 패키지 참조 수다. 패키지처럼 보이는 별칭, tsconfig 경로 매핑, 실행 중 읽는 임의 파일은 놓칠 수 있다. 이후 비교는 저장된 파일만 해시하므로 주석 변경도 감지하지만 새로 생긴 우선순위 후보는 감지하지 못한다.
 
-`moonmem setup`은 네 호스트의 설정을 읽고 각각 다음 명령을 보여 준다(비대화형·`--json` 계약 유지). 처음 설정할 때는 프로젝트 루트에서 `moonmem setup --interactive` 대화형 마법사를 사용할 수 있다. 대화형 설정은 감지된 호스트(Codex, Claude Code, Qwen Code, AGY) 상태를 확인하고 선택적 MCP·지침 설정 적용, 프로젝트 바인딩(`bind`), 감지된 Codex·Claude Code·Qwen Code의 수집 가능 경로 읽기 전용 탐색 및 미리보기(수집할 호스트, 대상 프로젝트, 프로젝트 필터링 전 파일 수·용량, 수집 제외 대상·사유, 저장 위치, MCP 전달 범위)를 순서대로 진행한다. 사용자가 명시적으로 동의하면 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/scope-<binding_id>.json`에 범위 파일을 생성하고 기존 `session sync start`로 최초 1회 실행을 연계한다(Windows에서는 자정 예약 등록을 선택적으로 안내). AGY(Antigravity)는 대화별 명시 승인 경계를 유지하기 위해 자동 수집 범위에 포함하지 않는다. 범위·거절·메모리 상태 파일은 모두 `<MOONSHOT_MEMORY_HOME>` 아래에만 기록하며 사용자 Git 저장소 루트(`binding.root`)에는 어떤 파일도 생성하지 않는다.
+### 프로젝트 하나만 직접 설정하기
+
+`moonmem setup`은 호스트별 설정을 진단한다. `moonmem setup --interactive`는 호스트 설정, 등록과 첫 수집을 단계별로 묻는다. Windows 자정 예약도 따로 선택할 수 있다.
 
 적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree는 세션 시작 훅이나 MCP에서 소속이 확인되면 자동 등록한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.
 
@@ -69,7 +83,7 @@ moonmem check --task T1 --watch main.py --watch-imports --python-executable $pyt
 
 Git 루트를 찾지 못하면 현재 폴더를 등록할지 먼저 묻는다. 기존 예약이 일시중지 상태면 마법사에서 재개 여부를 별도로 확인한다. 거절하면 중지 상태를 유지한다. 예약 범위를 바꾸려면 먼저 기존 예약을 해제한다.
 
-Moonmem은 세션 수집과 후보 생성을 로컬에서 처리한다. MCP 조회 결과는 연결한 호스트로 전달되며, 호스트 설정에 따라 외부 모델로 전송될 수 있다.
+수동 동기화는 로컬에서 처리한다. 자동 추출은 해당 에이전트의 모델을 쓴다. MCP 조회 결과는 연결한 호스트로 전달되며, 호스트 설정에 따라 외부 모델로 전송될 수 있다.
 
 ## 세션과 검토
 
@@ -80,7 +94,7 @@ Moonmem은 세션 수집과 후보 생성을 로컬에서 처리한다. MCP 조�
 
 검토 후보는 프로젝트별 후보 ID로 구분한다. 최근 동기화에서 신규 후보가 0건이어도 아직 전달하지 않은 후보가 있으면 알린다. 조치가 필요한 보류 항목은 바인딩별로 구분한다.
 
-첫 수집은 `moonmem session sync start --source <범위 파일> --dry-run`으로 범위를 확인한 뒤 같은 명령의 `--dry-run`을 `--apply <digest>`로 바꿔 실행한다. `moonmem session sync status`에서 수집과 파생 결과를 따로 확인한다. [Windows 자정 예약과 중지·복구](docs/sot/ROLLOUT.md)는 별도로 선택한다.
+첫 수집을 직접 실행하려면 `moonmem session sync start --source <범위 파일> --dry-run`으로 범위를 확인한 뒤 같은 명령의 `--dry-run`을 `--apply <digest>`로 바꿔 실행한다. `moonmem session sync status`에서 수집과 파생 결과를 따로 확인한다. [Windows 자정 예약과 중지·복구](docs/sot/ROLLOUT.md)는 별도로 선택한다.
 
 다음 턴이 진행 중일 때는 원본이 회전하거나 사라지기 전에 등록된 프로젝트에서 아래 명령을 직접 실행할 수 있다.
 
@@ -229,7 +243,7 @@ moonmem setup claude
 
 `moonmem setup claude|codex`를 적용하면 SessionStart 훅도 사용자 설정(`~/.claude/settings.json`, `~/.codex/hooks.json`)에 등록한다. 기존 훅은 그대로 두고 맨 뒤에 추가한다. Codex는 승인한 훅만 실행하므로 Codex에서 `/hooks`를 열어 한 번 승인한다. 훅은 메모리 홈의 `hook.mjs`를 부르고, 이 파일이 현재 설치본을 찾아 실행한다. 설치본을 바꿔도 훅 명령이 같아 Codex에서 다시 승인할 필요가 없다. 직접 넣으려면 `moonmem hook-config claude|codex`의 출력을 쓴다. 이 훅은 세션 시작, 재개, 초기화, 압축 때 승인한 지식을 넣는다. 프로젝트를 확인할 수 없는 폴더에서는 아무것도 출력하지 않는다. 호스트의 길이 한도를 넘는 항목은 줄이지 않고 남은 수와 `memory_recall` 안내를 적는다. 저장소의 SOT와 다르면 SOT를 따르고 사용자에게 알리게 한다.
 
-`moonmem auto on`을 실행하면 등록한 모든 프로젝트에서 세션을 시작할 때 뒤에서 약 하루 한 번 새 대화를 수집하고 추출한다. 기본은 꺼짐이다. Claude 세션은 Claude로, Codex 세션은 Codex로만 보내고 그 밖의 호스트 세션은 보내지 않는다. 이미 읽은 부분은 다시 보내지 않는다. 사용자가 최근 3일 안에 분명히 말한 규칙은 사용자 원문과 함께 바로 적용한다. 기존 규칙을 분명히 바꾼 말이면 그 규칙을 대체한다. 자동으로 적용한 것은 다음 세션에서 바뀐 옛 문안과 함께 한 번 알린다. 그 밖의 것은 적용하지 않고, 14일 안에 한 말이면 다음 세션에서 두 건까지 한 번만 묻는다. 더 오래된 말은 묻지 않고 `moonmem review`에서만 보인다. 모든 항목에는 짧은 사용자 원문이 함께 붙는다. 대답은 `moonmem answer <ID> yes|no`로 처리되며, 답하지 않으면 적용하지도 다시 묻지도 않는다. `moonmem undo <ID>`로 되돌리면 다시 적용하지 않는다. `moonmem auto status`로 확인하고 `moonmem auto off`로 끈다.
+`moonmem auto on`을 실행하면 등록한 모든 프로젝트에서 세션을 시작할 때 뒤에서 약 하루 한 번 새 대화를 수집하고 추출한다. `install`에 동의하면 자동으로 켜진다. Claude 세션은 Claude로, Codex 세션은 Codex로만 보내고 그 밖의 호스트 세션은 보내지 않는다. 이미 읽은 부분은 다시 보내지 않는다. 사용자가 최근 3일 안에 분명히 말한 규칙은 사용자 원문과 함께 바로 적용한다. 기존 규칙을 분명히 바꾼 말이면 그 규칙을 대체한다. 자동으로 적용한 것은 다음 세션에서 바뀐 옛 문안과 함께 한 번 알린다. 그 밖의 것은 적용하지 않고, 14일 안에 한 말이면 다음 세션에서 두 건까지 한 번만 묻는다. 더 오래된 말은 묻지 않고 `moonmem review`에서만 보인다. 모든 항목에는 짧은 사용자 원문이 함께 붙는다. 대답은 `moonmem answer <ID> yes|no`로 처리되며, 답하지 않으면 적용하지도 다시 묻지도 않는다. `moonmem undo <ID>`로 되돌리면 다시 적용하지 않는다. `moonmem auto status`로 확인하고 `moonmem auto off`로 끈다.
 
 ### 작업마다 목표와 계획 이어 가기
 
@@ -323,7 +337,9 @@ moonmem import --from <공유루트> --trust <수신검토값>
 
 ## 제거, 예약 해제, 설정 복원 및 롤백
 
-패키지를 제거하거나 이전 버전으로 되돌릴 때는 아래 순서대로 예약·호스트 설정·PATH를 먼저 복원한다.
+`moonmem uninstall`은 자동 실행을 끄고 이 설치본이 등록한 Windows 예약을 해제한다. 호스트의 다른 설정은 보존한다. 사용자가 바꾼 항목은 남기고 경로를 알린다. 패키지와 PATH는 그대로 둔다.
+
+아래는 개별 설정을 복원하거나 이전 버전으로 돌아갈 때 쓰는 절차다.
 
 1. **자동 동기화 예약 해제**: 등록한 프로젝트 루트에서 미리보기 후 OS 작업 스케줄러 예약을 해제하고 진단으로 확인한다. `pause`나 `disable`만으로는 OS 예약 작업이 남을 수 있으므로 설치본·범위 변경이나 제거 전에 예약을 먼저 해제한다.
 

@@ -82,7 +82,7 @@ const PROPOSE_RULE = 'Before ending a turn, check whether the user stated a rule
   'If so, call memory_propose once for each such rule with basis user_statement, quoting their sentence in its original language, ' +
   'even when the task itself is done. One-off instructions for the current change are not rules.'
 
-function hostGuide(host:string) {
+export function hostGuide(host:string) {
   const guide = reuseGuide(host==='qwen')
   return host==='claude' || host==='codex' ? guide.replace('<!-- moonmem:start -->\n','<!-- moonmem:start -->\n'+PROPOSE_RULE+'\n') : guide
 }
@@ -94,7 +94,7 @@ const previousGuides = {
   '0dfc409': previous0dfc409
 }
 
-function paths(host: string, overrides?: HostHomeOverrides) {
+export function paths(host: string, overrides?: HostHomeOverrides) {
   const homes = resolveHostHomes(overrides)
   const targets: Record<string,string[]> = {
     codex:[join(homes.codexHome,'config.toml'),join(homes.codexHome,'AGENTS.md')],
@@ -107,7 +107,7 @@ function paths(host: string, overrides?: HostHomeOverrides) {
   return {files:targets[host]!,hookFile:hooks[host]}
 }
 
-function read(file:string) {
+export function read(file:string) {
   const stat = lstatSync(file,{throwIfNoEntry:false})
   if (!stat) return null
   requireThat(stat.isFile(),'CONFLICT',3)
@@ -211,7 +211,7 @@ function moved(host:string, file:string, before:string|null, args:string[]):Chan
 }
 
 // A bound project can pin Codex to one release in its own config, which overrides the user entry.
-const projectConfig = (root:string) => join(root,'.codex','config.toml')
+export const projectConfig = (root:string) => join(root,'.codex','config.toml')
 function pins(entry:string):Change[] {
   let roots:ReturnType<typeof boundRoots>
   try { roots = boundRoots() } catch { return [] }
@@ -228,7 +228,7 @@ function pins(entry:string):Change[] {
   })
 }
 
-function configure(host:string, file:string, before:string|null, args:string[]):Change|undefined {
+export function configure(host:string, file:string, before:string|null, args:string[]):Change|undefined {
   const text = before ?? ''
   const command = process.execPath
   const env = {MOONSHOT_MEMORY_HOME:home()}
@@ -308,7 +308,8 @@ function guide(file:string, before:string|null, instructions:string):Change|unde
   }
 }
 
-const signature = (text:string|null) => inputDigest('setup-file',text)
+export const signature = (text:string|null) => inputDigest('setup-file',text)
+export type SetupReceipt = ReturnType<typeof receipt>
 function receipt({file,before,after,upgrade}:Change) {
   if (upgrade!==undefined) return {file,before:signature(before),after:signature(after),created:false,
     start:upgrade.start,length:upgrade.length,previous:upgrade.previous}
@@ -325,7 +326,7 @@ function write(file:string, data:string|null) {
   renameSync(stage(file,data),file)
 }
 
-function commit(changes:Change[]) {
+export function commit(changes:Change[]) {
   const done:Change[] = []
   try {
     for (const change of changes) {
@@ -341,7 +342,7 @@ function commit(changes:Change[]) {
   }
 }
 
-const CODEX_APPROVAL = 'Codex는 승인한 훅만 실행합니다. Codex에서 /hooks를 열어 SessionStart 훅을 한 번 승인하세요.'
+export const CODEX_APPROVAL = 'Codex는 승인한 훅만 실행합니다. Codex에서 /hooks를 열어 SessionStart 훅을 한 번 승인하세요.'
 
 type SetupOptions={apply?:string,restore?:string,diagnose?:boolean,'dry-run'?:boolean}
 
@@ -502,7 +503,7 @@ export type InteractiveSetupResult = {
   }
 }
 
-function parseYesNo(answer: string | undefined): boolean {
+export function parseYesNo(answer: string | undefined): boolean {
   if (!answer) return false
   const normalized = answer.trim().toLowerCase()
   return normalized === 'y' || normalized === 'yes' || normalized === '예' || normalized === '네'

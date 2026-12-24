@@ -23,6 +23,10 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 ## 사용자 범위 직접 설정
 
+`moonmem install`은 감지한 호스트마다 아래 미리보기와 적용을 실행한다. Codex와 Claude Code의 세션 시작 훅에서만 새 Git 프로젝트를 등록한다. Codex는 `/hooks`에서 한 번 승인한다.
+
+`moonmem uninstall`은 설치 기록이 있는 MCP 항목, 지침 블록과 SessionStart 훅을 현재 파일에서 제거한다. 프로젝트별 Codex 고정 경로는 setup이 바꾼 부분만 되돌린다. 다른 설정은 다시 직렬화하지 않는다. 수정한 항목은 남기고 경로와 종류를 알린다. 설치 때 만든 파일만 비어 있으면 지운다. `setup --restore`의 파일 전체 대조는 유지한다.
+
 `moonmem setup HOST`는 기본 미리보기다. `--dry-run`도 같다. 파일별 변경과 digest를 확인한 뒤 `--apply DIGEST`로 적용한다. 기존 동명 서버 정의가 다르면 conflict다. 같은 상위 폴더의 다른 커밋 설치본을 가리키는 것만 다르면 upgrade로 표시하고 커밋 부분만 바꾼다. codex는 등록한 프로젝트의 .codex/config.toml이 해당 바인딩을 옛 설치본에 고정한 경우도 upgrade 파일로 함께 보여 주고 바꾼다. `--diagnose`는 설정과 지침 일치 여부만 확인한다. 실제 호출은 아래 절차로 별도 확인한다.
 
 지침에 관리 표지가 없으면 추가한다. [0616f38 블록](../../research/retrieval-baseline.md) 또는 0dfc409, f205dc7, 613ae5a(Claude·Codex) 관리 블록이 독립된 줄에서 시작하고 끝나며 내부 LF와 공백까지 정확히 일치하는 한 건이면 upgrade로 표시한다. 0dfc409에서 선택 등록했던 동일 진입점의 `--episodes-v1` 서버 설정도 기본 `serve`(Qwen은 `serve --qwen`)로 upgrade·복원한다. 현행 블록과 서버 설정 한 건은 matched다. 편집·중복·불완전한 블록이나 다른 진입점·누락된 `--qwen`은 conflict로 두 파일 모두 보존한다. `--restore DIGEST`는 적용 당시 digest로 추가분을 제거하거나 이전 블록·설정을 복원한다. 적용 후 편집한 파일은 충돌로 보호한다. 데이터 홈 setup/에 복원용 위치와 해시, 교체 시 이전 버전 표지(`f205dc7`, `0616f38`, `0dfc409`, `0dfc409-episodes-v1`)만 기록하며 사용자 설정 본문은 복사하지 않는다.
@@ -197,7 +201,7 @@ P2에서는 명시적으로 선택한 파일을 읽는다. [표본 결과와 보
 
 ### 네 호스트의 수동 실행과 선택 예약
 
-- Codex·Claude·Qwen·AGY 모두 범위 파일을 `moonmem session sync enable --source <범위 파일> --dry-run`으로 검토하고 `--apply <digest>`로 수집 범위만 승인한다. 기본은 등록 루트에서 `moonmem session sync run`을 수동으로 한 번 실행하는 것이다. 앞의 세 호스트는 승인 범위의 새 파일과 완결 턴을, AGY는 승인한 대화의 공개 발화를 처리한다. 첫 수집까지 함께 승인하려면 enable 대신 start로 미리보고 적용한다. 별도 동의한 [자정 예약](ROLLOUT.md)도 같은 프로젝트에서 같은 수집 함수를 한 번 호출한다. 상주 데몬이나 Stop Hook을 설치하지 않는다.
+- Codex·Claude·Qwen·AGY 모두 범위 파일을 `moonmem session sync enable --source <범위 파일> --dry-run`으로 검토하고 `--apply <digest>`로 수집 범위만 승인한다. 자동 실행을 쓰지 않을 때는 등록 루트에서 `moonmem session sync run`을 수동으로 한 번 실행하는 것이다. 앞의 세 호스트는 승인 범위의 새 파일과 완결 턴을, AGY는 승인한 대화의 공개 발화를 처리한다. 첫 수집까지 함께 승인하려면 enable 대신 start로 미리보고 적용한다. 별도 동의한 [자정 예약](ROLLOUT.md)도 같은 프로젝트에서 같은 수집 함수를 한 번 호출한다. 상주 데몬이나 Stop Hook을 설치하지 않는다.
 - `session sync status`는 출처별 활성 여부, 마지막 성공 시각, 보류·부분 건수를 경로·원문·원래 ID 없이 보여 준다. `pause`와 `disable` 후 `run`은 쓰기 0건으로 거부한다. 승인 후 범위 파일을 수정·확장하면 `SCOPE_CHANGED`로 차단하고 새 `enable --dry-run`/`--apply`를 요구한다.
 - Codex·Claude·Qwen의 일반 JSONL 추가는 확정 바이트 오프셋, 직전 4 KiB 해시, 파서 문맥을 대조해 추가 바이트만 읽고 읽은 바이트와 소요 시간을 계측한다. `.jsonl.zst`와 agy에는 JSONL 바이트 오프셋을 적용하지 않는다. agy 두 출처 모두 `append_only=NOT_VERIFIED`, `full_reconcile=ENABLED`, `incremental_offset=DISABLED`다. Claude와 Qwen에서 assistant 종료 뒤에 도착한 이미지 단독 사용자 턴은 `terminal_turn`을 미완료로 되돌려 후속 완료 신호 전까지 보류한다.
 

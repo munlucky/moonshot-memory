@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { approve, compareClaims, pendingReviews, reject, review } from '../domain/knowledge.js'
 import { requireThat } from '../domain/records.js'
 import type { VerifiedKnowledge } from '../domain/session-extract.js'
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
-import { home, type Binding } from './bindings.js'
+import { home, inside, type Binding } from './bindings.js'
 import { withQuery } from './recall-index.js'
 import { stage } from './files.js'
 import { withProject } from './project.js'
@@ -34,18 +34,37 @@ function save(path:string, value:unknown) {
 }
 const state = (b:Binding) => load<State>(file(b),{seen:{},applied:[]})
 
-export const autoOn = () => load<{on?:boolean}>(settings(),{}).on===true
-export function setAuto(on:boolean) {
-  save(settings(),{on})
-  return {auto:on,applies_to:'all bound projects',sends:'each host sends its own new sessions to its own model, about once a day'}
+export function autoSettings() {
+  let data
+  try { data=JSON.parse(readFileSync(settings(),'utf8')) }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code!=='ENOENT') throw e
+    data={on:false}
+  }
+  const excluded:string[]=data.excluded ?? [], paused:string[]=data.paused ?? []
+  requireThat(typeof data.on==='boolean' && Array.isArray(excluded) &&
+    excluded.every(p=>typeof p==='string' && isAbsolute(p)) && Array.isArray(paused),'CONFLICT',3)
+  // paused: bindings that only an exclusion stopped. Kept here because an older release rejects unknown sync state fields.
+  return {on:data.on as boolean,all_projects:data.all_projects===true,excluded,paused}
+}
+export const excludedFolder = (path:string,folders=autoSettings().excluded) =>
+  folders.some(root=>!relative(root,path) || inside(root,path))
+export const autoOn = () => autoSettings().on
+export function setAuto(on:boolean,changes:Partial<ReturnType<typeof autoSettings>>={}) {
+  const current=autoSettings()
+  const next={...current,...changes,on}
+  if (JSON.stringify(current)!==JSON.stringify(next)) save(settings(),next)
+  return {auto:on,all_projects:next.all_projects,excluded:next.excluded,
+    applies_to:next.all_projects?'all projects':'all bound projects',sends:'each host sends its own new sessions to its own model, about once a day'}
 }
 function due(b:Binding) {
-  if (!autoOn()) return false
+  if (!autoOn() || excludedFolder(b.root)) return false
   try { return Date.now()-statSync(join(folder(b),'auto-attempt')).mtimeMs>=INTERVAL_MS } catch { return true }
 }
-export function autoStatus(b:Binding) {
-  const {applied} = state(b)
-  return {auto:autoOn(),due:due(b),applied:applied.slice(-20).map(({wiki_id,text,at})=>({wiki_id,text,at}))}
+export function autoStatus(b?:Binding) {
+  const {on,all_projects,excluded}=autoSettings()
+  const applied=b ? state(b).applied : []
+  return {auto:on,all_projects,excluded,due:b ? due(b) : false,applied:applied.slice(-20).map(({wiki_id,text,at})=>({wiki_id,text,at}))}
 }
 
 // Never blocks the session that starts it. A failed run also waits for the next day,
@@ -84,6 +103,7 @@ function opposes(b:Binding, claim:string, replaces?:string) {
 }
 
 export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
+  if (excludedFolder(b.root)) return {ran:false,reason:'disabled'}
   const lock = join(folder(b),'auto-running')
   mkdirSync(folder(b),{recursive:true,mode:0o700})
   try { if (Date.now()-statSync(lock).mtimeMs>30*60_000) rmSync(lock,{recursive:true,force:true}) } catch { /* no lock */ }

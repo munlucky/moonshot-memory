@@ -97,14 +97,9 @@ export function formatBytes(bytes: number): string {
 
 // Read-only discovery of collectable session roots across Codex, Claude Code, and Qwen Code.
 // Never auto-includes AGY (preserves its per-conversation approval boundary) and never writes files.
-export function discoverOnboardingScope(
-  binding: Binding,
-  overrides?: HostHomeOverrides
-): OnboardingScopePreview {
+export function onboardingRoots(overrides?: HostHomeOverrides) {
   const homes = resolveHostHomes(overrides)
   const store = storeRoot()
-  const storage_dir = join(home(), 'projects', binding.project_id)
-  const scope_path = scopeManifestPath(binding)
 
   const probes: Array<{ host: 'codex' | 'claude' | 'qwen', source: 'codex' | 'codex_archive' | 'claude' | 'qwen', dir: string }> = [
     { host: 'codex', source: 'codex', dir: join(homes.codexHome, 'sessions') },
@@ -192,6 +187,16 @@ export function discoverOnboardingScope(
     }
   }
 
+  return {entries, excluded, hostEntries}
+}
+
+export function discoverOnboardingScope(
+  binding: Binding,
+  overrides?: HostHomeOverrides
+): OnboardingScopePreview {
+  const {entries, excluded, hostEntries} = onboardingRoots(overrides)
+  const storage_dir = join(home(), 'projects', binding.project_id)
+  const scope_path = scopeManifestPath(binding)
   const candidates = entries.length && existsSync(home()) ? discoverEntries(entries) : []
   const perHostStats: Record<'codex' | 'claude' | 'qwen', { sessions: number, bytes: number, excluded: number }> = {
     codex: { sessions: 0, bytes: 0, excluded: 0 },

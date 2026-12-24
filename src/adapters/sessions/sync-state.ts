@@ -301,11 +301,13 @@ function isSameScope(a:ScopeEntry[],b:ScopeEntry[]) {
 }
 
 // Persistent opt-in continuous sync scope activation / expansion review (no daemon, no implicit home discovery).
-export function enableSync(binding:Binding,manifest:string,apply?:string,firstRun=false) {
-  verifyBinding(binding)
+export function enableSync(binding:Binding,manifest:string,apply?:string,firstRun=false,initialScope?:ScopeEntry[]) {
+  if (!initialScope) verifyBinding(binding)
   const {file,entries,manifestDigest}=readManifest(manifest)
-  const candidates=discoverEntries(entries)
   const existing=loadSyncState(binding)
+  // A new project has no file cursors to preserve. Leave the inventory to runSync.
+  if (initialScope) requireThat(!existing && !firstRun && isSameScope(initialScope,entries) && entries.every(e=>!e.source.startsWith('agy_')),'CONFLICT',3)
+  const candidates=initialScope ? [] : discoverEntries(entries)
   const agy_support=supportFor(binding,entries)
   const blocked=blockedSources(binding,{entries,agy_support})
   const support_changes=agySource.options.filter(name=>existing?.agy_support?.[name]!==agy_support[name])
@@ -342,7 +344,7 @@ export function enableSync(binding:Binding,manifest:string,apply?:string,firstRu
   requireThat(apply===digest,'CONFLICT',3)
   const recheck=readManifest(manifest)
   requireThat(recheck.manifestDigest===manifestDigest && isSameScope(recheck.entries,entries),'SOURCE_CHANGED',3)
-  verifyBinding(binding)
+  if (!initialScope) verifyBinding(binding)
   const allowedKeys=new Set(candidates.map(c=>c.file_key))
   const preservedFiles:Record<string,TrackedFile>={}
   if (existing) {
@@ -367,7 +369,7 @@ export function enableSync(binding:Binding,manifest:string,apply?:string,firstRu
     sources:sameScope?existing.sources:emptySources(entries,blocked),
     files:preservedFiles
   }
-  saveSyncState(binding,nextState,existing)
+  saveSyncState(binding,nextState,existing,false,initialScope ? {busyTimeoutMs:0} : undefined)
   invalidateFastPathCache(binding)
   return {status:'enabled' as const,project_id:binding.project_id,state:'active' as const,
     scope_digest:scopeDigest,enabled_sources:enabled,blocked,expansion,support_changes}

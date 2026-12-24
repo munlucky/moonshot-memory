@@ -9,9 +9,9 @@ const object = (value:unknown): value is Json => !!value && typeof value === 'ob
 const TOKENS = /"(?:\\.|[^"\\])*"|[{}[\]]/g
 
 // Offset of a direct member's value. `open` is just after the owning brace. A repeated key has no single owner.
-function member(text:string, open:number, key:string) {
+export function memberSpan(text:string, open:number, key:string) {
   let depth = 1
-  let found:number|undefined
+  let found:{start:number,value:number}|undefined
   TOKENS.lastIndex = open
   for (let token = TOKENS.exec(text); token && depth; token = TOKENS.exec(text)) {
     const value = token[0]
@@ -22,13 +22,13 @@ function member(text:string, open:number, key:string) {
       const colon = /^\s*:\s*/.exec(text.slice(end))
       if (!colon || JSON.parse(value) !== key) continue
       if (found !== undefined) return
-      found = end+colon[0].length
+      found = {start:token.index,value:end+colon[0].length}
     }
   }
   return found
 }
 
-function closing(text:string, open:number) {
+export function closing(text:string, open:number) {
   let depth = 1
   TOKENS.lastIndex = open
   for (let token = TOKENS.exec(text); token; token = TOKENS.exec(text)) {
@@ -54,6 +54,10 @@ function registered({event,group,handler}:ReturnType<typeof delivering>[number],
     [undefined,'','*'].includes(group.matcher as string|undefined)
 }
 
+// The group setup would call matched, also when it was added by hand or got a timeout.
+export const ownGroup = (host:ExtractHost, group:unknown) => object(group) && Array.isArray(group.hooks) && group.hooks.length === 1 &&
+  object(group.hooks[0]) && registered({event:'SessionStart',group,handler:group.hooks[0]},sessionStartHook(host).hooks[0]!.command)
+
 // Text with the hook registered, the same text when it already is, or undefined when the user has to decide.
 export function registerHook(host:ExtractHost, before:string|null): string|undefined {
   const text = before ?? ''
@@ -77,12 +81,12 @@ export function registerHook(host:ExtractHost, before:string|null): string|undef
   if (!Object.hasOwn(data,'hooks')) {
     result = insert(root,`"hooks":{"SessionStart":[${item}]}`+(Object.keys(data).length ? ',' : ''))
   } else {
-    const owner = member(text,root,'hooks')
+    const owner = memberSpan(text,root,'hooks')?.value
     if (owner === undefined || text[owner] !== '{') return
     if (!Object.hasOwn(hooks,'SessionStart')) {
       result = insert(owner+1,`"SessionStart":[${item}]`+(Object.keys(hooks).length ? ',' : ''))
     } else {
-      const list = member(text,owner+1,'SessionStart')
+      const list = memberSpan(text,owner+1,'SessionStart')?.value
       const end = list !== undefined && text[list] === '[' ? closing(text,list+1) : undefined
       if (end === undefined) return
       // Codex approves a hook by its position, so existing hooks must keep theirs.

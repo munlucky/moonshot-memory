@@ -34,10 +34,14 @@ research/는 조사 이력이다. v0 스키마, 전역 MEMORY.md, 직접 경로 
 저장소의 CLI가 지원하는 명령이다. 설치 여부는 실행 환경에서 확인한다. `handoff`, `propose`, `recall`, `read`는 [MCP 입력 스키마](sot/mcp-tools.v1.json)에 맞는 JSON을 표준 입력으로 받는다.
 
 ```text
+moonmem install [--dry-run] [--yes] [--json]
+moonmem uninstall [--dry-run] [--yes] [--json]
+moonmem auto on|off|status|run
+moonmem auto exclude|include <폴더>
 moonmem init
 moonmem bind [--root <checkout>] [--project <id>]
 moonmem doctor
-moonmem setup [--diagnose]
+moonmem setup [--diagnose | --interactive]
 moonmem setup <codex|claude|agy|qwen> [--dry-run | --apply <digest> | --restore <digest> | --diagnose]
 moonmem launch <codex|claude|agy|qwen>
 moonmem serve [--qwen] [--episodes-v1 | --v1-only] [binding-id]
@@ -101,9 +105,17 @@ moonmem receive --from <checkout> --remote <name> [--trust <digest>]
 init은 로컬 데이터 디렉터리만 만든다.
 bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 루트 생략 시 Git 최상위 경로를 찾는다. Git worktree 목록에 등록된 실제 루트와 공통 Git 디렉터리가 일치하고 기존 project_id가 하나이면 이를 재사용한다. 등록이 없으면 새 프로젝트를 만든다. 상충하는 귀속이나 독립 Git 저장소에 기존 ID를 강제하는 요청은 거부한다. 명시적인 비 Git 폴더 등록은 유지한다. 일반 명령은 가장 가까운 등록 루트를 찾되 미등록 Git 루트를 넘어가지 않는다. MCP의 명시 ID와 roots 검증은 [클라이언트 계약](sot/CLIENTS.md)을 유지한다.
 
-`hook-context --host`와 MCP는 등록 프로젝트가 하나로 확인된 Git 연결 worktree만 자동 등록한다. 일반 CLI는 자동 등록하지 않는다.
+`hook-context --host`와 MCP는 등록 프로젝트가 하나로 확인된 Git 연결 worktree를 자동 등록한다. MCP의 등록 범위는 그대로다.
 
-수집 동의는 같은 프로젝트의 worktree에 적용한다. 별도 수집 상태가 없으면 활성 checkout이 승인 범위 안에서 수집한다. 별도 상태가 있으면 그 checkout만 수집하며 일시정지·비활성 상태에서는 수집하지 않는다. 기존 `collection/sync-state.json`은 기록된 소유자만 사용하고 추가 checkout은 프로젝트 디렉터리의 `sync-<binding_id>.json`을 사용한다. 설치·등록·조회는 수집을 켜지 않는다.
+`install`은 변경할 파일, 세션 경로, 전송과 사용량, 보관 위치와 제거법을 보여 주고 한 번 묻는다. 거절과 EOF는 쓰지 않는다. `uninstall`도 한 번 묻는다. 두 명령 모두 `--dry-run`은 읽기 전용이며 터미널 없이 적용하려면 `--yes`가 필요하다. 호스트별 충돌은 건너뛴다. [설정과 제거](sot/CLIENTS.md)를 따른다.
+
+동의하면 메모리 홈의 `auto.json`에 `on: true`, `all_projects: true`와 제외 폴더 목록 `excluded`를 저장한다. 새 필드가 없으면 등록된 프로젝트만 대상으로 한다. `auto on`만으로 동의 범위를 넓히지 않는다. `auto status`는 미등록 폴더에서도 동의와 제외 목록을 보여 준다. `auto off`는 자동 등록과 백그라운드 실행을 끈다.
+
+설치 시 현재 Git checkout을 등록한다. 전체 동의와 자동 실행이 모두 켜져 있으면 `hook-context --host`가 새 Git 기본 작업 폴더를 등록한다. 기존 수집 상태가 없을 때만 대화형 설정과 같은 기본 범위를 켠다. 세션 파일 탐색과 첫 수집은 백그라운드에서 한다. 약 하루 한 번 Claude는 Claude 대화만, Codex는 Codex 대화만 모델에 보내며 사용자 할당량을 쓴다. Qwen은 로컬 수집만 한다. AGY는 제외한다.
+
+`auto exclude`는 하위 폴더까지 훅에서 제외하고 해당 등록의 수집을 일시중지한다. `auto include`는 다른 제외 경로에 속하지 않고 제외 때문에 멈춘 수집만 재개한다. 수동 중지와 비활성 상태는 보존한다. 훅은 충돌이나 오류가 나면 출력 없이 종료한다.
+
+수집 동의는 같은 프로젝트의 worktree에 적용한다. 별도 수집 상태가 없으면 활성 checkout이 승인 범위 안에서 수집한다. 별도 상태가 있으면 그 checkout만 수집하며 일시정지·비활성 상태에서는 수집하지 않는다. 기존 `collection/sync-state.json`은 기록된 소유자만 사용하고 추가 checkout은 프로젝트 디렉터리의 `sync-<binding_id>.json`을 사용한다. 단독 bind와 조회는 수집을 켜지 않는다.
 
 Git 등록 시 bindings.json의 선택 필드 git에 공통 Git 디렉터리와 checkout별 .git 항목의 파일시스템 식별값(장치·파일 번호·생성 시각)을 각각 해시로 저장한다. Git 목록에서 제거한 worktree의 등록과 수집 상태는 보존하되 남은 checkout의 조회와 재등록을 막지 않는다. 같은 경로의 새 폴더·독립 저장소·재생성한 worktree에 이전 바인딩을 적용하지 않는다. 식별값이 달라지면 조회는 UNBOUND, 해당 경로의 명시적 재등록은 CONFLICT다.
 
@@ -178,7 +190,7 @@ doctor는 실제 바인딩, Node 버전, FTS5, 파일 접근, 색인 상태를 �
 
 ### 선택한 파일과 승인 범위의 증분 동기화
 
-Codex·Claude·Qwen·AGY 공통 기본값은 등록 프로젝트 루트에서 사용자가 `moonmem session sync run`을 한 번 실행하는 것이다. 수집 범위 승인과 예약 동의는 독립적이다. 승인만으로 예약을 만들지 않는다. 별도 동의한 경우에만 [자정 예약](sot/ROLLOUT.md)이 같은 프로젝트·바인딩·데이터 홈에서 같은 명령을 한 번 호출한다. 예약을 놓치면 강제로 절전 상태를 해제하지 않고 다음 실행 가능 시 한 번 보충한다. 예약으로 승인 범위가 늘어나지 않는다. 호스트 Hook은 수집 경로에서 제외한다.
+자동 실행을 쓰지 않을 때의 기본값은 등록 프로젝트 루트에서 사용자가 `moonmem session sync run`을 한 번 실행하는 것이다. 수집 범위 승인과 예약 동의는 독립적이다. 승인만으로 예약을 만들지 않는다. 별도 동의한 경우에만 [자정 예약](sot/ROLLOUT.md)이 같은 프로젝트·바인딩·데이터 홈에서 같은 명령을 한 번 호출한다. 예약을 놓치면 강제로 절전 상태를 해제하지 않고 다음 실행 가능 시 한 번 보충한다. 예약으로 승인 범위가 늘어나지 않는다. 세션 시작 훅은 동기화를 기다리지 않는다.
 
 [AGY CLI와 앱](sot/CLIENTS.md)은 출처별로 명시 승인한 대화만 읽는다. 기존 승인이 새 공개 발화 수집에 자동 승계되지 않도록 지원 변경을 미리 보여 주고 새 digest로 승인받는다. 매 실행마다 승인된 파일 전체와 사본을 대조한 뒤 공개 사용자·assistant 발화를 원래 순서대로 L0에 저장한다. 저장에 최종 응답 판정이나 질문·답변 쌍을 요구하지 않는다. 저장 자체는 턴·세션 종료, 검사 성공 또는 L2 파생의 근거가 아니다. 비공개 행도 순번과 시각을 검사하되 비공개 필드의 잘림이나 오류만으로 정상 공개 발화를 버리지 않는다. 공개 행 오류나 미완성 끝줄은 파일 전체를 보류한다.
 
