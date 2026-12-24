@@ -61,8 +61,12 @@ export function startAuto(b:Binding, cli:string) {
 
 // Applied without asking only when the user plainly said it, recently. A plain change of a rule counts too:
 // the old text is named in the notice, and undo brings it back.
+// A goal or plan belongs to one piece of work and goes stale with it. It must not become a standing rule.
+const WORK_GOAL = /목표|작업\s*계획|이번\s*작업|\bgoals?\b|\bobjective\b|\bthis (?:task|sprint|milestone)\b/i
+
 export function certain(item:VerifiedKnowledge, now=Date.now()) {
   const age = now-Date.parse(item.source.at ?? '')
+  if (WORK_GOAL.test([item.claim,...item.evidence_quotes].join('\n'))) return false
   return (item.type==='declared_rule' || (item.type==='correction' && !!item.replaces)) && age>=-3600_000 && age<=FRESH_MS
 }
 

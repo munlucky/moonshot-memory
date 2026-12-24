@@ -120,6 +120,15 @@ test('the hook command never changes, and follows the release that was set up la
   assert.ok(start().stdout.includes('Use tabs.'))
 })
 
+test('the goal of a piece of work never becomes a standing rule by itself',async t => {
+  const {raw,cli,say,run} = setup(t)
+  say('a',0,'목표는 가장 빠른 검색을 만드는 것이다.'); say('b',0,'The goal is zero downtime, always.')
+  await run(() => [item('declared_rule','가장 빠른 검색을 만든다.','목표는 가장 빠른 검색을 만드는 것이다.'),
+    item('declared_rule','Keep zero downtime.','The goal is zero downtime, always.')])
+  assert.deepEqual(cli('auto','status').applied,[])
+  assert.equal(raw('hook-context').stdout.trim(),'')
+})
+
 test('each host sees only its own sessions, and only what is new',async t => {
   const {say,run,asked} = setup(t)
   say('a',0,'Claude talk one.'); say('x',0,'Codex talk one.','codex'); say('q',0,'Qwen talk.','qwen')
