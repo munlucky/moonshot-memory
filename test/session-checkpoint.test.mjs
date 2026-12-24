@@ -234,6 +234,22 @@ for (const prior of [false,true]) {
   }
 }
 
+test('a Codex turn the user interrupted is closed, and only by its own signal',async t=>{
+  const {binding,id,path,enable}=setup(t)
+  const marker=(type,turn_id)=>({type:'event_msg',payload:{type,turn_id,...(type==='turn_aborted' && {reason:'interrupted'})}})
+  const say=(turn_id,message)=>({type:'event_msg',payload:{type:'user_message',turn_id,id:'u'+turn_id,message}})
+  const notice={type:'response_item',payload:{type:'message',role:'user',
+    content:[{type:'input_text',text:'<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>'}]}}
+  writeFileSync(path,lines([meta(binding.root),marker('task_started','A'),say('A','question A'),marker('turn_aborted','B')]))
+  enable()
+  assert.equal((await runSync(binding,{now})).added_events,0)
+  appendFileSync(path,lines([marker('turn_aborted','A'),notice]))
+  assert.equal((await runSync(binding,{now})).added_events,1)
+  appendFileSync(path,lines([marker('task_started','C'),say('C','question C'),notice,marker('turn_aborted','C')]))
+  assert.equal((await runSync(binding,{now})).added_events,1)
+  assert.deepEqual(showSession(binding,id).events.map(e=>[e.role,e.body]),[['user','question A'],['user','question C']])
+})
+
 for (const prior of [false,true]) test('Codex replayed task_complete(A) cannot close B, prior='+prior,async t=>{
   const {binding,id,path,enable,save}=setup(t)
   const marker=(type,turn_id)=>({type:'event_msg',payload:{type,turn_id}})

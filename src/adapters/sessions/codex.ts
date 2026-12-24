@@ -80,7 +80,8 @@ export class Codex {
       return
     }
     requireThat(this.meta,'PROJECT_UNKNOWN')
-    if (row.type==='event_msg' && (p.type==='task_complete'||p.type==='task_started')) {
+    // An interrupted turn is over too. Without this one interruption at the end hides the whole session.
+    if (row.type==='event_msg' && (p.type==='task_complete'||p.type==='turn_aborted'||p.type==='task_started')) {
       const raw=p.turn_id??row.turn_id
       const id=raw===undefined?undefined:identifier(raw)
       if (p.turn_id!==undefined && row.turn_id!==undefined)
@@ -96,7 +97,7 @@ export class Codex {
         t.ignored++
         return
       }
-      t.finished=p.type==='task_complete'
+      t.finished=p.type!=='task_started'
       if (t.finished) this.pendingTurn=undefined
       return t.finished
     }
@@ -114,9 +115,11 @@ export class Codex {
     const role=completed ? (item.type==='UserMessage'?'user':item.type==='AgentMessage'?'assistant':undefined)
       : item.type==='message'?item.role:undefined
     if (role==='user'||role==='assistant') {
-      t.finished=false
       const body=fields(item.content).filter(c=>['text','Text',role==='user'?'input_text':'output_text'].includes(String(c.type)))
         .map(c=>text(c.text)).filter(Boolean).join('\n')
+      // The host writes this notice after an interruption. The user did not say it.
+      if (!completed && role==='user' && /^\s*<turn_aborted>[\s\S]*<\/turn_aborted>\s*$/.test(body)) {t.ignored++;return}
+      t.finished=false
       this.messages.push({order:this.order,turn:this.turn,at,rank:completed?3:1,role,body,id:text(item.id),
         parent:text(item.parent_id),...(task_id?{task_id}:{})})
       return
