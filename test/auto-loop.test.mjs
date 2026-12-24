@@ -29,9 +29,10 @@ function setup(t) {
   }
   cli('init')
   const binding = {...cli('bind','--root',root),root}
-  const say = (id,days,body,host='claude',start=0) => storeSession(binding,{project_id:binding.project_id,host,session_id:id,start,
+  const say = (id,days,body,host='claude',start=0,role='user') => storeSession(binding,{project_id:binding.project_id,host,session_id:id,start,
+    ...(start && {previous:createHash('sha256').update(id+(start-1)).digest('hex')}),
     cursor:{format:'jsonl',position:10+start,fingerprint:createHash('sha256').update(id+start).digest('hex')},
-    events:[{project_id:binding.project_id,role:'user',visibility:'public',observed_at:new Date(Date.now()-days*86400_000).toISOString(),body}]})
+    events:[{project_id:binding.project_id,role,visibility:'public',observed_at:new Date(Date.now()-days*86400_000).toISOString(),body}]})
   const asked = []
   const run = answer => runAuto(binding,(host,system,transcript) => {
     asked.push([host,transcript])
@@ -157,6 +158,40 @@ test('each host sees only its own sessions, and only what is new',async t => {
   await run(() => [])
   assert.equal(asked.length,3)
   assert.ok(asked[2][1].includes('Claude talk two.') && !asked[2][1].includes('Claude talk one.'))
+})
+
+test('the newest 20 sessions go first and the remaining five go exactly once',async t => {
+  const {say,run,asked} = setup(t)
+  const messages = Array.from({length:25},(_,i) => 'Message '+i)
+  messages.forEach((body,i) => say('s'+i,i,body))
+  await run(() => [])
+  await run(() => [])
+  assert.deepEqual(asked.map(([,text]) => text.match(/Message \d+/g)),
+    [messages.slice(0,20).reverse(),messages.slice(20).reverse()])
+  assert.deepEqual((await run(() => [])).hosts,[])
+})
+
+test('sessions without user text take no slot and are marked only when reached',async t => {
+  const {say,run,asked} = setup(t)
+  say('new',0,'Assistant only.','claude',0,'assistant')
+  for (let i=1;i<=20;i++) say('s'+i,i,'Message '+i)
+  say('old',21,'Older assistant.','claude',0,'assistant')
+  assert.equal((await run(() => [])).hosts[0].sessions,20)
+  assert.deepEqual((await run(() => [])).hosts.map(h => h.sessions),[0])
+  assert.deepEqual((await run(() => [])).hosts,[])
+  assert.equal(asked.length,1)
+})
+
+test('events added while the host runs are sent next time',async t => {
+  const {say,run,asked} = setup(t)
+  say('a',0,'First message.')
+  await run(() => {
+    say('a',0,'Later message.','claude',1)
+    return []
+  })
+  await run(() => [])
+  assert.deepEqual(asked.map(([,text]) => text.match(/\[USER\] .+/g)),[['[USER] First message.'],['[USER] Later message.']])
+  assert.deepEqual((await run(() => [])).hosts,[])
 })
 
 test('it is off until turned on, and a failed run is not marked as read',async t => {

@@ -75,7 +75,8 @@ export function buildSessionStartHookConfig(host: ExtractHost, cliPath: string) 
 // into RawSession[] for extraction and deterministic grounding verification.
 export function loadStoredSessionsForExtraction(
   binding: Binding,
-  opts: { maxSessions?: number; maxAssistantChars?: number; only?: string; seen?: Record<string, number> } = {}
+  opts: ExtractBridgeOptions = {},
+  handled?: Record<string, number>
 ): RawSession[] {
   const maxSessions = opts.maxSessions ?? 60
   // Most of a transcript is the agent talking. A short lead is enough to read the user's reply.
@@ -103,9 +104,10 @@ export function loadStoredSessionsForExtraction(
         const role = e.role === 'user' ? 'user' : e.role === 'assistant' ? 'assistant' : 'tool'
         events.push({ role, seq: from + i, at: e.observed_at, body: role === 'user' ? e.body : e.body.slice(0, maxAssistantChars) })
       })
-      if (!page.more || page.events.length === 0) break
       from += page.events.length
+      if (!page.more || page.events.length === 0) break
     }
+    if (handled) handled[key] = from
     // Only what the user said can become knowledge. Withheld or tool-only sessions must not use up the limit.
     if (events.some(e => e.role === 'user')) sessions.push({ id: key, date: at.slice(0, 10), events })
   }
@@ -261,10 +263,11 @@ export function defaultExecHost(host: ExtractHost, systemPrompt: string, transcr
 
 export function runHostExtraction(
   binding: Binding,
-  opts: ExtractBridgeOptions & { host?: ExtractHost; execHost?: HostExtractorFn } = {}
+  opts: ExtractBridgeOptions & { host?: ExtractHost; execHost?: HostExtractorFn; handled?: Record<string, number> } = {}
 ) {
   const host: ExtractHost = opts.host ?? 'claude'
-  const sessions = loadStoredSessionsForExtraction(binding, opts)
+  // Only the initial read advances auto extraction. Verification can see newer events.
+  const sessions = loadStoredSessionsForExtraction(binding, opts, opts.handled)
   if (!sessions.length) {
     return { host, ok: true, limit: false, sessions: 0, verified: [] as VerifiedKnowledge[], proposals: [] as ReturnType<typeof verifyAndApplyExtracted>['proposals'], cost_usd: 0 }
   }

@@ -97,9 +97,9 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
     for (const host of HOSTS) {
       const {seen} = state(b)
       const rows = sessionStatus(b).sessions.filter(r=>r.host===host)
-      const now = Object.fromEntries(rows.map(r=>[String(r.session_key),Number(r.events)]))
-      if (!Object.entries(now).some(([key,n])=>n>(seen[key] ?? 0))) continue
-      const res = runHostExtraction(b,{host,only:host,seen,maxSessions:20,taskId:'auto',execHost})
+      if (!rows.some(r=>Number(r.events)>(seen[String(r.session_key)] ?? 0))) continue
+      const handled: Record<string,number> = {}
+      const res = runHostExtraction(b,{host,only:host,seen,handled,maxSessions:20,taskId:'auto',execHost})
       if (!res.ok) { hosts.push({host,ok:false,limit:res.limit}); continue }
       const applied: Applied[] = [], questions: Question[] = []
       for (const {proposal_id,item} of res.proposals) {
@@ -112,7 +112,7 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
         })
       }
       const latest = state(b)
-      save(file(b),{seen:{...latest.seen,...now},applied:[...latest.applied,...applied].slice(-200),
+      save(file(b),{seen:{...latest.seen,...handled},applied:[...latest.applied,...applied].slice(-200),
         questions:[...(latest.questions ?? []),...questions].slice(-50)})
       hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,cost_usd:res.cost_usd})
     }
