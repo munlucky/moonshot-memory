@@ -15,6 +15,7 @@ const hosts = ['codex', 'claude', 'agy', 'qwen']
 const sha = text => createHash('sha256').update(text).digest('hex')
 const fileHash = path => sha(fs.readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r\n', '\n'))
 const gold = parserGold()
+const storesEvents = c => statusOf(c) === 'synced' || c.id === 'CL-tail'
 const statusOf = c => c.status ?? 'synced'
 const reasonOf = c => c.reject ?? c.reason ?? null
 const auditOf = c => c.audit ?? (c.status ? c.status + ':' + reasonOf(c) : 'synced')
@@ -44,8 +45,8 @@ function metadata() {
 function aggregate(rows) {
   return hosts.map(host => {
     const cases = rows.filter(c => c.host === host)
-    const allowed = cases.filter(c => c.status === 'synced')
-    const excluded = cases.filter(c => c.status !== 'synced')
+    const allowed = cases.filter(storesEvents)
+    const excluded = cases.filter(c => !storesEvents(c))
     return {
       host, files: { planned: gold.filter(c => c.host === host).length, discovered: cases.length,
         analyzed: cases.filter(c => c.analyzed).length, allowed: allowed.length, excluded: excluded.length },
@@ -67,7 +68,7 @@ export function verifyParserParity(report) {
     audit: auditOf(c), status: statusOf(c), reason: reasonOf(c), terminal: c.terminal ?? null,
     duplicates: c.duplicates ?? 0, expected: c.events.length, matched: c.events.length - Number(c.id === 'AG-cli'),
     maskingDifference: c.id === 'AG-cli' ? 'masked_to_held' : null,
-    stored: c.status ? 0 : c.events.length
+    stored: storesEvents(c) ? c.events.length : 0
   }))
   const expected = { status: 'PASS', metadata: metadata(), cases, hosts: aggregate(cases),
     metaInspected: 1, unauthorizedBytes: 0, appended: 2, replayAdded: 0, incrementalReads: 1 }
@@ -282,7 +283,7 @@ async function measure(dir) {
       const state = loadSyncState(binding)
       assert.equal(Object.keys(state.files).length, gold.length)
       const sessions = sessionStatus(binding).sessions
-      const keys = gold.filter(c => !c.status).map(session)
+      const keys = gold.filter(storesEvents).map(session)
       assert.equal(new Set(keys).size, keys.length)
       assert.deepEqual(sessions.map(s => s.session_key).sort(), keys.sort())
       for (const [i, c] of gold.entries()) {
@@ -291,7 +292,7 @@ async function measure(dir) {
         assert.equal(record.status, statusOf(c))
         assert.equal(record.reason ?? null, reasonOf(c))
         let stored = 0
-        if (record.status === 'synced') {
+        if (storesEvents(c)) {
           assert.equal(record.session_key, session(c))
           const view = showSession(binding, record.session_key)
           assert.equal(view.more, false)

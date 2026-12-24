@@ -7,6 +7,7 @@ import { clearText, task, type ParserContext, type SessionBatch } from '../../do
 import { current, home, listSiblingWorktrees, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
 import { derive, evidence } from '../../store/episodes.js'
 import { stage } from '../../store/files.js'
+import type { Project } from '../../store/project.js'
 import { RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { transaction } from '../../store/session-index.js'
 import { advanceCursor, checkpoint, checkStoredPrefix, importSession, previewSession, storeSession, type PreviewOverlay } from '../../store/sessions.js'
@@ -18,7 +19,7 @@ export { enableSync, syncStatus, pauseSync, disableSync } from './sync-state.js'
 import { readIncremental, readSource, type IncrementalCheckpoint } from './read.js'
 import { decideCollection, resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from './decision.js'
 import { faultAttribution } from './transcript.js'
-import { checkSyncReplay } from './checkpoint.js'
+import { checkSyncReplay, prepareCheckpoint } from './checkpoint.js'
 import {
   confirmBoundary, reconcileBoundaries, recordPendingBoundary,
   type BoundaryStage, type HeldRange, type BoundaryFailure, type RecoveredBoundaryEvent, type SessionTerminalHint
@@ -117,6 +118,13 @@ function statMark(path:string):string {
   if (!stat) return ''
   const kind=stat.isSymbolicLink()?'L':stat.isDirectory()?'D':'F'
   return `${kind}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
+}
+
+// The same file with more in it. A host appends to a session while it is open.
+function grew(path:string,mark:string) {
+  const stat=lstatSync(path,{bigint:true,throwIfNoEntry:false})
+  const [size,,,dev,ino]=mark.split(':')
+  return !!stat?.isFile() && String(stat.dev)===dev && String(stat.ino)===ino && stat.size>BigInt(size!)
 }
 
 type AttributionContext={
@@ -226,6 +234,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       candidatePriority(a.source)-candidatePriority(b.source) || b.bytes-a.bytes || a.file_key.localeCompare(b.file_key))
     const now=new Date().toISOString()
     const nextFiles:Record<string,TrackedFile>={}
+    const prefixChecks:((p:Project)=>void)[]=[]
     const sources=emptySources(saved.entries,blocked,saved.sources)
     const syncedSessionsBySource=new Map<string,Set<string>>()
     const partialSessionsBySource=new Map<string,Set<string>>()
@@ -503,7 +512,19 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
             sessionState.cursor.position===prior.cursor.position &&
             sessionState.cursor.fingerprint===prior.cursor.fingerprint &&
             sessionState.next===prior.next) {
-          incCheckpoint={cursor:prior.cursor,parser:prior.parser,start:prior.next,fileIdHash:prior.file_id_hash}
+          const unchangedPartial=prior.status==='partial' && prior.reason==='INCOMPLETE_TURN' && prior.mark===item.mark &&
+            (item.source==='codex_jsonl'||item.source==='claude') && !prior.parser.child &&
+            prior.parser.finished===false && sessionState.parser?.finished===false
+          // Keep the Codex incremental cursor check even for an unchanged open turn.
+          if (unchangedPartial && item.host==='claude') {
+            nextFiles[item.file_key]=prior
+            recordSourceSession(partialSessionsBySource,prior.source,sessionKey)
+            cycleDeferred++
+            cycleUnchanged++
+            continue
+          }
+          incCheckpoint={cursor:prior.cursor,parser:prior.parser,start:prior.next,fileIdHash:prior.file_id_hash,
+            partialMark:unchangedPartial?prior.mark:undefined}
         }
       }
 
@@ -629,7 +650,17 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         hasPriorCursor
       })
 
-      if (!decision.canStore && !decision.canAdvanceCursor) {
+      if (prior && incCheckpoint?.partialMark===result.mark && result.metrics.mode==='incremental') {
+        nextFiles[item.file_key]=prior
+        recordSourceSession(partialSessionsBySource,sourceCategory,result.session_key)
+        cycleDeferred++
+        cycleUnchanged++
+        continue
+      }
+      const collectPrefix=decision.reason==='INCOMPLETE_TURN' && !isChild &&
+        (sourceCategory==='codex_jsonl'||sourceCategory==='claude') && /\.jsonl$/i.test(item.path) &&
+        (!('completedPosition' in result) || result.completedPosition>0)
+      if (!decision.canStore && !decision.canAdvanceCursor && !collectPrefix) {
         if (decision.reason==='PARENT_UNKNOWN' || decision.reason==='NO_PUBLIC_EVENTS') {
           cycleHeld++
           catStats.held_files++
@@ -668,11 +699,27 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         ? TERMINAL_CONFIRMED_REASON
         : undefined
       try {
-        if (decision.canStore && result.batch) {
+        const prefix=collectPrefix && (item.host==='codex'||item.host==='claude')
+          ? await prepareCheckpoint(binding,item.host,item.path,saved,checkApproval,{
+              busyTimeoutMs,accepted,validated:'completedPosition' in result?result:undefined,
+              onRead:bytes=>{readBytes+=bytes;hooks?.onFileRead?.(item.path,bytes)}
+            })
+          : undefined
+        if (prefix) requireThat(prefix.result.partial && prefix.result.mark===result.mark &&
+          prefix.result.session_key===result.session_key,'SOURCE_CHANGED',3)
+        const batch=prefix?.result.batch??result.batch
+        if ((decision.canStore || prefix) && batch) {
+          if (dryRun && prefix) {
+            prefix.checkBase(checkpoint(binding,result.session_key,busyTimeoutMs))
+            prefix.guard()
+          }
           const savedResult=dryRun
-            ? previewSession(binding,result.batch,dryRunOverlay)
-            : storeSession(binding,result.batch,result.parser,checkApproval,
-                {...writeOpts,checkBase:base=>checkSyncReplay(base,result.batch!)})
+            ? previewSession(binding,batch,dryRunOverlay)
+            : storeSession(binding,batch,prefix?.parser??result.parser,prefix?.guard??checkApproval,
+                {...writeOpts,checkBase:base=>{
+                  if (prefix) readBytes+=prefix.checkBase(base)
+                  else checkSyncReplay(base,batch)
+                }})
           if (savedResult.status==='excluded') {
             cycleExcluded++
             nextFiles[item.file_key]={
@@ -685,6 +732,14 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
             cycleAdded+=savedResult.added
             if (!dryRun) storedSessions.add(result.session_key)
           }
+          if (prefix) {
+            cycleDeferred++
+            recordSourceSession(partialSessionsBySource,sourceCategory,result.session_key)
+            nextFiles[item.file_key]=prefix.tracked
+            // The session may be live. Growth after this point leaves the stored turns valid.
+            if (!dryRun) prefixChecks.push(prefix.checkCurrent)
+            continue
+          }
           const confirmed=dryRun?undefined:checkpoint(binding,result.session_key,busyTimeoutMs)
           observedTerminalByFile.set(item.file_key,decision.terminal)
           nextFiles[item.file_key]=dryRun
@@ -694,7 +749,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
                 file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,
                 file_id_hash:result.fileIdHash,session_key:result.session_key,status:'synced',
                 ...(terminalReason?{reason:terminalReason}:{}),
-                cursor:result.cursor,next:confirmed?.next??(result.batch.start+result.batch.events.length),
+                cursor:result.cursor,next:confirmed?.next??(batch.start+batch.events.length),
                 ...(result.cursor.format==='jsonl' && result.parser && !result.recheckRoot?{parser:result.parser}:{}),
                 last_synced_at:now
               }
@@ -739,13 +794,26 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
           collectionYielded=true
           break
         }
-        if (!(error instanceof Fault) || error.exit!==3) throw error
+        if (!(error instanceof Fault) || (error.exit!==3 && !(collectPrefix && error.exit===2))) throw error
+        if (collectPrefix && error.code==='EXCLUDED') {
+          cycleExcluded++
+          nextFiles[item.file_key]={...prior,file_key:item.file_key,host:item.host,source:sourceCategory,
+            mark:item.mark,session_key:result.session_key,status:'excluded',reason:'EXCLUDED'}
+          continue
+        }
         if (['SYNC_PAUSED','SYNC_DISABLED','SYNC_STATE_CHANGED','SCOPE_CHANGED','UNBOUND'].includes(error.code)) throw error
+        if (collectPrefix && error.code==='SOURCE_CHANGED' && grew(item.path,item.mark)) {
+          cycleDeferred++
+          nextFiles[item.file_key]={...(prior??{file_key:item.file_key,host:item.host,source:sourceCategory,mark:item.mark}),
+            session_key:result.session_key,status:'partial',reason:'CONCURRENT_WRITE'}
+          recordSourceSession(partialSessionsBySource,sourceCategory,result.session_key)
+          continue
+        }
         // Distinguish a verified shorter archived copy (new file_key) from genuine truncation/conflict.
         const shrunkSameFile=!!(prior && prior.session_key===result.session_key &&
           prior.cursor && result.report.source_bytes<prior.cursor.position)
         let prefixStatus:'match'|'conflict'|'not_stored'|'excluded'='conflict'
-        if (!shrunkSameFile && error.code==='SOURCE_CHANGED' && result.batch && result.batch.start===0) {
+        if (!collectPrefix && !shrunkSameFile && error.code==='SOURCE_CHANGED' && result.batch && result.batch.start===0) {
           try {
             prefixStatus=checkStoredPrefix(binding,result.batch,dryRunOverlay,busyTimeoutMs)
           } catch (prefixErr) {
@@ -814,6 +882,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         collected=saveSyncState(binding,nextState,saved,true,{
           busyTimeoutMs,
           manifestProof,
+          checkCurrent:p=>{for (const check of prefixChecks) check(p)},
           beforeCommit:()=>hooks?.onStage?.('before_collection_state_save')
         })
         if (Object.keys(nextFastPath).length>0 || Object.keys(priorFastPath).length>0) {

@@ -43,7 +43,7 @@ test('four isolated synthetic hosts reproduce audit, selected events, persisted 
   assert.deepEqual(report.hosts.map(({ host, files: f, sessions: s, events: e }) =>
     [host, f.discovered, f.analyzed, f.allowed, s.eligible, s.stored, e.expected, e.parserMatched, e.eligible, e.l0]), [
     ['codex', 2, 2, 1, 1, 1, 2, 2, 2, 2],
-    ['claude', 4, 3, 2, 2, 2, 7, 7, 5, 5],
+    ['claude', 4, 3, 3, 3, 3, 7, 7, 7, 7],
     ['agy', 3, 2, 2, 2, 2, 4, 3, 4, 4],
     ['qwen', 3, 3, 1, 1, 1, 3, 3, 2, 2]
   ])
@@ -54,7 +54,7 @@ test('four isolated synthetic hosts reproduce audit, selected events, persisted 
   assert.equal(row('CL-child').audit, 'partial:INCOMPLETE_TURN')
   assert.equal(row('CL-child').terminal, false)
   assert.equal(row('CL-child').stored, 3)
-  assert.equal(row('CL-tail').stored, 0)
+  assert.equal(row('CL-tail').stored, 2)
   assert.equal(row('AG-denied').reason, 'PROJECT_UNKNOWN')
   assert.equal(report.unauthorizedBytes, 0)
   assert.equal(row('AG-cli').maskingDifference, 'masked_to_held')

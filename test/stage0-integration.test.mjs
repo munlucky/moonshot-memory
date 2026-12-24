@@ -11,7 +11,8 @@ test('independent measurements require complete, consistent cases and safe aggre
   const out = summarize(reports)
   assert.equal(out.status, 'PASS')
   assert.equal(out.baseline.clean.retained, 14)
-  assert.equal(out.parser.hosts.reduce((n, h) => n + h.events.l0, 0), 13)
+  // Two of these are the finished turn in front of an unfinished line.
+  assert.equal(out.parser.hosts.reduce((n, h) => n + h.events.l0, 0), 15)
   assert.equal(out.applicability.expandedMatched, 1)
   assert.equal(out.coding.arithmeticOnly.regression.value, 1 / 3)
   assert.doesNotMatch(JSON.stringify(out), /dataset_path|warm_samples|[\\/]/)

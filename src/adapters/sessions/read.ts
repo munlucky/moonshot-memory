@@ -31,6 +31,7 @@ export type IncrementalCheckpoint={
   parser:ParserContext
   start:number
   fileIdHash?:string
+  partialMark?:string
 }
 
 async function readExact(file:FileHandle,buf:Buffer,position:number) {
@@ -48,10 +49,10 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
   return readValidated(binding,host,source,prior,access,onRead)
 }
 
-type TurnWindow={completed:(position:number)=>void} | {position:number,mark:string}
+export type ValidatedSource=Awaited<ReturnType<typeof readValidated>>
 
 async function readValidated(binding:Binding,host:SessionBatch['host'],source:string,
-  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void,window?:TurnWindow,
+  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void,limit?:{position:number,mark:string},
   accepted?:ReadonlySet<string>) {
   const startedAt=performance.now()
   if (host==='agy' && !access) {
@@ -75,7 +76,7 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
     const stat=await file.stat({bigint:true})
     requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
     const parser=host==='agy'?agy!:host==='codex'?new Codex(binding,undefined,accepted):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
-    const limit=window && 'position' in window ? window : undefined
+    let completedPosition=0
     if (limit) requireThat(mark===limit.mark,'SOURCE_CHANGED')
     const input=file.createReadStream({autoClose:false,...(limit?{end:limit.position-1}:{})})
     const digest=createHash('sha256')
@@ -100,7 +101,7 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
           const row=object(JSON.parse(line))
           requireThat(typeof row.type==='string','INVALID_ROW')
           if (row.project_id!==undefined) requireThat(row.project_id===binding.project_id,'PROJECT_MISMATCH')
-          if (parser.accept(row) && window && 'completed' in window) window.completed(bytes-data.length+start)
+          if (parser.accept(row)) completedPosition=bytes-data.length+start
           lines++
         }
         if (start) tail=Buffer.concat([tail,data.subarray(Math.max(0,start-4096),start)]).subarray(-4096)
@@ -139,7 +140,7 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
       parsed.events.some(e=>Boolean(e.parent_session_id || e.parent_session_key))
     const metrics:ReadMetrics={mode:'full',read_bytes:compressed?Number(stat.size):bytes,
       elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
-    return {batch,sourceDigest,report,mark,fileId,fileIdHash:hash(fileId),
+    return {batch,sourceDigest,report,mark,fileId,completedPosition,fileIdHash:hash(fileId),
       session_key:parsed.session_key,child,unknownParent:parsed.unknownParent,
       parser:compressed?undefined:parsed.parser,recheckRoot:parsed.recheckRoot,metrics}
   } catch (e) {
@@ -152,14 +153,15 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
 
 // Validate every complete row first. Replay at most once to recover the exact
 // ranking, deduplication and tool state without copying snapshots at every turn.
-export async function readTurnWindow(binding:Binding,host:'codex'|'claude',source:string,onRead?:(bytes:number)=>void) {
+export async function readTurnWindow(binding:Binding,host:'codex'|'claude',source:string,
+  onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>) {
   requireThat((host==='codex'||host==='claude') && /\.jsonl$/i.test(source),'UNSUPPORTED_FORMAT')
-  let position=0
-  const full=await readValidated(binding,host,source,undefined,undefined,onRead,{completed:end=>{position=end}})
+  const full=validated??await readValidated(binding,host,source,undefined,undefined,onRead,undefined,accepted)
+  const position=full.completedPosition
   requireThat(!full.child && !full.unknownParent,'PARENT_UNKNOWN')
   requireThat(position>0,'INCOMPLETE_TURN')
   const prefix=position===full.report.decoded_bytes ? full :
-    await readValidated(binding,host,source,undefined,undefined,onRead,{position,mark:full.mark})
+    await readValidated(binding,host,source,undefined,undefined,onRead,{position,mark:full.mark},accepted)
   return {full,prefix}
 }
 
@@ -231,7 +233,8 @@ export async function readIncremental(
           : new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path),checkpoint.parser)
         let pending=Buffer.alloc(0),newBytes=0,lines=0
         const decoder=new TextDecoder('utf8',{fatal:true})
-        if (stat.size>BigInt(pos)) {
+        // An unchanged open suffix has already been validated. Only verify the cursor window.
+        if (stat.size>BigInt(pos) && checkpoint.partialMark!==mark) {
           const input=file.createReadStream({start:pos,autoClose:false})
           for await (const rawChunk of input) {
             const chunk=Buffer.isBuffer(rawChunk)?rawChunk:Buffer.from(rawChunk)

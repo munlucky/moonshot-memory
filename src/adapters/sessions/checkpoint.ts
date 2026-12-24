@@ -2,10 +2,12 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Fault, hash, requireThat } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
+import type { Project } from '../../store/project.js'
 import { fingerprint } from '../../store/recall-catalog.js'
 import { state, transaction, type State } from '../../store/session-index.js'
 import { storeSession } from '../../store/sessions.js'
 import { readCompletedPrefix } from './completed-prefix.js'
+import type { ValidatedSource } from './read.js'
 import { discoverEntries } from './discover.js'
 import { activeSyncWithProof, createActiveGuard, saveSyncState, type SyncState, type TrackedFile } from './sync-state.js'
 
@@ -64,13 +66,10 @@ function verifyCursor(path:string,result:Prefix,base?:Pick<State,'cursor'|'next'
   } finally { closeSync(fd) }
 }
 
-export async function checkpointSource(binding:Binding,host:Host,source:string,
-  hooks?:{beforeCommit?:()=>void,beforeStateSave?:()=>void,onRead?:(bytes:number)=>void,busyTimeoutMs?:number}) {
-  const {state:saved,manifest}=activeSyncWithProof(binding)
-  const path=resolve(source)
+export async function prepareCheckpoint(binding:Binding,host:Host,path:string,saved:SyncState,active:()=>void,
+  opts:{busyTimeoutMs?:number,onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>}) {
   const item=candidate(saved,host,path)
   const prior=saved.files[item.file_key]
-  const active=createActiveGuard(binding,saved,manifest)
   const guard=()=>{
     active()
     result.recheckRoot?.()
@@ -80,10 +79,10 @@ export async function checkpointSource(binding:Binding,host:Host,source:string,
   }
   const checkExcluded=(key:string)=>transaction(binding,false,p=>{
     requireThat(!state(p,key)?.excluded,'EXCLUDED',3)
-  },hooks?.busyTimeoutMs)
+  },opts.busyTimeoutMs)
   if (prior?.session_key) checkExcluded(prior.session_key)
   active()
-  const result=await readCompletedPrefix(binding,host,path,hooks?.onRead)
+  const result=await readCompletedPrefix(binding,host,path,opts.onRead,opts.validated,opts.accepted)
   const {batch,session_key,partial,report}=result
   requireThat(result.mark===item.mark && (!prior?.session_key || prior.session_key===session_key),
     'SOURCE_CHANGED',3)
@@ -92,20 +91,13 @@ export async function checkpointSource(binding:Binding,host:Host,source:string,
   // The parser snapshot describes the cut. Its persisted terminal hint must
   // describe the live file, including when recovery runs without a sync record.
   const parser={...result.parser,finished:report.terminal_turn}
-  let read_bytes=result.metrics.read_bytes
-  const stored=storeSession(binding,batch,parser,guard,{
-    busyTimeoutMs:hooks?.busyTimeoutMs,beforeCommit:hooks?.beforeCommit,
-    checkBase:base=>{
-      if (!partial) checkSyncReplay(base,batch)
-      read_bytes+=verifyCursor(path,result,base)
-      if (prior?.cursor && (prior.cursor.position!==base?.cursor?.position ||
-          prior.cursor.fingerprint!==base.cursor.fingerprint)) read_bytes+=verifyCursor(path,result,prior)
-    }
-  })
-  if (stored.status==='excluded') throw new Fault('EXCLUDED',3)
-
-  // Publish file progress only after L0. A missed publication leaves the
-  // existing cursor mismatch path to reconcile on the next run.
+  const checkBase=(base:State|undefined)=>{
+    if (!partial) checkSyncReplay(base,batch)
+    let bytes=verifyCursor(path,result,base)
+    if (prior?.cursor && (prior.cursor.position!==base?.cursor?.position ||
+        prior.cursor.fingerprint!==base.cursor.fingerprint)) bytes+=verifyCursor(path,result,prior)
+    return bytes
+  }
   const tracked:TrackedFile={
     file_key:item.file_key,host,source:item.source,mark:item.mark,file_id_hash:result.fileIdHash,
     session_key,status:partial?'partial':'synced',cursor:batch.cursor,next:batch.events.length,
@@ -113,6 +105,31 @@ export async function checkpointSource(binding:Binding,host:Host,source:string,
     ...(partial?{reason:'INCOMPLETE_TURN'}:{}),
     ...(prior?.last_synced_at?{last_synced_at:prior.last_synced_at}:{})
   }
+  const checkCurrent=(p:Project)=>{
+    const current=state(p,session_key)
+    requireThat(current && !current.excluded && !current.dirty && current.parser?.finished===parser.finished &&
+      current.cursor?.position===batch.cursor.position && current.cursor.fingerprint===batch.cursor.fingerprint,
+      'SYNC_STATE_CHANGED',3)
+  }
+  return {item,prior,result,parser,guard,checkBase,checkCurrent,tracked}
+}
+
+export async function checkpointSource(binding:Binding,host:Host,source:string,
+  hooks?:{beforeCommit?:()=>void,beforeStateSave?:()=>void,onRead?:(bytes:number)=>void,busyTimeoutMs?:number}) {
+  const {state:saved,manifest}=activeSyncWithProof(binding)
+  const path=resolve(source)
+  const {item,prior,result,parser,guard,checkBase,checkCurrent,tracked}=await prepareCheckpoint(
+    binding,host,path,saved,createActiveGuard(binding,saved,manifest),hooks??{})
+  const {batch,session_key,partial,report}=result
+  let read_bytes=result.metrics.read_bytes
+  const stored=storeSession(binding,batch,parser,guard,{
+    busyTimeoutMs:hooks?.busyTimeoutMs,beforeCommit:hooks?.beforeCommit,
+    checkBase:base=>{read_bytes+=checkBase(base)}
+  })
+  if (stored.status==='excluded') throw new Fault('EXCLUDED',3)
+
+  // Publish file progress only after L0. A missed publication leaves the
+  // existing cursor mismatch path to reconcile on the next run.
   if (prior?.status!==tracked.status || prior.mark!==item.mark || prior.cursor?.position!==batch.cursor.position ||
       prior.parser?.finished!==parser.finished || prior.file_id_hash!==tracked.file_id_hash) {
     const files={...saved.files,[item.file_key]:tracked}
@@ -128,13 +145,7 @@ export async function checkpointSource(binding:Binding,host:Host,source:string,
     saveSyncState(binding,{...saved,files,collection,updated_at:new Date().toISOString(),
       sources:{...saved.sources,[item.source]:stats}},saved,true,{
       manifestProof:manifest,busyTimeoutMs:hooks?.busyTimeoutMs,beforeCommit:hooks?.beforeStateSave,
-      checkCurrent:p=>{
-        const current=state(p,session_key)
-        requireThat(current && !current.excluded && !current.dirty && current.parser?.finished===parser.finished &&
-          current.cursor?.position===batch.cursor.position && current.cursor.fingerprint===batch.cursor.fingerprint,
-          'SYNC_STATE_CHANGED',3)
-        guard()
-      }
+      checkCurrent:p=>{checkCurrent(p);guard()}
     })
   }
   return {status:partial?'partial':'stored',...(partial?{reason:'INCOMPLETE_TURN'}:{}),

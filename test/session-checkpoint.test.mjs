@@ -38,6 +38,66 @@ function setup(t,host='codex',archive=false) {
 }
 
 for (const host of ['codex','claude']) {
+  test(host+' automatic sync keeps only finished turns after interruption',async t=>{
+    const {binding,id,path,seed,start,end,enable}=setup(t,host)
+    const ev=check(binding,'sample',[],[process.execPath,'-e','process.exit(0)'],undefined,'sync-test')
+    const prefix=seed+start(2,'evidence '+ev.evidence_id)+end(2)
+    writeFileSync(path,prefix+start(3,'pending'))
+    enable()
+    const original=loadSyncState(binding)
+    const preview=await runSync(binding,{now,dryRun:true})
+    assert.deepEqual(loadSyncState(binding),original)
+    assert.deepEqual(sessionStatus(binding).sessions,[])
+    const first=await runSync(binding,{now})
+    assert.equal(first.added_events,4)
+    assert.equal(preview.added_events,4)
+    assert.equal(first.deferred,1)
+    assert.equal(first.boundaries.events.length,0)
+    assert.deepEqual(first.boundaries.proposal_ids,[])
+    const [tracked]=Object.values(loadSyncState(binding).files)
+    assert.equal(tracked.status,'partial')
+    assert.equal(tracked.reason,'INCOMPLETE_TURN')
+    assert.equal(tracked.cursor.position,Buffer.byteLength(prefix))
+    assert.equal(checkpoint(binding,id).parser.finished,false)
+    assert.equal(showSession(binding,id).events.length,4)
+    const repeat=await runSync(binding,{now})
+    assert.equal(repeat.added_events,0)
+    assert.equal(repeat.metrics.full_reads,0)
+    assert.ok(repeat.metrics.read_bytes<=Math.min(4096,Buffer.byteLength(prefix)))
+    assert.equal(repeat.deferred,1)
+    appendFileSync(path,end(3))
+    const completed=await runSync(binding,{now})
+    assert.equal(completed.added_events,2)
+    assert.equal(completed.boundaries.recovered,1)
+    assert.equal(showSession(binding,id).events.length,6)
+    assert.equal((await runSync(binding,{now})).added_events,0)
+  })
+
+  test(host+' automatic sync defers the first open turn and cuts before an unfinished line',async t=>{
+    const {binding,id,path,seed,start,enable}=setup(t,host)
+    writeFileSync(path,seed.slice(0,seed.indexOf(start(1,'first')))+start(1,'first'))
+    enable()
+    assert.equal((await runSync(binding,{now})).added_events,0)
+    assert.deepEqual(sessionStatus(binding).sessions,[])
+    writeFileSync(path,seed+'{')
+    assert.equal((await runSync(binding,{now})).added_events,2)
+    assert.equal(checkpoint(binding,id).cursor.position,Buffer.byteLength(seed))
+    assert.equal(checkpoint(binding,id).parser.finished,false)
+  })
+
+  test(host+' automatic prefix respects project and pause guards',async t=>{
+    const {binding,root,path,file,seed,start,enable}=setup(t,host)
+    const live=seed+start(2,'pending')
+    writeFileSync(path,live.replaceAll(JSON.stringify(root),JSON.stringify(resolve(root,'..'))))
+    enable()
+    assert.equal((await runSync(binding,{now})).excluded,1)
+    file('logs/local.jsonl',live)
+    await assert.rejects(runSync(binding,{now},'manual',{onStage:stage=>{
+      if (stage==='before_session_commit') pauseSync(binding)
+    }}),{code:'SYNC_PAUSED'})
+    assert.deepEqual(sessionStatus(binding).sessions,[])
+  })
+
   for (const prior of [false,true]) test(host+' partial replay and real end, prior sync='+prior,async t=>{
     const {binding,id,path,seed,start,end,enable,cli}=setup(t,host)
     enable()
@@ -77,6 +137,27 @@ for (const host of ['codex','claude']) {
     assert.equal(showSession(binding,id).events.length,6)
   })
 }
+
+test('a live session that keeps growing neither fails nor blocks the whole sync',async t=>{
+  const {binding,id,path,start,end,enable}=setup(t)
+  appendFileSync(path,start(2,'pending'))
+  enable()
+  const row=()=>Object.values(loadSyncState(binding).files)[0]
+  // It grows while its finished turn is written: try again next time.
+  const first=await runSync(binding,{now},'manual',{onStage:stage=>{
+    if (stage==='before_session_commit') appendFileSync(path,'\n')
+  }})
+  assert.deepEqual([first.added_events,first.held,first.deferred,row().reason],[0,0,1,'CONCURRENT_WRITE'])
+  // It grows after that: what was stored stays valid.
+  const second=await runSync(binding,{now},'manual',{onStage:stage=>{
+    if (stage==='before_collection_state_save') appendFileSync(path,end(2))
+  }})
+  assert.deepEqual([second.added_events,second.held,row().status],[2,0,'partial'])
+  assert.equal(checkpoint(binding,id).count,2)
+  assert.equal(checkpoint(binding,id).parser.finished,false)
+  assert.equal((await runSync(binding,{now})).added_events,2)
+  assert.equal(checkpoint(binding,id).count,4)
+})
 
 test('scope, host, pause, revoke, manifest drift and concurrent rotation block publication',async t=>{
   const {binding,path,file,seed,manifest,save,enable,cli}=setup(t)
@@ -311,13 +392,13 @@ for (const prior of [false,true]) for (const named of [true,false]) {
     assert.equal(full.report.events,prior?7:5)
     assert.equal(full.report.terminal_turn,false)
     const first=await runSync(binding,{now})
-    assert.equal(first.added_events,0)
+    assert.equal(first.added_events,2)
     assert.equal(first.deferred,1)
     assert.equal(first.boundaries.events.length,0)
-    assert.equal(checkpoint(binding,id)?.cursor?.position,prior?Buffer.byteLength(seed):undefined)
+    assert.equal(checkpoint(binding,id)?.cursor?.position,Buffer.byteLength(prefix))
     const saved=await save()
     assert.equal(saved.status,'partial')
-    assert.equal(saved.added,2)
+    assert.equal(saved.added,0)
     const before=checkpoint(binding,id)
     assert.equal(before.cursor.position,Buffer.byteLength(prefix))
     assert.equal(before.parser.finished,false)

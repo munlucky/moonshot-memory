@@ -78,11 +78,11 @@ for (const host of ['codex','claude']) for (const prior of [false,true]) {
         appendFileSync(path,source.subarray(Buffer.byteLength(leading)))
       }
       assert.deepEqual(readFileSync(path),source)
-      const baseline=await runSync(binding,{now})
+      const baseline=await runSync(binding,{now,dryRun:explicit})
       assert.equal(baseline.deferred,1)
-      assert.equal(baseline.added_events,0)
+      assert.equal(baseline.added_events,2)
       assert.equal(baseline.boundaries.events.length,0)
-      const expected=explicit?done:initial
+      const expected=done
       if (explicit) {
         const start=performance.now()
         const result=cli(root,'checkpoint','--host',host,'--source',path)
@@ -117,7 +117,7 @@ for (const host of ['codex','claude']) for (const prior of [false,true]) {
         inspect(root,id,expected)
         appendFileSync(path,data.close)
         const finished=await runSync(binding,{now})
-        assert.equal(finished.added_events,explicit?2:4)
+        assert.equal(finished.added_events,2)
         assert.equal(checkpoint(binding,id).parser.finished,true)
         assert.equal((await runSync(binding,{now})).added_events,0)
         inspect(root,id,[...done,pending,'마침'])

@@ -160,6 +160,26 @@ test('held worktree cache rechecks object availability and refuses shallow or br
   assert.equal((await runSync(binding)).stored_sessions,1)
 })
 
+test('a sibling paused during automatic prefix collection vetoes the completed turn', async t => {
+  const {dir,initRepo,addWorktree} = makeGitEnv(t)
+  const root = initRepo('repo'), binding = bind(root)
+  const peer = bind(addWorktree(root,'peer'))
+  const log = join(dir,'peer.jsonl'), scope = join(dir,'scope.json')
+  writeFileSync(log,codexSession('peer',peer.root)+lines([
+    {timestamp:'2026-12-15T01:00:04.000Z',type:'event_msg',payload:{type:'task_started'}}
+  ]))
+  writeFileSync(scope,JSON.stringify([{source:'codex',root:log}]))
+  enableFor(binding,scope)
+  await assert.rejects(runSync(binding,{},'manual',{onStage(stage) {
+    if (stage==='before_session_commit') {
+      enableFor(peer,scope)
+      pauseSync(peer)
+    }
+  }}),{code:'SYNC_STATE_CHANGED'})
+  assert.equal((await runSync(binding)).excluded,1)
+  assert.equal(checkpoint(binding,localKey(binding.project_id,'codex','peer')),undefined)
+})
+
 test('a worktree taking its own slot during sync vetoes the pending write', async t => {
   const {dir,initRepo,addWorktree} = makeGitEnv(t)
   const root = initRepo('repo'), binding = bind(root)
