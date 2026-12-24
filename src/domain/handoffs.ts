@@ -149,6 +149,11 @@ export function resume(p: RecallView, data: unknown, environment?: string) {
     truncated:tasks.length > 12 || (tasks.length === 1 && (candidates.length > 12 || runs.length > 12))}
 }
 
+// Codex loads tool descriptions only on demand, so it never learned to save a goal. Say it at the start.
+export const KEEP_GOALS = 'Moonshot Memory keeps the goal and plan of each piece of work across sessions. When the user sets or changes a goal or a plan, ' +
+  'call memory_handoff before you answer, with goal in their words, plan as steps, and one task_id for that piece of work. ' +
+  'Update it when a step is finished. Do not do this for a request that is done in this session.'
+
 const OPEN_WORK = 'Open work in this project, one block per task. When the user\'s request continues one of these tasks, treat its goal and plan ' +
   'as the top context and continue from its next step. When the request is about something else, ignore this section. What the user says now ' +
   'always comes first. Only the user changes a goal: when they do, save it with memory_handoff under the same task_id.'

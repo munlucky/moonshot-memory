@@ -45,7 +45,7 @@ test('each open task keeps its own goal and plan, first in the context, until it
   const second = save('login',{previous_id:first,progress:'Form done.',next_action:'Call the API.'})
   const text = hook(), at = x => text.indexOf(x)
   for (const x of ['Goal: Ship the new login.','2. Wire the API','Next: Call the API.','Goal: Rewrite the guide.']) assert.ok(at(x)>0,x)
-  assert.ok(at('Open work')===0 && at('Use tabs.')>at('Rewrite the guide.'))
+  assert.ok(text.startsWith('Moonshot Memory keeps the goal') && at('Open work')<at('Use tabs.') && at('Use tabs.')>at('Rewrite the guide.'))
   assert.equal(text.split('## login').length,2)
 
   // A new goal for one task leaves the other alone.
