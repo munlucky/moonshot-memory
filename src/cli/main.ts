@@ -534,6 +534,8 @@ async function main() {
     const project = values.host ? [known, autoNews(binding,values.host,newsRoom)].filter(Boolean).join('\n\n') : known
     const text = appendPersonal(project,budget-1)
     if (values.host) startAuto(binding,process.argv[1]!)
+    // Qwen Code 0.21 shows plain text to the user only. The JSON form reaches the model in every version.
+    if (values.host==='qwen') return text ? {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:text}} : undefined
     if (values.host==='agy') return text ? {injectSteps:[{systemMessage:{systemMessage:text}}]} : {}
     return values.json ? {count, lessons, text} : text
   }

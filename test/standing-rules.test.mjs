@@ -234,6 +234,7 @@ test('everywhere snapshots only an approved user rule, keeps project priority an
   everywhere(b.root,'--remove',copy.id)
   const start=host=>{
     const raw=run(b.root,['hook-context','--host',host],0,JSON.stringify({cwd:b.root}))
+    if (host==='qwen') return JSON.parse(raw).hookSpecificOutput.additionalContext
     return host==='agy'?JSON.parse(raw).injectSteps[0].systemMessage.systemMessage:raw
   }
   for (const host of ['agy','qwen','claude','codex']) check(start(host))

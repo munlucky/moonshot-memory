@@ -283,7 +283,7 @@ for (const host of ['agy','qwen']) test(host+' hook-context uses installed comma
   for (const [shell,...args] of shells) {
     const r=spawnSync(shell,[...args,handler.command],{windowsVerbatimArguments:shell==='cmd.exe',cwd:agy?user:second,env,input:body(second),encoding:'utf8',timeout:8000})
     assert.equal(r.status,0,String(r.error)+r.stderr)
-    const text=agy?JSON.parse(r.stdout).injectSteps[0].systemMessage.systemMessage:r.stdout
+    const text=agy?JSON.parse(r.stdout).injectSteps[0].systemMessage.systemMessage:JSON.parse(r.stdout).hookSpecificOutput.additionalContext
     assert.ok(text.includes('Use tabs.'))
   }
   assert.deepEqual(bindings().map(b=>b.root).sort(),[root,second].sort())
