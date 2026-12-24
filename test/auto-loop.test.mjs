@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { storeSession } from '../dist/store/sessions.js'
 import { autoOn, runAuto, startAuto } from '../dist/store/auto-loop.js'
+import { withQuery } from '../dist/store/recall-index.js'
+import { standingRules } from '../dist/retrieval/standing-rules.js'
 
 const entry = resolve('dist/cli/main.js')
 function setup(t) {
@@ -65,6 +67,19 @@ test('only a plain, recent rule is applied without asking, it is announced once 
   say('d',0,'Again. Always use tabs here.')
   await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
   assert.ok(!raw('hook-context').stdout.includes('Use tabs.'))
+})
+
+test('an old statement waits without a question, and every item shows what the user said',async t => {
+  const {raw,cli,binding,say,run} = setup(t)
+  say('a',40,'Not that, make banners amber.'); say('b',5,'Not that, make footers green because amber is taken.')
+  await run(() => [item('correction','Banners are amber.','Not that, make banners amber.'),
+    item('choice','All footers are green.','Not that, make footers green because amber is taken.',{reason:'Amber is taken.'})])
+  const text = raw('hook-context','--host','claude').stdout
+  assert.ok(text.includes('All footers are green. (user said: "Not that, make footers green because amber is taken.")'))
+  assert.ok(!text.includes('Banners are amber') && !raw('hook-context','--host','claude').stdout.includes('not in effect'))
+  assert.equal(cli('review').items.length,2)
+  // The loop asks about its own finds, so they are not announced a second time.
+  assert.ok(!withQuery(binding,standingRules)?.instructions.includes('review --interactive'))
 })
 
 test('a plain change replaces the old rule at once, names it, and undo brings it back',async t => {

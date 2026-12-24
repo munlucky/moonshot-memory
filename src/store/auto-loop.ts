@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { approve, compareClaims, pendingReviews, reject, review } from '../domain/knowledge.js'
 import { requireThat } from '../domain/records.js'
 import type { VerifiedKnowledge } from '../domain/session-extract.js'
-import { currentRules } from '../retrieval/standing-rules.js'
+import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { home, type Binding } from './bindings.js'
 import { withQuery } from './recall-index.js'
 import { stage } from './files.js'
@@ -16,6 +16,8 @@ import { sessionStatus } from './sessions.js'
 const HOSTS: ExtractHost[] = ['claude','codex']
 const INTERVAL_MS = 20 * 3600_000
 const FRESH_MS = 3 * 86400_000
+// Older statements are often settled or outdated by now. They wait for a review without a question.
+const ASK_MS = 14 * 86400_000
 type Applied = {wiki_id:string, proposal_id:string, text:string, before?:string, at:string, told:boolean, shown?:number}
 type Question = {proposal_id:string, asked:boolean, shown?:number}
 type State = {seen:Record<string,number>, applied:Applied[], questions?:Question[]}
@@ -99,11 +101,14 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
       const rows = sessionStatus(b).sessions.filter(r=>r.host===host)
       if (!rows.some(r=>Number(r.events)>(seen[String(r.session_key)] ?? 0))) continue
       const handled: Record<string,number> = {}
-      const res = runHostExtraction(b,{host,only:host,seen,handled,maxSessions:20,taskId:'auto',execHost})
+      const res = runHostExtraction(b,{host,only:host,seen,handled,maxSessions:20,taskId:AUTO_TASK,execHost})
       if (!res.ok) { hosts.push({host,ok:false,limit:res.limit}); continue }
       const applied: Applied[] = [], questions: Question[] = []
       for (const {proposal_id,item} of res.proposals) {
-        if (!certain(item) || opposes(b,item.claim,item.replaces)) { questions.push({proposal_id,asked:false}); continue }
+        if (!certain(item) || opposes(b,item.claim,item.replaces)) {
+          if (Date.now()-Date.parse(item.source.at ?? '')<=ASK_MS) questions.push({proposal_id,asked:false})
+          continue
+        }
         withProject(b,p=>{
           const r = review(p,proposal_id)
           if (r.missing.length) return

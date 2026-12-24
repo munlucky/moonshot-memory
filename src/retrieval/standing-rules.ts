@@ -19,6 +19,9 @@ type Rule = {id:string, text:string, lesson?:true}
 const waiting = (n:number) => n+(n===1 ? ' proposed memory waits' : ' proposed memories wait')+" for the user's review and "+
   'has no effect yet. End your first reply with one line that says so and gives this command: moonmem review --interactive'
 
+// The auto loop asks about its own finds, so they are not counted here.
+export const AUTO_TASK = 'auto'
+
 // Review groups exact repeats by verified source. Here equal text in one task counts once,
 // decided from the index and the notes alone, so connecting never scans the store.
 function pendingCount(p: RecallView) {
@@ -30,7 +33,7 @@ function pendingCount(p: RecallView) {
   for (const row of rows) {
     if (rejected.has(String(row.id))) continue
     const note = p.lookup(String(row.id))?.record
-    if (note?.kind!=='note') continue
+    if (note?.kind!=='note' || note.task_id===AUTO_TASK) continue
     const key = JSON.stringify([note.task_id,note.category,note.basis,normalizeClaim(note.claim),note.target_id])
     open.set(key,(open.get(key) ?? true) && !row.published)
   }

@@ -134,11 +134,11 @@ export function serializeStoredSessions(binding: Binding, opts: ExtractBridgeOpt
   }
 }
 
-// The reason is what a later reader needs to judge whether the rule still holds.
-// A declared rule keeps the user's own words, so a paraphrase can always be checked against them.
-export function claimText({ type, claim, reason, evidence_quotes }: VerifiedKnowledge): string {
+// Every item keeps the user's own words, so a wording that says more than the user did can be seen.
+// Without a short quote the reason is what a later reader needs to judge whether it still holds.
+export function claimText({ claim, reason, evidence_quotes }: VerifiedKnowledge): string {
   const quote = evidence_quotes[0]?.replace(/\s+/g, ' ').trim() ?? ''
-  if (type === 'declared_rule' && quote && quote.length <= 200 && !claim.includes(quote))
+  if (quote && quote.length <= 200 && !claim.includes(quote))
     return `${claim} (${/[가-힣]/.test(claim) ? '사용자 원문' : 'user said'}: "${quote}")`
   if (!reason || reason.length > 200 || claim.includes(reason)) return claim
   return `${claim} (${/[가-힣]/.test(claim) ? '이유' : 'reason'}: ${reason})`
