@@ -31,6 +31,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
     MOONSHOT_MEMORY_HOME:join(root,'data')}
   const file = join(root,config)
   const rules = join(root,guide)
+  const hooked = host==='codex' || host==='claude'
   function run(args=[],status=0) {
     const r = spawnSync(process.execPath,[entry,'setup',host,...args],{env,cwd:root,encoding:'utf8'})
     assert.equal(r.status,status,r.stderr+r.stdout)
@@ -131,7 +132,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
     writeFileSync(file,configText)
     const upgrade=run(['--dry-run'])
     assert.equal(upgrade.operation,'upgrade')
-    assert.deepEqual(upgrade.files.map(f=>f.state),['matched','upgrade'],label)
+    assert.deepEqual(upgrade.files.map(f=>f.state),['matched','upgrade',...hooked?['create']:[]],label)
     assert.equal(upgrade.status,'preview',label)
     assert.equal(readFileSync(rules,'utf8'),original,label)
     assert.equal(run(['--apply',upgrade.digest]).status,'applied',label)
@@ -155,7 +156,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
   writeFileSync(file,optInConfig)
   writeFileSync(rules,original0dfc)
   const bothUpgrade=run(['--dry-run'])
-  assert.deepEqual(bothUpgrade.files.map(f=>f.state),['upgrade','upgrade'])
+  assert.deepEqual(bothUpgrade.files.map(f=>f.state),['upgrade','upgrade',...hooked?['create']:[]])
   assert.equal(bothUpgrade.status,'preview')
   assert.equal(run(['--apply',bothUpgrade.digest]).status,'applied')
   assert.equal(readFileSync(file,'utf8'),configText)
@@ -178,7 +179,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
     writeFileSync(file,old)
     writeFileSync(rules,previous0616f38)
     const plan=run()
-    assert.deepEqual(plan.files.map(f=>f.state),['insert','upgrade'])
+    assert.deepEqual(plan.files.map(f=>f.state),['insert','upgrade','create'])
     writeFileSync(rules,previous0616f38+'\nnew text')
     assert.equal(run(['--apply',plan.digest],3).code,'CONFLICT')
     assert.equal(readFileSync(file,'utf8'),old)

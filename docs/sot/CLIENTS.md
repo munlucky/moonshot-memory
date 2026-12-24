@@ -29,12 +29,14 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 Claude와 Codex 지침에는 턴을 끝내기 전에 이번 작업을 넘어 적용할 사용자 규칙을 확인하고 memory_propose로 제안하라는 문장이 하나 더 있다. 격리한 Claude Code 단일 실행에서 이 문장이 없으면 규칙 18개 중 0개, 있으면 16개 중 5개를 제안했고 일회성 지시 6개는 제안하지 않았다. Codex는 규칙 16개 중 6개에서 16개로 늘었고 일회성 지시 6개는 제안하지 않았다. Qwen과 agy는 측정하지 않아 문구를 바꾸지 않았다. 제안은 검토 대기이며 자동 승인하지 않는다.
 
-| HOST | MCP | 작업 지침 |
-|---|---|---|
-| codex | ~/.codex/config.toml (CODEX_HOME 우선) | 같은 폴더 AGENTS.md |
-| claude | ~/.claude.json | ~/.claude/CLAUDE.md |
-| agy | ~/.gemini/config/mcp_config.json | ~/.gemini/GEMINI.md |
-| qwen | ~/.qwen/settings.json | ~/.qwen/QWEN.md |
+| HOST | MCP | 작업 지침 | SessionStart 훅 |
+|---|---|---|---|
+| codex | ~/.codex/config.toml (CODEX_HOME 우선) | 같은 폴더 AGENTS.md | 같은 폴더 hooks.json |
+| claude | ~/.claude.json | ~/.claude/CLAUDE.md | ~/.claude/settings.json |
+| agy | ~/.gemini/config/mcp_config.json | ~/.gemini/GEMINI.md | 없음 |
+| qwen | ~/.qwen/settings.json | ~/.qwen/QWEN.md | 없음 |
+
+Claude와 Codex는 SessionStart 훅도 같은 미리보기·적용·복원·진단으로 등록한다. 명령은 메모리 홈의 고정 파일 `hook.mjs`를 부르며 `hook-config`의 출력과 같다. Codex는 훅 승인을 순번으로 기억하므로 기존 훅 뒤에 추가한다. 같은 명령이 모든 시작 유형에 한 번 등록돼 있으면 timeout이 있어도 matched다. 이때는 복원 기록에 넣지 않아 `--restore`가 지우지 않는다. matcher로 범위를 줄였거나, 명령을 고쳤거나, 두 번 등록했거나, 예전 `hook-context` 직접 등록이 있으면 conflict이며 세 파일을 모두 바꾸지 않는다. 등록돼 있어도 `hook.mjs`나 `release.json`이 없으면 configured가 아니며 적용하면 다시 만든다. 복원은 훅 등록만 지우고 이 두 파일은 남긴다. Codex는 사용자가 `/hooks`에서 승인해야 훅을 실행한다. setup은 승인 여부를 확인하지 않는다.
 
 표준 JSON 객체와 Codex 전용 TOML 테이블 추가를 지원한다. [agy 설정 경로](https://antigravity.google/docs/settings/?tab=cli)와 [전역 지침](https://antigravity.google/docs/cli/gcli-migration/)을 사용한다. 기존 사용자 홈과 설치된 진입점에서 실행한다. 실제 도구 호출, 지침 로딩, roots 전달은 호스트별 NOT_RUN이다.
 

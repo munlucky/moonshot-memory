@@ -50,7 +50,7 @@ try { cli = JSON.parse(readFileSync(new URL('./release.json', import.meta.url), 
 process.argv = [process.argv[0], cli, 'hook-context', ...process.argv.slice(2)]
 try { await import(pathToFileURL(cli)) } catch { process.exit(0) }
 `
-export function installLauncher(cliPath: string): string {
+export function installLauncher(cliPath: string): void {
   const file = join(home(), 'hook.mjs')
   mkdirSync(home(), { recursive: true, mode: 0o700 })
   for (const [path, text] of [[file, LAUNCHER], [join(home(), 'release.json'), JSON.stringify({ cli: cliPath }) + '\n']] as const) {
@@ -58,29 +58,17 @@ export function installLauncher(cliPath: string): string {
     try { now = readFileSync(path, 'utf8') } catch { /* first use */ }
     if (now !== text) renameSync(stage(path, text), path)
   }
-  return file.replaceAll('\\', '/')
+}
+
+export function sessionStartHook(host: ExtractHost) {
+  const launcher = join(home(), 'hook.mjs').replaceAll('\\', '/')
+  return { hooks: [{ type: 'command', command: `node "${launcher}" --host ${host}` }] }
 }
 
 export function buildSessionStartHookConfig(host: ExtractHost, cliPath: string) {
-  const command = `node "${installLauncher(cliPath)}" --host ${host}`
-  return {
-    host,
-    command,
-    config: {
-      hooks: {
-        SessionStart: [
-          {
-            hooks: [
-              {
-                type: 'command',
-                command
-              }
-            ]
-          }
-        ]
-      }
-    }
-  }
+  installLauncher(cliPath)
+  const hook = sessionStartHook(host)
+  return { host, command: hook.hooks[0]!.command, config: { hooks: { SessionStart: [hook] } } }
 }
 
 // Reads stored, masked/clear session events from the project's SQLite/segment store

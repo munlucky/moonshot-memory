@@ -6,6 +6,7 @@ import { Fault, inputDigest, requireThat } from '../domain/records.js'
 import { bind, boundRoots, current, home, type Binding } from '../store/bindings.js'
 import { stage } from '../store/files.js'
 import { installLauncher } from '../store/session-extract-bridge.js'
+import { launcherReady, registerHook } from './setup-hook.js'
 import {
   discoverOnboardingScope, formatOnboardingScopePreview, resolveHostHomes, writeScopeManifest,
   type HostHomeOverrides, type OnboardingScopePreview
@@ -102,7 +103,8 @@ function paths(host: string, overrides?: HostHomeOverrides) {
     qwen:[join(homes.qwenHome,'settings.json'),join(homes.qwenHome,'QWEN.md')]
   }
   requireThat(Object.hasOwn(targets,host))
-  return targets[host]!
+  const hooks:Record<string,string> = {codex:join(homes.codexHome,'hooks.json'),claude:join(homes.claudeHome,'settings.json')}
+  return {files:targets[host]!,hookFile:hooks[host]}
 }
 
 function read(file:string) {
@@ -339,12 +341,14 @@ function commit(changes:Change[]) {
   }
 }
 
+const CODEX_APPROVAL = 'Codex는 승인한 훅만 실행합니다. Codex에서 /hooks를 열어 SessionStart 훅을 한 번 승인하세요.'
+
 type SetupOptions={apply?:string,restore?:string,diagnose?:boolean,'dry-run'?:boolean}
 
 function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOverrides) {
   const {apply,restore,diagnose} = options
   requireThat([apply,restore,diagnose,options['dry-run']].filter(v=>v !== undefined).length <= 1)
-  const files = paths(host, overrides)
+  const {files,hookFile} = paths(host, overrides)
   const directory = join(home(),'setup')
   const entry = fileURLToPath(new URL('./main.js',import.meta.url))
   const command='moonmem setup '+host
@@ -354,7 +358,9 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
   const capabilities={query_inputs:qwen?'required_only':'standard',
     episode_inputs:qwen?['record_ids']:['record_ids','task_id'],guide:files[1],config:files[0]}
   const checks={host,entry,capabilities,memory_home:home(),host_call:'NOT_RUN',roots:'NOT_RUN',
-    instruction_loading:'NOT_RUN',tool_discovery:'NOT_RUN'}
+    instruction_loading:'NOT_RUN',tool_discovery:'NOT_RUN',
+    ...(hookFile && {session_hook:{file:hookFile,run:'NOT_RUN',...(host === 'codex' && {
+      approval:CODEX_APPROVAL})}})}
   const args = [entry,'serve']
   if (host === 'qwen') args.push('--qwen')
   if (restore !== undefined) {
@@ -363,10 +369,12 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
     requireThat(raw,'CONFLICT',3)
     const entries:ReturnType<typeof receipt>[] = JSON.parse(raw)
     requireThat(inputDigest(host,entries) === restore && entries.length >= files.length,'CONFLICT',3)
-    const extra = entries.slice(files.length).map(item=>item.file)
+    // Only a setup that added the hook has it in the receipt, right after the two managed files.
+    const managed = hookFile && entries[files.length]?.file === hookFile ? [...files,hookFile] : files
+    const extra = entries.slice(managed.length).map(item=>item.file)
     const allowed = new Set(extra.length && host === 'codex' ? boundRoots().map(({root})=>projectConfig(root)) : [])
     requireThat(extra.every(file=>allowed.has(file)),'CONFLICT',3)
-    const changes = [...files,...extra].map((file,i)=>{
+    const changes = [...managed,...extra].map((file,i)=>{
       const item = entries[i]!
       const before = read(file)
       requireThat(file === item.file,'CONFLICT',3)
@@ -395,13 +403,21 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
     changes.push(change)
     return {file,state:change.upgrade!==undefined?'upgrade':before===change.after?'matched':before===null?'create':'insert'}
   })
-  const conflict = changes.length !== files.length
+  if (hookFile && (host === 'claude' || host === 'codex')) {
+    const before = read(hookFile)
+    const after = registerHook(host,before)
+    // Hosts rewrite this file for unrelated settings. Without a change it stays out of the receipt, so it cannot block a restore.
+    if (after !== undefined && after !== before) changes.push({file:hookFile,before,after})
+    report.push({file:hookFile,state:after === undefined?'conflict':after === before?'matched':before === null?'create':'insert'})
+    if (after === before && !launcherReady()) report.push({file:join(home(),'hook.mjs'),state:'create'})
+  }
+  const conflict = report.some(({state})=>state === 'conflict')
   if (host === 'codex') for (const pin of pins(entry)) {
     changes.push(pin)
     report.push({file:pin.file,state:'upgrade'})
   }
   const result = {...checks,files:report,operation:changes.some(c=>c.upgrade)?'upgrade':'install'}
-  const configured=changes.every(c=>c.before === c.after)
+  const configured=report.every(({state})=>state === 'matched')
   if (conflict || diagnose || configured) {
     requireThat(!conflict || apply === undefined,'CONFLICT',3)
     if (conflict) return {...checks,files:report,status:'conflict',
@@ -418,7 +434,7 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
   write(join(directory,digest+'.json'),JSON.stringify(entries))
   commit(changes)
   // The session hook follows the release that was set up last.
-  if (existsSync(join(home(),'hook.mjs'))) installLauncher(entry)
+  if (hookFile || existsSync(join(home(),'hook.mjs'))) installLauncher(entry)
   return {...result,status:'applied',digest,restore:command+' --restore '+digest,next:command+' --diagnose'}
 }
 
@@ -567,7 +583,7 @@ export async function interactiveSetup(options: InteractiveSetupOptions): Promis
   const missingDetected = hosts.filter(h => h.detected && h.status === 'missing')
   if (missingDetected.length) {
     const names = missingDetected.map(h => h.host).join(', ')
-    const answer = await io.ask(`감지된 미설정 호스트(${names})의 MCP·지침 설정을 지금 적용할까요? [y/N]: `)
+    const answer = await io.ask(`감지된 미설정 호스트(${names})의 MCP·지침·세션 시작 훅 설정을 지금 적용할까요? [y/N]: `)
     if (parseYesNo(answer)) {
       for (const item of missingDetected) {
         const plan = setupHostFn(item.host, { 'dry-run': true })
@@ -580,11 +596,12 @@ export async function interactiveSetup(options: InteractiveSetupOptions): Promis
               item.restore = applied.restore
             }
             io.write(`  적용 완료: ${item.host} (복원: ${item.restore ?? `moonmem setup ${item.host} --restore <digest>`})\n`)
+            if (item.host === 'codex') io.write(`  ${CODEX_APPROVAL}\n`)
           }
         }
       }
     } else {
-      io.write('  호스트 MCP·지침 설정 적용을 건너뛰었습니다.\n')
+      io.write('  호스트 설정 적용을 건너뛰었습니다.\n')
     }
   }
 
