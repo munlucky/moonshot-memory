@@ -240,12 +240,12 @@ test('P1-1: 2nd-run 0-byte fast path skips SIDECAR_META_JSON, EXCLUDED, CWD_DELE
   assert.equal(run2.held, 2, '2 CWD_DELETED_UNKNOWN files must stay held')
   assert.equal(run2.excluded, 5, 'SIDECAR_META_JSON + EXCLUDED + PROJECT_MISMATCH + 2 sibling worktrees must stay excluded')
 
-  // Delete companion .jsonl for sidecar -> orphan .meta.json must become held:UNSUPPORTED_FORMAT
+  // Delete companion .jsonl for sidecar -> orphan .meta.json stays excluded with a new reason
   unlinkSync(fSubJsonl)
   const run3 = await runSync(bindingA, {}, 'manual')
-  assert.equal(loadSyncState(bindingA).files[fkSubMeta].status, 'held')
+  assert.equal(loadSyncState(bindingA).files[fkSubMeta].status, 'excluded')
   assert.equal(loadSyncState(bindingA).files[fkSubMeta].reason, 'UNSUPPORTED_FORMAT')
-  assert.equal(run3.held, 3)
+  assert.equal(run3.held, 2)
 })
 
 test('P1-1: worktree & sibling approval changes invalidate PROJECT_MISMATCH / CWD_SIBLING_WORKTREE_* even when bindings.json is untouched', async t => {
@@ -407,12 +407,12 @@ test('P1-2: 70 identical actionable held items suppress repeat alerts, partial r
   const logs = join(dir, 'logs')
   mkdirSync(logs, { recursive: true })
 
-  // Create 70 unsupported .txt files -> 70 actionable held (UNSUPPORTED_FORMAT)
-  const unsupportedPaths = []
+  // Create 70 malformed .jsonl files -> 70 actionable held
+  const malformedPaths = []
   for (let i = 0; i < 70; i++) {
-    const p = join(logs, `legacy-${String(i).padStart(3, '0')}.txt`)
+    const p = join(logs, `legacy-${String(i).padStart(3, '0')}.jsonl`)
     writeFileSync(p, `unsupported-${i}\n`)
-    unsupportedPaths.push(p)
+    malformedPaths.push(p)
   }
 
   const scopePath = join(dir, 'scope.json')
@@ -459,7 +459,7 @@ test('P1-2: 70 identical actionable held items suppress repeat alerts, partial r
   assert.match(cliRaw(repoA, ['status', '--summary']).stdout, /보류 항목 확인 필요/, 'non-quiet status_line stays transparent')
 
   // Partial resolution: remove 5 held files (70 -> 65) -> silent by default!
-  for (let i = 0; i < 5; i++) unlinkSync(unsupportedPaths[i])
+  for (let i = 0; i < 5; i++) unlinkSync(malformedPaths[i])
   const run3 = await runSync(bindingA, {}, 'manual')
   assert.equal(run3.held, 65)
   const state3 = loadSyncState(bindingA)
@@ -654,8 +654,8 @@ test('P1-2: two checkouts of the same project keep binding_id alerts independent
   const logsB = join(dir, 'logs-b')
   mkdirSync(logsA, { recursive: true })
   mkdirSync(logsB, { recursive: true })
-  writeFileSync(join(logsA, 'bad-a.txt'), 'unsupported-a\n')
-  writeFileSync(join(logsB, 'bad-b.txt'), 'unsupported-b\n')
+  writeFileSync(join(logsA, 'bad-a.jsonl'), 'unsupported-a\n')
+  writeFileSync(join(logsB, 'bad-b.jsonl'), 'unsupported-b\n')
 
   const scopeA = join(dir, 'scope-a.json')
   const scopeB = join(dir, 'scope-b.json')

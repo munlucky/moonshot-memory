@@ -435,7 +435,8 @@ export async function evaluateE2EPipeline(dataset) {
         workspaceRoots = [repoForeign]
       } else if (sc.scenario_type === 'ambiguous_workspace_roots') {
         cwd = repoPrimary
-        workspaceRoots = [repoPrimary, repoForeign]
+        // Several roots are attributed by cwd. It is ambiguous only when cwd is in none of them.
+        workspaceRoots = [repoForeign, logsDir]
       } else if (sc.scenario_type === 'missing_task') {
         assistantText = '확인했습니다. 내용을 기록해 두겠습니다.'
       } else if (sc.scenario_type === 'ambiguous_task') {

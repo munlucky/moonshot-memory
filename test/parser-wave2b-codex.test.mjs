@@ -196,9 +196,9 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   // Execute runSync on bindingA
   const runA = await runSync(bindingA, {}, 'manual')
   assert.equal(runA.status, 'synced')
-  assert.equal(runA.stored_sessions, 1, 'only bindingA.root session may be stored by bindingA')
+  assert.equal(runA.stored_sessions, 2, 'only bindingA.root session may be stored by bindingA')
   assert.equal(runA.excluded, 5, 'sibling approved/unapproved + other project + clone must be excluded')
-  assert.equal(runA.held, 6, 'deleted(binding/relay/unknown/zst) + multi-root + reused-path must be held')
+  assert.equal(runA.held, 5, 'deleted(binding/relay/unknown/zst) + reused-path must be held')
 
   const stateA = loadSyncState(bindingA)
   assert.ok(stateA)
@@ -224,8 +224,8 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   assert.equal(tfA('otherProject').reason, 'PROJECT_MISMATCH')
   assert.equal(tfA('clonedProject').status, 'excluded')
   assert.equal(tfA('clonedProject').reason, 'PROJECT_MISMATCH')
-  assert.equal(tfA('multiRoots').status, 'held')
-  assert.equal(tfA('multiRoots').reason, 'MULTI_WORKSPACE_ROOTS')
+  assert.equal(tfA('multiRoots').status, 'synced')
+  assert.ok(checkpoint(bindingA, localKey(bindingA.project_id, 'codex', 's-multi')))
   assert.equal(tfA('reusedPath').status, 'held')
   assert.equal(tfA('reusedPath').reason, 'PROJECT_CONFLICT')
 
@@ -233,7 +233,7 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   assert.ok(checkpoint(bindingA, localKey(bindingA.project_id, 'codex', 's-matched')))
   for (const sid of [
     's-sib-ok', 's-sib-unap-b', 's-sib-unap-u', 's-del-bind', 's-del-relay',
-    's-del-unk', 's-del-unk-zst', 's-other', 's-clone', 's-multi', 's-reused'
+    's-del-unk', 's-del-unk-zst', 's-other', 's-clone', 's-reused'
   ]) {
     assert.equal(checkpoint(bindingA, localKey(bindingA.project_id, 'codex', sid)), undefined,
       `session ${sid} must not be stored during bindingA sync`)
@@ -355,17 +355,7 @@ test('Wave 2B handles runtime_workspace_roots edge cases and keeps matching bind
   const logs = join(dir, 'logs')
   mkdirSync(logs, { recursive: true })
 
-  // 1. Multi-root with target cwd
-  const f1 = join(logs, 'multi-target-first.jsonl')
-  writeFileSync(f1, codexSession('s-m1', repoA, { runtime_workspace_roots: [repoA, repoB] }))
-  assert.equal((await scanSource(bindingA, 'codex', f1)).reason, 'MULTI_WORKSPACE_ROOTS')
-
-  // 2. Multi-root with foreign cwd but target included in runtime_workspace_roots
-  const f2 = join(logs, 'multi-target-second.jsonl')
-  writeFileSync(f2, codexSession('s-m2', repoB, { runtime_workspace_roots: [repoB, repoA] }))
-  assert.equal((await scanSource(bindingA, 'codex', f2)).reason, 'MULTI_WORKSPACE_ROOTS')
-
-  // 3. Multi-root completely unrelated to bindingA -> PROJECT_MISMATCH (excluded, not held)
+  // Multi-root completely unrelated to bindingA -> PROJECT_MISMATCH (excluded, not held)
   const f3 = join(logs, 'multi-unrelated.jsonl')
   writeFileSync(f3, codexSession('s-m3', repoB, { runtime_workspace_roots: [repoB, repoC] }))
   assert.equal((await scanSource(bindingA, 'codex', f3)).reason, 'PROJECT_MISMATCH')
@@ -389,14 +379,7 @@ test('Wave 2B handles runtime_workspace_roots edge cases and keeps matching bind
   writeFileSync(f7, codexSession('s-m7', 'relative/path'))
   assert.equal((await scanSource(bindingA, 'codex', f7)).reason, 'PROJECT_UNKNOWN')
 
-  // 7. turn_context with multiple runtime_workspace_roots after valid session_meta -> MULTI_WORKSPACE_ROOTS
-  const f8 = join(logs, 'turn-multi-roots.jsonl')
-  writeFileSync(f8, codexSession('s-m8', repoA, { runtime_workspace_roots: [repoA] }, [
-    { timestamp: '2026-12-15T01:00:02.500Z', type: 'turn_context', payload: { cwd: repoA, runtime_workspace_roots: [repoA, repoB] } }
-  ]))
-  assert.equal((await scanSource(bindingA, 'codex', f8)).reason, 'MULTI_WORKSPACE_ROOTS')
-
-  // 8. Happy path: matching binding.root executes ZERO git subprocesses (verified with empty PATH)
+  // Happy path: matching binding.root executes ZERO git subprocesses (verified with empty PATH)
   const fValid = join(logs, 'valid-happy.jsonl')
   writeFileSync(fValid, codexSession('s-happy', repoA, { runtime_workspace_roots: [repoA] }))
   const prevPath = process.env.PATH
@@ -435,4 +418,28 @@ test('Wave 2B non-git sibling bindings enforce per-binding consent without propa
   enableFor(bindingB, scopePath)
   assert.equal(isBindingSyncApproved(bindingB), true)
   assert.equal(classifyPathAttribution(bindingA, rootB), 'CWD_SIBLING_WORKTREE_APPROVED')
+})
+
+test('multiple roots follow cwd on every Codex turn', async t => {
+  const { dir, initRepo } = makeGitEnv(t)
+  const a = initRepo('repo-a')
+  const b = initRepo('repo-b')
+  const binding = bind(a)
+  bind(b)
+  const turn = cwd => ({ type: 'turn_context', payload: { cwd, runtime_workspace_roots: [b, a] } })
+  const path = join(dir, 'session.jsonl')
+  for (const [id, cwd, roots, rows, code] of [
+    ['local', a, [b, a], [turn(a)]],
+    ['foreign', b, [b, a], [], 'PROJECT_MISMATCH'],
+    ['moved', a, [a], [turn(b), { type: 'event_msg', payload: { type: 'user_message', message: 'foreign' } }], 'PROJECT_MISMATCH'],
+    ['outside', a, [b, initRepo('repo-c')], [], 'PROJECT_CONFLICT'],
+    ['inside', a, [b, dir], []]
+  ]) {
+    await t.test(id, async () => {
+      writeFileSync(path, codexSession(id, cwd, { runtime_workspace_roots: roots }, rows))
+      const result = readSource(binding, 'codex', path)
+      if (code) await assert.rejects(result, { code })
+      else assert.equal((await result).batch.events.length, 2)
+    })
+  }
 })

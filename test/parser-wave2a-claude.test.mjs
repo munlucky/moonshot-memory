@@ -11,7 +11,7 @@ import { decideCollection, resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from
 import { discoverEntries } from '../dist/adapters/sessions/discover.js'
 import { migrateSource } from '../dist/adapters/sessions/read.js'
 import { enableSync, reconcileBoundaries, runSync, syncSource, syncStatus } from '../dist/adapters/sessions/sync.js'
-import { buildSyncSummary, loadSyncState } from '../dist/adapters/sessions/sync-state.js'
+import { buildSyncSummary, loadSyncState, saveSyncState } from '../dist/adapters/sessions/sync-state.js'
 import { childKey } from '../dist/adapters/sessions/transcript.js'
 import { fixture, lines } from './fixtures/session-adapters.mjs'
 
@@ -295,7 +295,7 @@ test('resolveTerminalHint enforces AGY false, parser.finished preservation, and 
   )
 })
 
-test('paired subagents/*.meta.json is silently excluded across discover, enableSync, batch, and runSync while orphans and other files remain held', async t => {
+test('paired metadata and other non-transcripts are excluded from batch and sync', async t => {
   const { binding, root, temp, file } = fixture(t)
   const claudeDir = join(temp, 'claude')
   mkdirSync(join(claudeDir, 'subagents'), { recursive: true })
@@ -357,24 +357,24 @@ test('paired subagents/*.meta.json is silently excluded across discover, enableS
   assert.equal(summary.has_held, false)
   assert.equal(summary.alert_line, null)
 
-  // 2. Add orphan .meta.json, main-level .meta.json, other .json, and other extension -> all 4 stay held:UNSUPPORTED_FORMAT
+  // 2. Add orphan .meta.json, main-level .meta.json, other .json, and other extension -> all 4 are excluded
   file('claude/subagents/orphan.meta.json', JSON.stringify({ agentType: 'Explore' }))
   file('claude/main.meta.json', JSON.stringify({ agentType: 'Main' }))
   file('claude/subagents/extra.json', JSON.stringify({ foo: 'bar' }))
   file('claude/subagents/notes.txt', 'plain text')
 
   const mixedBatch = await batchSources(binding, manifest)
-  assert.equal(mixedBatch.totals.unidentified_files, 4)
+  assert.equal(mixedBatch.totals.unidentified_files, 0)
   assert.equal(
-    mixedBatch.files.filter(f => f.reason === 'UNSUPPORTED_FORMAT').length,
+    mixedBatch.files.filter(f => f.sidecar && f.reason === 'UNSUPPORTED_FORMAT').length,
     4
   )
 
   const mixedSync = await runSync(binding, { now: Date.parse('2026-12-15T01:06:00.000Z') })
-  assert.equal(mixedSync.held, 4)
-  assert.equal(mixedSync.excluded, 1)
-  assert.equal(mixedSync.sources.claude.held_files, 1)
-  assert.equal(mixedSync.sources.claude_subagents.held_files, 3)
+  assert.equal(mixedSync.held, 0)
+  assert.equal(mixedSync.excluded, 5)
+  assert.equal(mixedSync.sources.claude.held_files, 0)
+  assert.equal(mixedSync.sources.claude_subagents.held_files, 0)
 })
 
 test('incremental zero-event metadata/ignored/duplicate advances cursor without L0 writes while incomplete trailing line and parse errors forbid both', async t => {
@@ -734,4 +734,23 @@ test('single-file migrateSource/syncSource share decideCollection and preserve Q
   const qSync = await runSync(binding)
   assert.equal(qSync.deferred, 1)
   assert.equal(qSync.added_events, 0)
+})
+
+test('sync corrects an unchanged held side file and keeps malformed JSONL held', async t => {
+  const { binding, temp, file } = fixture(t)
+  const entry = { source: 'claude', root: join(temp, 'claude') }
+  mkdirSync(entry.root)
+  file('claude/notes.pdf', 'notes')
+  file('claude/broken.jsonl', 'broken\n')
+  const manifest = file('scope.json', JSON.stringify([entry]))
+  enableSync(binding, manifest, enableSync(binding, manifest).digest)
+  const { file_key, host, source, mark } = discoverEntries([entry]).find(c => c.path.endsWith('notes.pdf'))
+  const saved = loadSyncState(binding)
+  const next = structuredClone(saved)
+  next.files[file_key] = { file_key, host, source, mark, status: 'held', reason: 'UNSUPPORTED_FORMAT' }
+  saveSyncState(binding, next, saved)
+  const result = await runSync(binding, {})
+  assert.equal(loadSyncState(binding).files[file_key].status, 'excluded')
+  assert.equal(result.held, 1)
+  assert.equal(result.excluded, 1)
 })

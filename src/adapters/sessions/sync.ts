@@ -332,7 +332,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       const prior=saved.files[item.file_key]
       const srcStats=sources[item.source]!
       if (item.sidecar) {
-        if (prior && prior.status==='excluded' && prior.reason==='SIDECAR_META_JSON' && prior.mark===item.mark) {
+        if (prior && prior.status==='excluded' && prior.reason===item.reason && prior.mark===item.mark) {
           nextFiles[item.file_key]=prior
         } else {
           nextFiles[item.file_key]={

@@ -132,6 +132,30 @@ test('real stdio: contracts, independent checks, review, correction and isolated
     await denied.call('memory_resume',{},'UNBOUND')
     await denied.close()
   }
+  const extra = join(temp,'extra')
+  mkdirSync(extra)
+  for (const [name,pin,folders,expected] of [
+    ['one bound',undefined,[extra,root]], ['pinned',binding_id,[root,extra]],
+    ['duplicate',undefined,[root,root]], ['none',undefined,[extra,temp],'UNBOUND'],
+    ['ambiguous',undefined,[root,otherRoot],'UNBOUND'],
+    ['wrong pin',binding_id,[extra,otherRoot],'UNBOUND']
+  ]) {
+    await t.test('multi-root ' + name,async () => {
+      const multi = await connect(undefined,pin,folders)
+      await multi.call('memory_resume',{},expected)
+      await multi.close()
+    })
+  }
+  const gitClient = await connect(undefined,undefined,[otherRoot,extra])
+  await gitClient.call('memory_resume',{})
+  renameSync(join(otherRoot,'.git'),join(temp,'saved-git'))
+  try {
+    await gitClient.call('memory_resume',{},'UNBOUND')
+    failure('binding_invalid')
+  } finally {
+    renameSync(join(temp,'saved-git'),join(otherRoot,'.git'))
+    await gitClient.close()
+  }
   const roots = [root]
   const direct = await connect(undefined,undefined,roots)
   await direct.call('memory_resume',{})

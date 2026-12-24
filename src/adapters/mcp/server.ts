@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -123,22 +123,26 @@ export async function serve(args: string[], observe?: Observer) {
     }
     try {
       requireThat(bindings.length < 2 && !bindings[0]?.startsWith('-'),'UNBOUND',3)
-      let root: string | undefined
+      let hostRoots: string[] | undefined
       if (server.getClientCapabilities()?.roots) {
         try {
           failure='roots_request'
           const {roots} = await trace.measureAsync('roots', () => server.listRoots())
-          failure=roots.length===0?'roots_empty':roots.length>1?'roots_multiple':'roots_invalid'
-          requireThat(roots.length === 1)
-          const url = new URL(roots[0]!.uri)
-          requireThat(url.protocol === 'file:' && !url.host && !url.search && !url.hash && !url.pathname.startsWith('//'))
-          root = realpathSync.native(fileURLToPath(url))
+          failure=roots.length===0?'roots_empty':'roots_invalid'
+          requireThat(roots.length>0)
+          hostRoots=roots.map(({uri})=>{
+            const url = new URL(uri)
+            requireThat(url.protocol === 'file:' && !url.host && !url.search && !url.hash && !url.pathname.startsWith('//'))
+            const root = realpathSync.native(fileURLToPath(url))
+            requireThat(statSync(root).isDirectory())
+            return root
+          })
         } catch { throw new Fault('UNBOUND',3) }
       }
       failure='binding_invalid'
       // Bound Git subprocesses per connection. Each request verifies its own roots.
       const binding = await trace.measureAsync('binding', () => {
-        const request=pending.then(()=>forMcp(bindings[0],root,reason=>{failure=reason}))
+        const request=pending.then(()=>forMcp(bindings[0],hostRoots,reason=>{failure=reason}))
         pending=request.then(()=>{},()=>{})
         return request
       })

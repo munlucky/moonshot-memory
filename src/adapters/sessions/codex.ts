@@ -1,7 +1,8 @@
-import { isAbsolute } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { isAbsolute, relative } from 'node:path'
 import { Fault, requireThat } from '../../domain/records.js'
 import { localKey, type ParserContext } from '../../domain/session.js'
-import type { Binding } from '../../store/bindings.js'
+import { inside, type Binding } from '../../store/bindings.js'
 import { checkRoot, fields, identifier, matchesBindingRoot, object, text, Transcript, type Row } from './transcript.js'
 
 // The host repeats its question and internal routing ID alongside the user's reply.
@@ -51,20 +52,23 @@ export class Codex {
     this.order++
     if (row.type==='session_meta' || row.type==='turn_context') {
       const roots=p.runtime_workspace_roots
+      checkRoot(t.binding,p.cwd)
       if (roots!==undefined) {
-        if (Array.isArray(roots) && roots.length>1 &&
-            (matchesBindingRoot(t.binding,p.cwd) || roots.some(r=>matchesBindingRoot(t.binding,r)))) {
-          throw new Fault('MULTI_WORKSPACE_ROOTS')
+        requireThat(Array.isArray(roots) && roots.length>0,'PROJECT_UNKNOWN')
+        if (roots.length===1) {
+          const singleRoot=text(roots[0])
+          requireThat(singleRoot && isAbsolute(singleRoot),'PROJECT_UNKNOWN')
+          requireThat(matchesBindingRoot(t.binding,singleRoot),'PROJECT_CONFLICT')
+        } else {
+          // checkRoot has already attributed the canonical cwd to this binding.
+          requireThat(roots.some(root=>{
+            if (typeof root!=='string' || !isAbsolute(root)) return false
+            try {
+              const path=realpathSync.native(root)
+              return !relative(path,t.binding.root) || inside(path,t.binding.root)
+            } catch {return false}
+          }),'PROJECT_CONFLICT')
         }
-        checkRoot(t.binding,p.cwd)
-        requireThat(Array.isArray(roots),'PROJECT_UNKNOWN')
-        requireThat(roots.length<=1,'MULTI_WORKSPACE_ROOTS')
-        requireThat(roots.length===1,'PROJECT_UNKNOWN')
-        const singleRoot=text(roots[0])
-        requireThat(singleRoot && isAbsolute(singleRoot),'PROJECT_UNKNOWN')
-        requireThat(matchesBindingRoot(t.binding,singleRoot),'PROJECT_CONFLICT')
-      } else {
-        checkRoot(t.binding,p.cwd)
       }
       if (row.type==='turn_context') {requireThat(this.meta,'PROJECT_UNKNOWN');return}
       requireThat(!this.meta,'MIXED_SESSION')

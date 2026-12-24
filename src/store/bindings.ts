@@ -141,19 +141,30 @@ export function connectRun(binding: Binding, target: z.infer<typeof link>, confi
   local.relay = [...(local.relay ?? []),target]
   renameSync(stage(file(),JSON.stringify(all) + '\n'),file())
 }
-function selectServerBinding(explicit?: string, hostRoot?: string,
-  failed?: (reason:'binding_conflict'|'binding_missing'|'binding_root')=>void) {
+function selectServerBinding(explicit?: string, hostRoots?: string|string[],
+  failed?: (reason:'roots_multiple'|'binding_conflict'|'binding_missing'|'binding_root')=>void) {
   const env = process.env.MOONSHOT_MEMORY_BINDING
   if (env && explicit !== undefined && env !== explicit) {
     failed?.('binding_conflict')
     throw new Fault('UNBOUND',3)
   }
   const id = explicit ?? (env || undefined)
-  if (id === undefined && !hostRoot) {
+  if (id === undefined && !hostRoots) {
     failed?.('binding_missing')
     throw new Fault('UNBOUND',3)
   }
   const all=load()
+  // Resolve all roots against one snapshot before applying a pin. A pin must
+  // never hide a second registration, even one whose Git identity has changed.
+  let hostRoot = typeof hostRoots==='string' ? hostRoots : hostRoots?.[0]
+  if (Array.isArray(hostRoots) && hostRoots.length!==1) {
+    const registered = all.filter(b=>hostRoots.some(root=>same(b.root,root)))
+    if (registered.length!==1) {
+      failed?.(registered.length?'roots_multiple':'binding_missing')
+      throw new Fault('UNBOUND',3)
+    }
+    hostRoot = registered[0]!.root
+  }
   const matches = all.filter(b => id !== undefined ? b.binding_id === id :
     relative(b.root,hostRoot!) === '')
   const binding = matches[0]

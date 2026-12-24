@@ -103,11 +103,10 @@ export function discoverEntries(entries:ScopeEntry[]) {
         return
       } else if (!s.isFile() || s.nlink!==1n) item.reason='UNSAFE_SOURCE'
       else if (host==='agy' && !item.agy) item.reason=source==='agy_cli'?agyReasons.cli:agyReasons.app
-      else if (isPairedClaudeSubagentMeta(host,source,path)) {
+      else if (!(host==='codex'?/\.jsonl(\.zst)?$/i:/\.jsonl$/i).test(path)) {
         item.sidecar=true
-        item.reason='SIDECAR_META_JSON'
+        item.reason=isPairedClaudeSubagentMeta(host,source,path)?'SIDECAR_META_JSON':'UNSUPPORTED_FORMAT'
       }
-      else if (!(host==='codex'?/\.jsonl(\.zst)?$/i:/\.jsonl$/i).test(path)) item.reason='UNSUPPORTED_FORMAT'
       else if (!item.bytes) item.reason='EMPTY_SOURCE'
       else if (item.bytes>maxDecoded && !/\.zst$/i.test(path)) item.reason='SOURCE_TOO_LARGE'
     } catch (error) {

@@ -99,7 +99,7 @@ moonmem receive --from <checkout> --remote <name> [--trust <digest>]
 `setup qwen`만 `serve --qwen`을 등록한다. 기존 일반 등록이나 다른 설치 경로는 충돌로 보호한다. [설치 전환 절차](sot/ROLLOUT.md)에 따라 이전 설정을 복원한 뒤 새 digest를 확인한다.
 
 init은 로컬 데이터 디렉터리만 만든다.
-bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 루트 생략 시 Git 최상위 경로를 찾는다. Git worktree 목록에 등록된 실제 루트와 공통 Git 디렉터리가 일치하고 기존 project_id가 하나이면 이를 재사용한다. 등록이 없으면 새 프로젝트를 만든다. 상충하는 귀속이나 독립 Git 저장소에 기존 ID를 강제하는 요청은 거부한다. 명시적인 비 Git 폴더 등록은 유지한다. 일반 명령은 가장 가까운 등록 루트를 찾되 미등록 Git 루트를 넘어가지 않는다. MCP의 명시 ID와 단일 roots 검증은 [클라이언트 계약](sot/CLIENTS.md)을 유지한다.
+bind는 해당 PC의 실제 checkout과 영속 project_id를 연결하고 binding-id를 발급한다. 루트 생략 시 Git 최상위 경로를 찾는다. Git worktree 목록에 등록된 실제 루트와 공통 Git 디렉터리가 일치하고 기존 project_id가 하나이면 이를 재사용한다. 등록이 없으면 새 프로젝트를 만든다. 상충하는 귀속이나 독립 Git 저장소에 기존 ID를 강제하는 요청은 거부한다. 명시적인 비 Git 폴더 등록은 유지한다. 일반 명령은 가장 가까운 등록 루트를 찾되 미등록 Git 루트를 넘어가지 않는다. MCP의 명시 ID와 roots 검증은 [클라이언트 계약](sot/CLIENTS.md)을 유지한다.
 
 같은 프로젝트의 다른 worktree도 각각 등록한다. 지속 수집 권한과 위치는 바인딩에 귀속한다. 기존 `collection/sync-state.json`은 기록된 소유자만 사용하고 추가 checkout은 프로젝트 디렉터리의 `sync-<binding_id>.json`을 사용한다. 설치·등록·조회는 수집을 켜지 않는다.
 

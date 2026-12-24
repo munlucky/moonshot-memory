@@ -13,7 +13,7 @@ const controls = ['DEC-10', 'DEC-20', 'DEC-25', 'DEC-29']
 const misses = ['DEC-05', 'DEC-15']
 const dropReasons = {
   incomplete_turn: 'INCOMPLETE_TURN', invalid_jsonl: 'INVALID_JSONL',
-  foreign_cwd: 'PROJECT_MISMATCH', ambiguous_workspace_roots: 'MULTI_WORKSPACE_ROOTS',
+  foreign_cwd: 'PROJECT_MISMATCH', ambiguous_workspace_roots: 'PROJECT_CONFLICT',
   missing_task: 'MISSING_TASK', ambiguous_task: 'AMBIGUOUS_TASK',
   subagent_turn: 'SUBAGENT_EXCLUDED', unapproved_pending: 'UNAPPROVED_PENDING',
   cross_lang_query_gap: 'RECALL_QUERY_MISS'

@@ -282,7 +282,8 @@ test('batch holds conflicting copies, partial turns, foreign projects and unsafe
   manifest()
   const {totals,files,sessions,digest}=await run()
   assert.equal(totals.oversize_files,3)
-  assert.equal(totals.unidentified_files,8)
+  // A text file is not a conversation, so it is not counted among the unidentified ones.
+  assert.equal(totals.unidentified_files,7)
   assert.equal(totals.unique_sessions,4)
   assert.equal(totals.held,2)
   assert.equal(totals.partial,1)
