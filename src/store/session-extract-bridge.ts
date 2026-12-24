@@ -1,6 +1,6 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { inputDigest } from '../domain/records.js'
 import { normalizeClaim, propose } from '../domain/knowledge.js'
 import { currentRules } from '../retrieval/standing-rules.js'
@@ -15,7 +15,6 @@ import {
 } from '../domain/session-extract.js'
 import { home, type Binding } from './bindings.js'
 import type { Note } from '../domain/records.js'
-import { stage } from './files.js'
 import { withProject } from './project.js'
 import { sessionStatus, showSession } from './sessions.js'
 
@@ -26,6 +25,8 @@ export type ExtractBridgeOptions = {
   maxAssistantChars?: number
   taskId?: string
   apply?: boolean
+  only?: string
+  seen?: Record<string, number>
 }
 
 export type HostExecResult = {
@@ -66,14 +67,16 @@ export function buildSessionStartHookConfig(host: ExtractHost, cliPath: string) 
 // into RawSession[] for extraction and deterministic grounding verification.
 export function loadStoredSessionsForExtraction(
   binding: Binding,
-  opts: { maxSessions?: number; maxAssistantChars?: number } = {}
+  opts: { maxSessions?: number; maxAssistantChars?: number; only?: string; seen?: Record<string, number> } = {}
 ): RawSession[] {
   const maxSessions = opts.maxSessions ?? 60
-  const maxAssistantChars = opts.maxAssistantChars ?? 400
+  // Most of a transcript is the agent talking. A short lead is enough to read the user's reply.
+  const maxAssistantChars = opts.maxAssistantChars ?? 160
   if (!existsSync(join(home(), 'projects', binding.project_id, 'sessions'))) return []
   // Session keys are hashes, so their order says nothing about time. Read each session's
   // last event, take the most recent ones and hand them over oldest first.
-  const list = sessionStatus(binding).sessions.map(row => {
+  const list = sessionStatus(binding).sessions.filter(row => (!opts.only || row.host === opts.only) &&
+    Number(row.events) > (opts.seen?.[String(row.session_key)] ?? 0)).map(row => {
     const key = String(row.session_key)
     const last = showSession(binding, key, Math.max(0, Number(row.events) - 1), 1).events.at(-1)
     return { key, at: String(last?.observed_at ?? '') }
@@ -83,14 +86,14 @@ export function loadStoredSessionsForExtraction(
   for (const { key, at } of list) {
     if (sessions.length >= maxSessions) break
     const events: RawSession['events'] = []
-    let from = 0
+    let from = opts.seen?.[key] ?? 0
     while (true) {
       const page = showSession(binding, key, from, 100)
       page.events.forEach((e, i) => {
         if (e.masking !== 'clear' && e.masking !== 'masked') return
         if (!e.body) return
         const role = e.role === 'user' ? 'user' : e.role === 'assistant' ? 'assistant' : 'tool'
-        events.push({ role, seq: from + i, body: role === 'user' ? e.body : e.body.slice(0, maxAssistantChars) })
+        events.push({ role, seq: from + i, at: e.observed_at, body: role === 'user' ? e.body : e.body.slice(0, maxAssistantChars) })
       })
       if (!page.more || page.events.length === 0) break
       from += page.events.length
@@ -122,7 +125,11 @@ export function serializeStoredSessions(binding: Binding, opts: ExtractBridgeOpt
 }
 
 // The reason is what a later reader needs to judge whether the rule still holds.
-function claimText({ claim, reason }: VerifiedKnowledge): string {
+// A declared rule keeps the user's own words, so a paraphrase can always be checked against them.
+export function claimText({ type, claim, reason, evidence_quotes }: VerifiedKnowledge): string {
+  const quote = evidence_quotes[0]?.replace(/\s+/g, ' ').trim() ?? ''
+  if (type === 'declared_rule' && quote && quote.length <= 200 && !claim.includes(quote))
+    return `${claim} (${/[가-힣]/.test(claim) ? '사용자 원문' : 'user said'}: "${quote}")`
   if (!reason || reason.length > 200 || claim.includes(reason)) return claim
   return `${claim} (${/[가-힣]/.test(claim) ? '이유' : 'reason'}: ${reason})`
 }
@@ -134,13 +141,13 @@ export function verifyAndApplyExtracted(
 ): {
   sessions: number
   verified: VerifiedKnowledge[]
-  proposals: Array<{ proposal_id: string; claim: string; type: string }>
+  proposals: Array<{ proposal_id: string; claim: string; type: string; item: VerifiedKnowledge }>
 } {
   const sessions = loadStoredSessionsForExtraction(binding, opts)
   const known = knownKnowledge(binding)
   const said = new Set(known.map(k => normalizeClaim(k.text)))
   const verified = verifyExtractedKnowledge(candidates, sessions, known).filter(item => !said.has(normalizeClaim(claimText(item))))
-  const proposals: Array<{ proposal_id: string; claim: string; type: string }> = []
+  const proposals: Array<{ proposal_id: string; claim: string; type: string; item: VerifiedKnowledge }> = []
 
   if (opts.apply && verified.length) {
     const taskId = opts.taskId ?? 'session-extract'
@@ -159,7 +166,7 @@ export function verifyAndApplyExtracted(
           // Opens with: moonmem session show SESSION_ID --from N
           event: { host: hosts.get(item.source.session_id)!, session_id: item.source.session_id, event_id: `seq-${item.source.seq ?? 0}` }
         })
-        proposals.push({ proposal_id: res.proposal_id, claim: item.claim, type: item.type })
+        proposals.push({ proposal_id: res.proposal_id, claim: item.claim, type: item.type, item })
       }
     })
   }
@@ -251,7 +258,7 @@ export function runHostExtraction(
   const host: ExtractHost = opts.host ?? 'claude'
   const sessions = loadStoredSessionsForExtraction(binding, opts)
   if (!sessions.length) {
-    return { host, ok: true, limit: false, sessions: 0, verified: [] as VerifiedKnowledge[], proposals: [] as Array<{ proposal_id: string; claim: string; type: string }>, cost_usd: 0 }
+    return { host, ok: true, limit: false, sessions: 0, verified: [] as VerifiedKnowledge[], proposals: [] as ReturnType<typeof verifyAndApplyExtracted>['proposals'], cost_usd: 0 }
   }
   const transcript = serializeSessionsForExtraction(sessions, knownKnowledge(binding))
   const runner = opts.execHost ?? defaultExecHost
@@ -259,7 +266,7 @@ export function runHostExtraction(
   if (!execRes.ok) {
     return {
       host, ok: false, limit: execRes.limit, sessions: sessions.length,
-      verified: [] as VerifiedKnowledge[], proposals: [] as Array<{ proposal_id: string; claim: string; type: string }>,
+      verified: [] as VerifiedKnowledge[], proposals: [] as ReturnType<typeof verifyAndApplyExtracted>['proposals'],
       cost_usd: execRes.cost_usd, reason: execRes.reason
     }
   }
@@ -275,128 +282,3 @@ export function runHostExtraction(
 }
 
 type EventHost = NonNullable<Note['event']>['host']
-
-function watermarkPath(binding: Binding): string {
-  return join(home(), 'projects', binding.project_id, 'extract-watermark.json')
-}
-
-export function computeSessionWatermark(binding: Binding): { count: number; fingerprint: string } {
-  const sessionsDir = join(home(), 'projects', binding.project_id, 'sessions')
-  if (!existsSync(sessionsDir)) {
-    return {
-      count: 0,
-      fingerprint: inputDigest('extract-watermark', [binding.project_id, []])
-    }
-  }
-  const rows = sessionStatus(binding).sessions
-  const summary = rows.map(r => [String(r.session_key), Number(r.events)])
-  return {
-    count: rows.length,
-    fingerprint: inputDigest('extract-watermark', [binding.project_id, summary])
-  }
-}
-
-function readWatermark(binding: Binding): string | undefined {
-  const path = watermarkPath(binding)
-  if (!existsSync(path)) return undefined
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    return typeof parsed?.fingerprint === 'string' ? parsed.fingerprint : undefined
-  } catch {
-    return undefined
-  }
-}
-
-export function noteAutoExtract(binding: Binding) { markAttempt(binding) }
-
-function writeWatermark(binding: Binding, fingerprint: string, host: ExtractHost, proposals: number) {
-  const path = watermarkPath(binding)
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const payload = JSON.stringify({
-    schema_version: 1,
-    project_id: binding.project_id,
-    fingerprint,
-    last_host: host,
-    last_proposals: proposals,
-    updated_at: new Date().toISOString()
-  }) + '\n'
-  renameSync(stage(path, payload), path)
-}
-
-// Each run sends up to 60 sessions to a model and spends the user's quota, so it is off until the
-// user names the host: MOONSHOT_MEMORY_AUTO_EXTRACT=claude or codex.
-export function autoExtractHost(): ExtractHost | undefined {
-  const v = process.env.MOONSHOT_MEMORY_AUTO_EXTRACT
-  return v === 'claude' || v === 'codex' ? v : undefined
-}
-const AUTO_INTERVAL_MS = 20 * 3600_000
-export function autoExtractDue(binding: Binding, now = Date.now()): boolean {
-  if (!autoExtractHost() || process.env.NODE_TEST_CONTEXT) return false
-  try { return now - statSync(attemptPath(binding)).mtimeMs >= AUTO_INTERVAL_MS } catch { return true }
-}
-const attemptPath = (binding: Binding) => join(home(), 'projects', binding.project_id, 'extract-attempt')
-// Failed runs count too: a limit must not be retried at every session start.
-function markAttempt(binding: Binding) {
-  mkdirSync(dirname(attemptPath(binding)), { recursive: true, mode: 0o700 })
-  writeFileSync(attemptPath(binding), new Date().toISOString() + '\n', { mode: 0o600 })
-}
-
-// Watermarked extraction. A second host is used only when the caller lists it.
-// Does nothing (0 LLM calls, $0) when no new sessions/events arrived since last run.
-export function runAutoExtractIfChanged(
-  binding: Binding,
-  opts: ExtractBridgeOptions & { hosts?: ExtractHost[]; execHost?: HostExtractorFn } = {}
-) {
-  const wm = computeSessionWatermark(binding)
-  if (wm.count === 0) {
-    return { ran: false, skipped: 'empty' as const, sessions: 0, proposals: [] as Array<{ proposal_id: string; claim: string; type: string }> }
-  }
-  if (readWatermark(binding) === wm.fingerprint) {
-    return { ran: false, skipped: 'unchanged' as const, sessions: wm.count, proposals: [] as Array<{ proposal_id: string; claim: string; type: string }> }
-  }
-
-  // One host by default. Falling back would hand one vendor's sessions to another.
-  const hosts: ExtractHost[] = opts.hosts?.length ? opts.hosts : [autoExtractHost() ?? 'claude']
-  let lastFail: ReturnType<typeof runHostExtraction> | undefined
-  for (const host of hosts) {
-    const res = runHostExtraction(binding, { ...opts, host, apply: opts.apply ?? true })
-    if (res.ok) {
-      if (opts.apply ?? true) writeWatermark(binding, wm.fingerprint, host, res.proposals.length)
-      return { ran: true, ...res }
-    }
-    lastFail = res
-    if (!res.limit) break
-  }
-  return {
-    ran: true,
-    ok: false,
-    limit: lastFail?.limit ?? false,
-    host: lastFail?.host ?? hosts[0]!,
-    sessions: wm.count,
-    verified: [] as VerifiedKnowledge[],
-    proposals: [] as Array<{ proposal_id: string; claim: string; type: string }>,
-    cost_usd: lastFail?.cost_usd ?? 0,
-    reason: lastFail?.reason ?? 'extraction failed'
-  }
-}
-
-// Fires detached background auto-extract only when new sessions exist (never blocks hook-context).
-export function triggerBackgroundAutoExtract(binding: Binding, cliPath: string): boolean {
-  if (!autoExtractDue(binding)) return false
-  try {
-    const wm = computeSessionWatermark(binding)
-    if (wm.count === 0 || readWatermark(binding) === wm.fingerprint) return false
-    markAttempt(binding)
-    const child = spawn(process.execPath, [cliPath, 'extract', 'auto', '--json'], {
-      cwd: binding.root,
-      env: process.env,
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true
-    })
-    child.unref()
-    return true
-  } catch {
-    return false
-  }
-}

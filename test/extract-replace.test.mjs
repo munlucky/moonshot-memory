@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { storeSession } from '../dist/store/sessions.js'
-import { autoExtractDue, loadStoredSessionsForExtraction, runHostExtraction } from '../dist/store/session-extract-bridge.js'
+import { loadStoredSessionsForExtraction, runHostExtraction } from '../dist/store/session-extract-bridge.js'
 import { formatHookContext, HOOK_LIMITS } from '../dist/domain/session-extract.js'
 
 const entry = resolve('dist/cli/main.js')
@@ -71,7 +71,7 @@ test('a changed rule replaces the approved one and names the session it came fro
   const id = second.proposals[0].proposal_id, seen = cli('review',id)
   assert.equal(seen.target_id,old)
   const wiki = approve(id), text = raw(['hook-context']).stdout
-  assert.ok(text.includes('Logs must be in German. (reason: Support moved)') && !text.includes('in English'))
+  assert.ok(text.includes('Logs must be in German. (user said: "logs must be in German from now on.")') && !text.includes('in English'))
   // The recorded origin opens the very message the user wrote.
   const {event} = seen, from = event.event_id.replace('seq-','')
   assert.equal(cli('session','show',event.session_id,'--from',from,'--limit','1').events[0].body,'Support moved, so logs must be in German from now on.')
@@ -92,16 +92,4 @@ test('the hook stays silent outside a bound project and never exceeds a host lim
     assert.ok(Buffer.byteLength(text)<=limit && shown>50)
     assert.ok(text.includes(300-shown+' more approved items are not shown'))
   }
-})
-
-test('nothing is sent to a model in the background until the user names a host',t => {
-  const {binding} = setup(t), keep = {...process.env}
-  delete process.env.NODE_TEST_CONTEXT
-  t.after(() => { process.env.NODE_TEST_CONTEXT = keep.NODE_TEST_CONTEXT ?? ''; delete process.env.MOONSHOT_MEMORY_AUTO_EXTRACT })
-  delete process.env.MOONSHOT_MEMORY_AUTO_EXTRACT
-  assert.equal(autoExtractDue(binding),false)
-  process.env.MOONSHOT_MEMORY_AUTO_EXTRACT = '1'
-  assert.equal(autoExtractDue(binding),false)
-  process.env.MOONSHOT_MEMORY_AUTO_EXTRACT = 'claude'
-  assert.equal(autoExtractDue(binding),true)
 })

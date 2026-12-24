@@ -1,0 +1,112 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { storeSession } from '../dist/store/sessions.js'
+import { autoOn, runAuto, startAuto } from '../dist/store/auto-loop.js'
+
+const entry = resolve('dist/cli/main.js')
+function setup(t) {
+  const temp = mkdtempSync(join(tmpdir(),'moonmem-auto-')), old = process.env.MOONSHOT_MEMORY_HOME
+  const home = process.env.MOONSHOT_MEMORY_HOME = join(temp,'home'), root = join(temp,'project')
+  t.after(() => {
+    if (old === undefined) delete process.env.MOONSHOT_MEMORY_HOME
+    else process.env.MOONSHOT_MEMORY_HOME = old
+    rmSync(temp,{recursive:true,force:true,maxRetries:3})
+  })
+  mkdirSync(root)
+  const raw = (...args) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:'',
+    env:{...process.env,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}})
+  const cli = (...args) => {
+    const r = raw(...args,'--json')
+    assert.equal(r.status,0,args.join(' ')+r.stdout+r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  cli('init')
+  const binding = {...cli('bind','--root',root),root}
+  const say = (id,days,body,host='claude',start=0) => storeSession(binding,{project_id:binding.project_id,host,session_id:id,start,
+    cursor:{format:'jsonl',position:10+start,fingerprint:createHash('sha256').update(id+start).digest('hex')},
+    events:[{project_id:binding.project_id,role:'user',visibility:'public',observed_at:new Date(Date.now()-days*86400_000).toISOString(),body}]})
+  const asked = []
+  const run = answer => runAuto(binding,(host,system,transcript) => {
+    asked.push([host,transcript])
+    return {ok:true,limit:false,cost_usd:0,text:JSON.stringify(answer(transcript,host))}
+  })
+  return {raw,cli,binding,say,run,asked}
+}
+const item = (type,claim,quote,extra={}) => ({type,claim,evidence_quotes:[quote],reason:'',...extra})
+
+test('only a plain, recent rule is applied without asking, it is announced once and can be undone',async t => {
+  const {raw,cli,say,run} = setup(t)
+  say('a',0,'Fix it. Always use tabs here.')
+  say('b',30,'Old habit. Always use CRLF here.')
+  say('c',0,'Not that, use amber for the banner.')
+  await run(() => [item('declared_rule','Use tabs.','Always use tabs here.'),item('declared_rule','Use CRLF.','Always use CRLF here.'),
+    item('correction','Banners are amber.','Not that, use amber for the banner.')])
+  const [rule,...none] = cli('auto','status').applied
+  assert.deepEqual([rule.text,none],['Use tabs. (user said: "Always use tabs here.")',[]])
+  assert.deepEqual(cli('review').items.map(i => i.diff.after.split(' (')[0]).sort(),['Banners are amber.','Use CRLF.'])
+
+  // A manual look does not use up the notice.
+  assert.ok(!raw('hook-context').stdout.includes('Newly remembered'))
+  const first = raw('hook-context','--host','claude').stdout
+  assert.ok(first.includes('Newly remembered') && first.includes(rule.wiki_id))
+  const second = raw('hook-context','--host','codex').stdout
+  assert.ok(second.includes('Use tabs.') && !second.includes('Newly remembered'))
+
+  assert.equal(cli('undo',rule.wiki_id.slice(0,8)).status,'undone')
+  assert.ok(!raw('hook-context').stdout.includes('Use tabs.'))
+  say('d',0,'Again. Always use tabs here.')
+  await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
+  assert.ok(!raw('hook-context').stdout.includes('Use tabs.'))
+})
+
+test('a change to an approved rule waits for the user',async t => {
+  const {raw,cli,say,run} = setup(t)
+  say('a',0,'Always use tabs here.')
+  await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
+  const [{wiki_id}] = cli('auto','status').applied
+  say('b',0,'From now on use spaces.')
+  await run(() => [item('declared_rule','Use spaces.','From now on use spaces.',{replaces:wiki_id})])
+  assert.ok(raw('hook-context').stdout.includes('Use tabs.') && !raw('hook-context').stdout.includes('Use spaces.'))
+  assert.equal(cli('review').items[0].category,'correction')
+  // The same holds when the model failed to name the rule it contradicts.
+  say('c',0,'Never use tabs here.')
+  await run(() => [item('declared_rule','Never use tabs.','Never use tabs here.')])
+  assert.ok(!raw('hook-context').stdout.includes('Never use tabs'))
+})
+
+test('each host sees only its own sessions, and only what is new',async t => {
+  const {say,run,asked} = setup(t)
+  say('a',0,'Claude talk one.'); say('x',0,'Codex talk one.','codex'); say('q',0,'Qwen talk.','qwen')
+  await run(() => [])
+  assert.deepEqual(asked.map(([host]) => host),['claude','codex'])
+  assert.ok(asked[0][1].includes('Claude talk one.') && !/Codex talk|Qwen talk/.test(asked[0][1]))
+  assert.ok(asked[1][1].includes('Codex talk one.') && !/Claude talk|Qwen talk/.test(asked[1][1]))
+  await run(() => [])
+  assert.equal(asked.length,2)
+  say('b',0,'Claude talk two.')
+  await run(() => [])
+  assert.equal(asked.length,3)
+  assert.ok(asked[2][1].includes('Claude talk two.') && !asked[2][1].includes('Claude talk one.'))
+})
+
+test('it is off until turned on, and a failed run is not marked as read',async t => {
+  const {cli,binding,say,run} = setup(t)
+  assert.equal(autoOn(),false)
+  const keep = process.env.NODE_TEST_CONTEXT
+  delete process.env.NODE_TEST_CONTEXT
+  assert.equal(startAuto(binding,'missing.js'),false)
+  process.env.NODE_TEST_CONTEXT = keep ?? ''
+  cli('auto','on')
+  assert.equal(cli('auto','status').due,true)
+  assert.equal(cli('auto','off').auto,false)
+  say('a',0,'Always use tabs here.')
+  const failed = await runAuto(binding,() => ({ok:false,limit:true,text:'',cost_usd:0,reason:'limit'}))
+  assert.deepEqual(failed.hosts,[{host:'claude',ok:false,limit:true}])
+  const later = await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
+  assert.equal(later.hosts[0].applied,1)
+})

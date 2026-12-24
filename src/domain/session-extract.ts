@@ -7,6 +7,7 @@ export type RawSessionEvent = {
   role: 'user' | 'assistant' | 'tool' | string
   body?: string
   seq?: number
+  at?: string
 }
 
 export type RawSession = {
@@ -34,7 +35,7 @@ export type VerifiedKnowledge = {
   evidence_quotes: string[]
   session_ids: string[]
   replaces?: string
-  source: { session_id: string, seq?: number }
+  source: { session_id: string, seq?: number, at?: string }
 }
 
 const VALID_TYPES = new Set<string>(['declared_rule', 'correction', 'choice', 'failure_fix', 'repeated_preference'])
@@ -104,19 +105,19 @@ function norm(s: unknown): string {
 export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[], known: KnownKnowledge[] = []): VerifiedKnowledge[] {
   if (!Array.isArray(items)) return []
 
-  const userSentsBySession = new Map<string, Array<{ raw: string; norm: string; seq?: number }>>()
+  const userSentsBySession = new Map<string, Array<{ raw: string; norm: string; seq?: number; at?: string }>>()
   const toolTexts: string[] = []
   for (const s of sessions) {
-    const uList: Array<{ raw: string; norm: string; seq?: number }> = []
+    const uList: Array<{ raw: string; norm: string; seq?: number; at?: string }> = []
     for (const e of s.events) {
       if (!e.body) continue
       if (e.role === 'user') {
         const sents = e.body.split(/(?<=[.!?。])\s+|\r?\n+/).map(x => x.trim()).filter(Boolean)
         for (const rawSent of sents) {
-          uList.push({ raw: rawSent, norm: norm(rawSent), seq: e.seq })
+          uList.push({ raw: rawSent, norm: norm(rawSent), seq: e.seq, at: e.at })
         }
         // Also keep full turn normalized for multi-sentence verbatim quotes
-        uList.push({ raw: e.body.trim(), norm: norm(e.body), seq: e.seq })
+        uList.push({ raw: e.body.trim(), norm: norm(e.body), seq: e.seq, at: e.at })
       } else if (e.role !== 'assistant') {
         toolTexts.push(norm(e.body))
       }
@@ -171,7 +172,7 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[],
         }
         foundInUser = true
         matchedSessions.add(sid)
-        source = { session_id: sid, ...(shortest.seq !== undefined && { seq: shortest.seq }) }
+        source = { session_id: sid, ...(shortest.seq !== undefined && { seq: shortest.seq }), ...(shortest.at && { at: shortest.at }) }
         if (!QUESTION_ONLY_RE.test(shortest.raw.trim()) && !QUESTION_ONLY_RE.test(q.trim())) {
           allQuestions = false
         }

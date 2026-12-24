@@ -25,14 +25,11 @@ import { ruleBlock } from '../retrieval/standing-rules.js'
 import { formatHookContext, HOOK_LIMITS } from '../domain/session-extract.js'
 import {
   buildSessionStartHookConfig,
-  autoExtractDue,
-  noteAutoExtract,
-  runAutoExtractIfChanged,
   runHostExtraction,
   serializeStoredSessions,
-  triggerBackgroundAutoExtract,
   verifyAndApplyExtracted
 } from '../store/session-extract-bridge.js'
+import { autoNews, autoStatus, runAuto, setAuto, startAuto, undoAuto } from '../store/auto-loop.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
@@ -48,7 +45,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:[], undo:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -232,7 +229,7 @@ function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config'].includes(cmd)
+  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -353,11 +350,8 @@ function main() {
           requireThat(!positionals[2] || positionals[2]===binding.binding_id,'UNBOUND',3)
           return import('../adapters/sessions/sync.js').then(async ({runSync})=>{
             const synced = await runSync(binding,{},'scheduled')
-            if (!autoExtractDue(binding)) return synced
-            try {
-              noteAutoExtract(binding)
-              return {...synced, auto_extract:runAutoExtractIfChanged(binding)}
-            } catch { return synced }
+            startAuto(binding,process.argv[1]!)
+            return synced
           })
         }
         if (id==='status' && values.summary) {
@@ -500,11 +494,20 @@ function main() {
     const {body,side,count,lessons} = withQuery(binding,ruleBlock,trace)
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
-    const text = formatHookContext(bullets.slice(0, count), bullets.slice(count),
+    const known = formatHookContext(bullets.slice(0, count), bullets.slice(count),
       values.host === 'claude' || values.host === 'codex' ? HOOK_LIMITS[values.host] : undefined)
-    triggerBackgroundAutoExtract(binding, process.argv[1]!)
+    // Only a real host start tells the user and starts background work. A manual look changes nothing.
+    const text = values.host ? [known, autoNews(binding)].filter(Boolean).join('\n\n') : known
+    if (values.host) startAuto(binding,process.argv[1]!)
     return values.json ? {count, lessons, text} : text
   }
+  if (cmd === 'auto') {
+    const sub = positionals[0]
+    requireThat(sub === 'on' || sub === 'off' || sub === 'status' || sub === 'run')
+    if (sub === 'run') return runAuto(binding)
+    return sub === 'status' ? autoStatus(binding) : setAuto(sub === 'on')
+  }
+  if (cmd === 'undo') return undoAuto(binding,positionals[0]!)
   if (cmd === 'hook-config') {
     const h = positionals[0]
     requireThat(h === 'claude' || h === 'codex')
@@ -513,18 +516,11 @@ function main() {
   }
   if (cmd === 'extract') {
     const sub = positionals[0]
-    requireThat(sub === 'serialize' || sub === 'verify' || sub === 'apply' || sub === 'run' || sub === 'auto')
+    requireThat(sub === 'serialize' || sub === 'verify' || sub === 'apply' || sub === 'run')
     const maxSessions = values.limit ? Number(values.limit) : undefined
     if (sub === 'serialize') {
       const out = serializeStoredSessions(binding, { maxSessions })
       return values.json ? out : out.transcript
-    }
-    if (sub === 'auto') {
-      return runAutoExtractIfChanged(binding, {
-        maxSessions,
-        taskId: task,
-        apply: !values['dry-run']
-      })
     }
     if (sub === 'run') {
       const h = (values.host ?? 'claude') as 'claude' | 'codex'
