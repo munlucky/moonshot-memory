@@ -149,6 +149,9 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
 // so there an item is retired after three starts, and at once never. A Codex started by another agent is unattended.
 type Reader = 'person'|'maybe'|'nobody'
 export function reader(host:string|undefined, env:NodeJS.ProcessEnv = process.env): Reader {
+  if (host==='qwen' || host==='agy') {
+    return env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_CODE_SESSION_ATTENDED==='0' || env.CI ? 'nobody' : 'maybe'
+  }
   if (host==='codex') return env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT ? 'nobody' : 'maybe'
   return env.CLAUDE_CODE_SESSION_ATTENDED==='0' || env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-') ? 'nobody' : 'person'
 }
@@ -186,18 +189,20 @@ export function answer(b:Binding, id:string, reply:string) {
 }
 
 // Said once, at the next session start. Nothing is applied silently.
-export function autoNews(b:Binding, host?:string) {
+export function autoNews(b:Binding, host?:string, room=Infinity) {
   try {
     const who = reader(host)
     if (who==='nobody') return ''
     const s = state(b), fresh = s.applied.filter(a=>!a.told)
     const ask = questions(b,s,who)
     if (!fresh.length && !ask.lines.length) return ''
-    save(file(b),{...s,applied:s.applied.map(a=>a.told ? a : {...a,shown:(a.shown ?? 0)+1,told:retire(who,a.shown)}),questions:ask.rest})
-    return [...(fresh.length ? ['Newly remembered from earlier sessions without asking. In your first reply, tell the user in one short line per item, in their language, '+
+    const text = [...(fresh.length ? ['Newly remembered from earlier sessions without asking. In your first reply, tell the user in one short line per item, in their language, '+
       'and that saying "undo" is enough. If they want one undone, run: moonmem undo ID',
       ...fresh.slice(-5).map(a=>`- [${a.wiki_id}] ${a.text}${a.before ? ` | replaces: ${a.before}` : ''}`),
       ...(fresh.length>5 ? [`${fresh.length-5} more: moonmem auto status`] : [])] : []),...ask.lines].join('\n')
+    if (Buffer.byteLength(text)>room) return ''
+    save(file(b),{...s,applied:s.applied.map(a=>a.told ? a : {...a,shown:(a.shown ?? 0)+1,told:retire(who,a.shown)}),questions:ask.rest})
+    return text
   } catch { return '' }
 }
 

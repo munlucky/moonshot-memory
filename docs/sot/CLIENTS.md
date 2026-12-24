@@ -23,7 +23,7 @@ ENTRY는 설치된 JS 진입점의 절대 경로 한 인수다. Windows에서 no
 
 ## 사용자 범위 직접 설정
 
-`moonmem install`은 감지한 호스트마다 아래 미리보기와 적용을 실행한다. Codex와 Claude Code의 세션 시작 훅에서만 새 Git 프로젝트를 등록한다. Codex는 `/hooks`에서 한 번 승인한다.
+`moonmem install`은 감지한 호스트마다 아래 미리보기와 적용을 실행한다. 동의하면 네 호스트의 세션 시작 훅에서 새 Git 프로젝트를 등록한다. Codex는 `/hooks`에서 한 번 승인한다.
 
 `moonmem uninstall`은 설치 기록이 있는 MCP 항목, 지침 블록과 SessionStart 훅을 현재 파일에서 제거한다. 프로젝트별 Codex 고정 경로는 setup이 바꾼 부분만 되돌린다. 다른 설정은 다시 직렬화하지 않는다. 수정한 항목은 남기고 경로와 종류를 알린다. 설치 때 만든 파일만 비어 있으면 지운다. `setup --restore`의 파일 전체 대조는 유지한다.
 
@@ -37,10 +37,12 @@ Claude와 Codex 지침에는 턴을 끝내기 전에 이번 작업을 넘어 적
 |---|---|---|---|
 | codex | ~/.codex/config.toml (CODEX_HOME 우선) | 같은 폴더 AGENTS.md | 같은 폴더 hooks.json |
 | claude | ~/.claude.json | ~/.claude/CLAUDE.md | ~/.claude/settings.json |
-| agy | ~/.gemini/config/mcp_config.json | ~/.gemini/GEMINI.md | 없음 |
-| qwen | ~/.qwen/settings.json | ~/.qwen/QWEN.md | 없음 |
+| agy | ~/.gemini/config/mcp_config.json | ~/.gemini/GEMINI.md | ~/.gemini/config/hooks.json |
+| qwen | ~/.qwen/settings.json | ~/.qwen/QWEN.md | ~/.qwen/settings.json |
 
-Claude와 Codex는 SessionStart 훅도 같은 미리보기·적용·복원·진단으로 등록한다. 명령은 메모리 홈의 고정 파일 `hook.mjs`를 부르며 `hook-config`의 출력과 같다. Codex는 훅 승인을 순번으로 기억하므로 기존 훅 뒤에 추가한다. 같은 명령이 모든 시작 유형에 한 번 등록돼 있으면 timeout이 있어도 matched다. 이때는 복원 기록에 넣지 않아 `--restore`가 지우지 않는다. matcher로 범위를 줄였거나, 명령을 고쳤거나, 두 번 등록했거나, 예전 `hook-context` 직접 등록이 있으면 conflict이며 세 파일을 모두 바꾸지 않는다. 등록돼 있어도 `hook.mjs`나 `release.json`이 없으면 configured가 아니며 적용하면 다시 만든다. 복원은 훅 등록만 지우고 이 두 파일은 남긴다. Codex는 사용자가 `/hooks`에서 승인해야 훅을 실행한다. setup은 승인 여부를 확인하지 않는다.
+네 호스트 모두 SessionStart 훅도 같은 미리보기·적용·복원·진단으로 등록한다. 명령은 메모리 홈의 고정 파일 `hook.mjs`를 부르며 `hook-config`의 출력과 같다. Codex는 훅 승인을 순번으로 기억하므로 기존 훅 뒤에 추가한다. 같은 명령이 모든 시작 유형에 한 번 등록돼 있으면 timeout이 있어도 matched다. 이때는 복원 기록에 넣지 않아 `--restore`가 지우지 않는다. matcher로 범위를 줄였거나, 명령을 고쳤거나, 두 번 등록했거나, 예전 `hook-context` 직접 등록이 있으면 conflict이며 설정을 바꾸지 않는다. 등록돼 있어도 `hook.mjs`나 `release.json`이 없으면 configured가 아니며 적용하면 다시 만든다. 복원은 훅 등록만 지우고 이 두 파일은 남긴다. Codex는 사용자가 `/hooks`에서 승인해야 훅을 실행한다. setup은 승인 여부를 확인하지 않는다.
+
+Qwen은 Claude와 같은 그룹과 텍스트 출력을 쓴다. Antigravity는 `moonmem.SessionStart`에 명령을 바로 넣는다. `enabled:false`면 충돌로 남긴다. 입력의 `cwd`가 비면 `workspacePaths`가 한 곳일 때만 쓴다. 응답은 `injectSteps` JSON이며 전달할 내용이 없으면 `{}`다.
 
 표준 JSON 객체와 Codex 전용 TOML 테이블 추가를 지원한다. [agy 설정 경로](https://antigravity.google/docs/settings/?tab=cli)와 [전역 지침](https://antigravity.google/docs/cli/gcli-migration/)을 사용한다. 기존 사용자 홈과 설치된 진입점에서 실행한다. 실제 도구 호출, 지침 로딩, roots 전달은 호스트별 NOT_RUN이다.
 
@@ -89,7 +91,9 @@ memory_handoff와 memory_propose의 선택 event는 host(codex, claude, agy, qwe
 
 [공식 도구 명세](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)를 따른다. stdio의 stdout은 SDK 전용이다. 기본 `serve`는 initialize 후 tools/list에 [v1 계약](mcp-tools.v1.json)의 핵심 도구 5개와 버전이 명시된 `memory_episode_v1`을 함께 노출한다. `--episodes-v1`은 하위 호환 플래그로 계속 허용하며, 구버전 5도구 전용 클라이언트가 필요할 때만 `serve [--qwen] --v1-only [binding-id]`를 사용한다. 정상 결과는 structuredContent 및 같은 데이터의 JSON 텍스트를 함께 제공한다. 어느 한 표현만 읽는 호스트에서도 ID와 상태가 일치해야 한다. SDK의 tool prefix는 클라이언트별로 달라질 수 있다. 의미상 이름으로 평가한다. memory_propose는 최상위 allOf를 뺀 입력 스키마로 알리고 correction의 target_id 필수 조건은 필드 설명에 적는다. Codex가 allOf 있는 스키마의 인자 이름을 잃어 저장이 모두 실패했기 때문이다. 호출 검증은 계약 스키마 그대로다.
 
-initialize 응답의 instructions에는 서버를 실행한 폴더가 속한 프로젝트의 현재 승인 규칙을 담는다. 사용자 진술로 승인한 결정·선호·정정만 최신순으로 온전한 문장만 넣는다. 세션에서 검증된 검사와 함께 사용자 발화로부터 자동 추출한 정정은 user_statement로 제안한다. 과거에 observed로 저장된 정정과 assistant 변경 요약은 일반 검색에 남고 사용자 지시로 전달하지 않는다. 사용자 진술로 승인한 정정은 대체 대상이 사용자 규칙이면 그 문안과 같은 이전 사본도 연결 안내에서 제외한다. 정정 이후 다시 승인한 문안은 표시한다. 이 선별은 기존 승인 상태와 일반 검색 결과를 바꾸지 않는다. 안내문은 4,000자를 넘지 않는다. 넘친 규칙은 memory_recall 도구 설명에 4,000자까지 이어 싣고 그래도 남은 수를 적는다. 클라이언트 이름에 codex가 있으면 memory_recall 설명에 전체 규칙을 12,000자까지 싣는다. 2026-12-22 측정에서 Claude Code 2.1.337은 안내문과 도구 설명을 약 4,096자, Codex 0.177.3은 안내문을 약 250자에서 잘랐고 도구 설명은 16,000자까지 그대로 보였다. 그래서 첫 250자 안에 memory_recall을 불러오라는 문장을 둔다. 규칙이 있을 때 이 설명 하나만 v1 계약 문안과 다르다. 각 규칙 앞에 위키 ID의 앞 8자를 붙인다. 이 표기는 같은 연결의 memory_propose target_id에서만 전체 ID로 바뀐다. 8자가 겹치면 전체 ID를 쓴다. 사용자가 그 규칙을 대체하면 이 ID를 target_id로 정정을 제안하고, 함께 지킬 수 있는 규칙이면 별도로 제안하라고 안내한다. 미승인·거절·대체된 문안, 교훈, 관찰 결정은 넣지 않는다. 검토 대기 제안이 있으면 건수와 `moonmem review --interactive` 명령만 적고 첫 답 끝에 한 줄로 알리게 한다. 대기 문안은 넣지 않는다. 건수는 색인과 제안 기록만으로 센다. 같은 작업의 같은 제안은 한 건으로 센다. 실행 폴더가 바인딩 밖이거나 지정한 바인딩 ID와 다르거나 저장소 검증에 실패하면 비워 둔다. --v1-only에서도 비워 둔다. 호스트가 instructions를 모델에 보여 주는지는 호스트가 정한다. 규칙을 따르도록 강제하지 않는다.
+시작 훅과 MCP 연결 안내에서 개인 규칙은 별도 제목 아래에 온다. 충돌하면 프로젝트 규칙과 저장소를 따른다. 개인 규칙은 프로젝트 파일에 내보내지 않는다. 시작 훅의 본문 한도는 Claude와 Qwen이 9,500바이트, Codex와 Antigravity가 7,000바이트다.
+
+initialize 응답의 instructions에는 서버를 실행한 폴더가 속한 프로젝트의 현재 승인 규칙을 담는다. 사용자 진술로 승인한 결정·선호·정정만 최신순으로 온전한 문장만 넣는다. 세션에서 검증된 검사와 함께 사용자 발화로부터 자동 추출한 정정은 user_statement로 제안한다. 과거에 observed로 저장된 정정과 assistant 변경 요약은 일반 검색에 남고 사용자 지시로 전달하지 않는다. 사용자 진술로 승인한 정정은 대체 대상이 사용자 규칙이면 그 문안과 같은 이전 사본도 연결 안내에서 제외한다. 정정 이후 다시 승인한 문안은 표시한다. 이 선별은 기존 승인 상태와 일반 검색 결과를 바꾸지 않는다. 안내문은 4,000자를 넘지 않는다. 넘친 규칙은 memory_recall 도구 설명에 4,000자까지 이어 싣고 그래도 남은 수를 적는다. 클라이언트 이름에 codex가 있으면 memory_recall 설명에 전체 규칙을 12,000자까지 싣는다. 2026-12-22 측정에서 Claude Code 2.1.337은 안내문과 도구 설명을 약 4,096자, Codex 0.177.3은 안내문을 약 250자에서 잘랐고 도구 설명은 16,000자까지 그대로 보였다. 그래서 첫 250자 안에 memory_recall을 불러오라는 문장을 둔다. 규칙이 있을 때 이 설명 하나만 v1 계약 문안과 다르다. 각 프로젝트 규칙 앞에 위키 ID의 앞 8자를 붙인다. 이 표기는 같은 연결의 memory_propose target_id에서만 전체 ID로 바뀐다. 8자가 겹치면 전체 ID를 쓴다. 사용자가 그 규칙을 대체하면 이 ID를 target_id로 정정을 제안하고, 함께 지킬 수 있는 규칙이면 별도로 제안하라고 안내한다. 미승인·거절·대체된 문안, 교훈, 관찰 결정은 넣지 않는다. 검토 대기 제안이 있으면 건수와 `moonmem review --interactive` 명령만 적고 첫 답 끝에 한 줄로 알리게 한다. 대기 문안은 넣지 않는다. 건수는 색인과 제안 기록만으로 센다. 같은 작업의 같은 제안은 한 건으로 센다. 실행 폴더가 바인딩 밖이거나 지정한 바인딩 ID와 다르거나 저장소 검증에 실패하면 비워 둔다. --v1-only에서도 비워 둔다. 호스트가 instructions를 모델에 보여 주는지는 호스트가 정한다. 규칙을 따르도록 강제하지 않는다.
 
 `moonmem rules claude|codex`는 같은 현재 승인 규칙을 호스트가 항상 읽는 프로젝트 파일(CLAUDE.md, AGENTS.md)의 관리 블록으로 내보낸다. 기본은 미리보기이며 `--apply <digest>`에서만 쓴다. 블록에는 승인된 사용자 규칙과 승인된 교훈(lesson)을 넣고 폴더 경로는 넣지 않는다. 교훈 줄에는 근거가 된 통과 검사의 날짜와 감시 파일을 붙이고, 현재 코드와 비교한 뒤 쓰라는 문장 하나를 둔다. 연결 안내에는 교훈을 싣지 않는다. 2026-12-23 측정에서 연결 안내만 쓰는 현행은 승인된 교훈을 2/8 지켰고(교훈 없음과 같은 수준) 블록은 8/8, 감시 파일이 바뀐 낡은 교훈의 오적용은 0/8이었다(직접 만든 개발 과제 H88·H89). 적용한 뒤에는 approve, delete, import, 대화형 검토가 그 블록만 함께 갱신하고 결과에 `rule_files`를 적는다. 블록이 없는 파일은 만들거나 고치지 않는다. 시작 표지에는 본문 해시 12자를 적는다. 사람이 고쳤거나 표지가 깨졌으면 CONFLICT로 두고 승인은 유지한다. `--remove`는 추가한 블록만 지운다. 파일은 저장소에 커밋될 수 있으므로 공유 여부는 사용자가 정한다.
 

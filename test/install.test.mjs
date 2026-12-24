@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -145,9 +145,10 @@ test('uninstall after edits restores every other byte, including BOM, nested set
     '.claude.json':'{"projects":{"x":{"mcpServers":{"moonmem":{"command":"old"}}}},"mcpServers":{"custom":9007199254740993}}\r\n',
     '.claude/CLAUDE.md':'old\r\n',
     '.claude/settings.json':'{"hooks":{"Stop":[]},"old":true}',
-    '.qwen/settings.json':'{"theme":"old","big":9007199254740993}',
+    '.qwen/settings.json':'{"theme":"old","hooks":{"SessionStart":[ {"hooks":[{"command":"mine"}]} ]},"big":9007199254740993}',
     '.qwen/QWEN.md':'old\n',
     '.gemini/config/mcp_config.json':'{"old":1,"mcpServers":{ }}',
+    '.gemini/config/hooks.json':'{ "other":{"SessionStart":[]} , "old":{"Stop":[]}, "big":9007199254740993 }\r\n',
     '.gemini/GEMINI.md':'old'
   }
   for (const [file,text] of Object.entries(files)) put(file,text)
@@ -157,11 +158,11 @@ test('uninstall after edits restores every other byte, including BOM, nested set
   for (const file of Object.keys(files)) put(file,edit(file,read(file)))
   put('memory/preserved','saved')
   const preview=run(root,'uninstall','--dry-run')
-  assert.equal(preview.files.length,10)
+  assert.equal(preview.files.length,12)
   assert.ok(!JSON.stringify(preview).includes('9007199254740993'))
   assert.ok(read('.codex/config.toml').includes('moonmem'))
   const result=run(root,'uninstall','--yes')
-  assert.equal(result.files.filter(f=>f.status==='removed').length,10)
+  assert.equal(result.files.filter(f=>f.status==='removed').length,12)
   for (const [file,text] of Object.entries(files)) assert.equal(read(file),edit(file,text),file)
   assert.equal(run(root,'auto','status').auto,false)
   assert.equal(run(root,'uninstall','--yes').files.length,0)
@@ -192,7 +193,7 @@ test('remove only owned settings, even when a host reformats JSON or edits a man
   const result=run(root,'uninstall','--yes')
   assert.deepEqual(result.files.filter(f=>f.status==='edited').map(f=>f.kind).sort(),['MCP','SessionStart','guide'])
   assert.equal(read('.claude/settings.json'),hook)
-  assert.equal(read('.qwen/settings.json'),mcp)
+  assert.deepEqual(JSON.parse(read('.qwen/settings.json')), {mcpServers:JSON.parse(mcp).mcpServers})
   assert.equal(read('.codex/AGENTS.md'),guide)
   assert.deepEqual(JSON.parse(read('.claude.json')),{mcpServers:{other:{command:'mine'}}})
   assert.deepEqual(JSON.parse(read('.codex/hooks.json')),{hooks:{SessionStart:[{hooks:[{command:'other'}]}]}})
@@ -250,4 +251,62 @@ test('one prompt, no or EOF leaves homes unchanged and only the matching schedul
   assert.equal(prompts,6)
   assert.deepEqual(calls.map(c=>c[0]),['schedule','unschedule'])
   assert.equal(calls[0][1],calls[1][1])
+})
+
+for (const host of ['agy','qwen']) test(host+' hook-context uses installed command, consent and exclusions',t=>{
+  const {root,user,repo,env,raw,run,put,read,bindings}=fixture(t)
+  const agy=host==='agy', file=agy?'.gemini/config/hooks.json':'.qwen/settings.json'
+  const other=agy?'{"one":{"SessionStart":[]},"two":{"Stop":[]}}':'{"hooks":{"SessionStart":[{"hooks":[{"command":"mine"}]}]}}'
+  put(file,other)
+  const body=cwd=>JSON.stringify(agy?{cwd,workspacePaths:[root],conversationId:'test'}:{cwd,session_id:'test',source:'startup'})
+  const direct=input=>raw(root,['hook-context','--host',host],input).stdout.trim()
+  assert.equal(direct(body(root)),agy?'{}':'')
+  const setup=(...args)=>run(root,'setup',host,...args)
+  const {digest}=setup()
+  setup('--apply',digest)
+  assert.equal(setup('--diagnose').status,'configured')
+  setup('--restore',digest)
+  assert.equal(read(file),other)
+  run(root,'install','--yes')
+  const data=JSON.parse(read(file))
+  const handler=agy?data.moonmem.SessionStart[0]:data.hooks.SessionStart.at(-1).hooks[0]
+  const second=repo('second'), blocked=repo('blocked')
+  run(root,'auto','exclude',blocked)
+  assert.equal(raw(agy?root:blocked,['hook-context','--host',host],body(blocked)).stdout.trim(),agy?'{}':'')
+  assert.ok(raw(second,['hook-context','--host',host],body(second)).stdout.includes('memory_handoff'))
+  const proposal=JSON.parse(raw(second,['propose','--json'],JSON.stringify({
+    request_id:'r',task_id:'t',kind:'preference',basis:'user_statement',claim:'Use tabs.',evidence_ids:[]
+  })).stdout)
+  const id=proposal.proposal_id
+  run(second,'approve',id,'--digest',run(second,'review',id).digest)
+  const shells=process.platform==='win32'?[['cmd.exe','/d','/s','/c'],['pwsh','-NoProfile','-Command']]:[['sh','-c']]
+  for (const [shell,...args] of shells) {
+    const r=spawnSync(shell,[...args,handler.command],{windowsVerbatimArguments:shell==='cmd.exe',cwd:agy?user:second,env,input:body(second),encoding:'utf8',timeout:8000})
+    assert.equal(r.status,0,String(r.error)+r.stderr)
+    const text=agy?JSON.parse(r.stdout).injectSteps[0].systemMessage.systemMessage:r.stdout
+    assert.ok(text.includes('Use tabs.'))
+  }
+  assert.deepEqual(bindings().map(b=>b.root).sort(),[root,second].sort())
+  if (agy) {
+    for (const input of ['','bad','{}','{"cwd":"","workspacePaths":["a","b"]}']) assert.equal(direct(input),'{}')
+    assert.ok(JSON.parse(direct(body(''))).injectSteps)
+    data.moonmem.enabled=false
+  } else handler.command+=' --edited'
+  const edited=JSON.stringify(data)
+  put(file,edited)
+  assert.equal(setup('--diagnose').status,'conflict')
+  assert.equal(read(file),edited)
+  run(root,'uninstall','--yes')
+  if (agy) assert.equal(read(file),edited)
+  else assert.ok(read(file).includes('--edited'))
+})
+
+test('agy hook-context exits with an open stdin pipe',async t=>{
+  const {env,root}=fixture(t)
+  const p=spawn(process.execPath,[cli,'hook-context','--host','agy'],{cwd:root,env,timeout:4000})
+  let out=''
+  p.stdout.on('data',chunk=>out+=chunk)
+  p.stdin.write('{')
+  assert.equal(await new Promise(resolve=>p.once('close',resolve)),0)
+  assert.equal(out.trim(),'{}')
 })

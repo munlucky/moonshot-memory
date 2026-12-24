@@ -18,7 +18,7 @@ moonmem install
 
 감지한 에이전트와 바뀔 파일, 읽을 세션 폴더를 확인하고 한 번 동의한다. Codex는 `/hooks`에서 SessionStart 훅을 한 번 승인한다. 충돌한 에이전트는 건너뛴다. 문제를 해결한 뒤 같은 명령을 다시 실행해도 된다.
 
-현재 Git 프로젝트를 등록한다. 다른 Git 프로젝트도 Codex나 Claude Code에서 세션을 시작하면 자동으로 등록한다. 약 하루 한 번 뒤에서 새 대화를 읽는다. Claude 대화는 Claude로만, Codex 대화는 Codex로만 보내며 내 사용량에서 차감된다. Qwen은 로컬에만 저장한다. AGY는 대화별 승인이 필요하다.
+현재 Git 프로젝트를 등록한다. 다른 Git 프로젝트도 Codex, Claude Code, Qwen Code, Antigravity에서 세션을 시작하면 자동으로 등록한다. 약 하루 한 번 뒤에서 새 대화를 읽는다. Claude 대화는 Claude로만, Codex 대화는 Codex로만 보내며 내 사용량에서 차감된다. Qwen은 로컬에만 저장한다. AGY는 대화별 승인이 필요하다.
 
 - `moonmem auto status`로 동의와 제외 목록을 본다. `moonmem auto off`로 자동 등록과 백그라운드 실행을 끈다.
 - `moonmem auto exclude <폴더>`로 하위 폴더까지 제외한다. `moonmem auto include <폴더>`는 제외로 멈춘 수집만 재개한다.
@@ -241,9 +241,11 @@ moonmem setup claude
 
 `extract run`은 저장된 최근 세션 최대 60개를 고른 호스트의 모델에 보내 사용자가 말한 규칙, 교정, 이유 있는 선택, 실패와 해결, 반복 요청을 제안으로 만든다. 모델 사용량이 든다. 제안은 승인 전에는 전달되지 않는다. 이미 승인된 규칙을 바꾸는 말이면 그 규칙을 대체하는 정정으로 제안한다. 제안의 `event`로 `moonmem session show <session_id> --from <N>`을 실행하면 사용자가 말한 원문을 볼 수 있다.
 
-`moonmem setup claude|codex`를 적용하면 SessionStart 훅도 사용자 설정(`~/.claude/settings.json`, `~/.codex/hooks.json`)에 등록한다. 기존 훅은 그대로 두고 맨 뒤에 추가한다. Codex는 승인한 훅만 실행하므로 Codex에서 `/hooks`를 열어 한 번 승인한다. 훅은 메모리 홈의 `hook.mjs`를 부르고, 이 파일이 현재 설치본을 찾아 실행한다. 설치본을 바꿔도 훅 명령이 같아 Codex에서 다시 승인할 필요가 없다. 직접 넣으려면 `moonmem hook-config claude|codex`의 출력을 쓴다. 이 훅은 세션 시작, 재개, 초기화, 압축 때 승인한 지식을 넣는다. 프로젝트를 확인할 수 없는 폴더에서는 아무것도 출력하지 않는다. 호스트의 길이 한도를 넘는 항목은 줄이지 않고 남은 수와 `memory_recall` 안내를 적는다. 저장소의 SOT와 다르면 SOT를 따르고 사용자에게 알리게 한다.
+`moonmem setup claude|codex|qwen|agy`를 적용하면 SessionStart 훅도 사용자 설정에 등록한다. 기존 훅은 그대로 두고 맨 뒤에 추가한다. Codex는 승인한 훅만 실행하므로 Codex에서 `/hooks`를 열어 한 번 승인한다. 훅은 메모리 홈의 `hook.mjs`를 부르고, 이 파일이 현재 설치본을 찾아 실행한다. 설치본을 바꿔도 훅 명령이 같아 Codex에서 다시 승인할 필요가 없다. 직접 넣으려면 `moonmem hook-config claude|codex|qwen|agy`의 출력을 쓴다. 네 호스트 모두 세션 시작 때 승인한 지식을 넣는다. Qwen은 재개·초기화·압축·분기 때도 넣는다. Antigravity는 새 대화에서만 넣는다. 프로젝트를 확인할 수 없으면 지식을 보내지 않는다. 호스트의 길이 한도를 넘는 항목은 줄이지 않고 남은 수와 `memory_recall` 안내를 적는다. 저장소의 SOT와 다르면 SOT를 따르고 사용자에게 알리게 한다.
 
-`moonmem auto on`을 실행하면 등록한 모든 프로젝트에서 세션을 시작할 때 뒤에서 약 하루 한 번 새 대화를 수집하고 추출한다. `install`에 동의하면 자동으로 켜진다. Claude 세션은 Claude로, Codex 세션은 Codex로만 보내고 그 밖의 호스트 세션은 보내지 않는다. 이미 읽은 부분은 다시 보내지 않는다. 사용자가 최근 3일 안에 분명히 말한 규칙은 사용자 원문과 함께 바로 적용한다. 기존 규칙을 분명히 바꾼 말이면 그 규칙을 대체한다. 자동으로 적용한 것은 다음 세션에서 바뀐 옛 문안과 함께 한 번 알린다. 그 밖의 것은 적용하지 않고, 14일 안에 한 말이면 다음 세션에서 두 건까지 한 번만 묻는다. 더 오래된 말은 묻지 않고 `moonmem review`에서만 보인다. 모든 항목에는 짧은 사용자 원문이 함께 붙는다. 대답은 `moonmem answer <ID> yes|no`로 처리되며, 답하지 않으면 적용하지도 다시 묻지도 않는다. `moonmem undo <ID>`로 되돌리면 다시 적용하지 않는다. `moonmem auto status`로 확인하고 `moonmem auto off`로 끈다.
+모든 프로젝트에서 지킬 규칙은 승인 후 `moonmem everywhere <위키 ID>`로 복사한다. `moonmem everywhere`로 원문·날짜·출처를 보고 `moonmem everywhere --remove <개인 규칙 ID>`로 거둔다. 원본을 고치거나 지워도 사본은 유지된다. 특정 프로젝트에서만 다르게 하려면 그 프로젝트에 규칙을 둔다. 저장소와 프로젝트 규칙이 우선한다.
+
+`moonmem auto on`을 실행하면 등록한 모든 프로젝트에서 세션을 시작할 때 뒤에서 약 하루 한 번 새 대화를 수집하고 추출한다. `install`에 동의하면 자동으로 켜진다. Claude 세션은 Claude로, Codex 세션은 Codex로만 보내고 그 밖의 호스트 세션은 보내지 않는다. 이미 읽은 부분은 다시 보내지 않는다. 사용자가 최근 3일 안에 분명히 말한 규칙은 사용자 원문과 함께 바로 적용한다. 기존 규칙을 분명히 바꾼 말이면 그 규칙을 대체한다. 자동으로 적용한 것은 다음 세션에서 바뀐 옛 문안과 함께 알린다. 사용자가 보고 있는지 알 수 없으면 최대 세 번 알린다. 그 밖의 것은 적용하지 않고, 14일 안에 한 말이면 다음 세션에서 두 건까지 한 번만 묻는다. 더 오래된 말은 묻지 않고 `moonmem review`에서만 보인다. 모든 항목에는 짧은 사용자 원문이 함께 붙는다. 대답은 `moonmem answer <ID> yes|no`로 처리되며, 답하지 않으면 적용하지도 다시 묻지도 않는다. `moonmem undo <ID>`로 되돌리면 다시 적용하지 않는다. `moonmem auto status`로 확인하고 `moonmem auto off`로 끈다.
 
 ### 작업마다 목표와 계획 이어 가기
 

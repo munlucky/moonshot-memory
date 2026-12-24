@@ -225,7 +225,7 @@ test('versioned installation, reversible activation, installed stdio and six iso
     assert.equal(oldSetup('--apply',oldPlan.digest).status,'applied')
     const installed=snapshot()
     assert.deepEqual(JSON.parse(installed[0]).mcpServers.moonmem.args,[previous,'serve','--qwen'])
-    assert.deepEqual((await setupQwen('--dry-run')).files.map(f=>f.state),['conflict','matched'])
+    assert.deepEqual((await setupQwen('--dry-run')).files.map(f=>f.state),['conflict','matched','matched'])
     await assert.rejects(setupQwen('--apply',oldPlan.digest),{code:3})
     assert.deepEqual(snapshot(),installed)
     assert.equal(oldSetup('--restore',oldPlan.digest).status,'restored')

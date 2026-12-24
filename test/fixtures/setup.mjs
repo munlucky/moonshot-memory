@@ -31,7 +31,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
     MOONSHOT_MEMORY_HOME:join(root,'data')}
   const file = join(root,config)
   const rules = join(root,guide)
-  const hooked = host==='codex' || host==='claude'
+  const hookState = host==='qwen'?'matched':'create'
   function run(args=[],status=0) {
     const r = spawnSync(process.execPath,[entry,'setup',host,...args],{env,cwd:root,encoding:'utf8'})
     assert.equal(r.status,status,r.stderr+r.stdout)
@@ -132,7 +132,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
     writeFileSync(file,configText)
     const upgrade=run(['--dry-run'])
     assert.equal(upgrade.operation,'upgrade')
-    assert.deepEqual(upgrade.files.map(f=>f.state),['matched','upgrade',...hooked?['create']:[]],label)
+    assert.deepEqual(upgrade.files.map(f=>f.state),['matched','upgrade',hookState],label)
     assert.equal(upgrade.status,'preview',label)
     assert.equal(readFileSync(rules,'utf8'),original,label)
     assert.equal(run(['--apply',upgrade.digest]).status,'applied',label)
@@ -156,7 +156,7 @@ export const setupTest = (host,config,guide) => test(host+' isolated setup previ
   writeFileSync(file,optInConfig)
   writeFileSync(rules,original0dfc)
   const bothUpgrade=run(['--dry-run'])
-  assert.deepEqual(bothUpgrade.files.map(f=>f.state),['upgrade','upgrade',...hooked?['create']:[]])
+  assert.deepEqual(bothUpgrade.files.map(f=>f.state),['upgrade','upgrade',hookState])
   assert.equal(bothUpgrade.status,'preview')
   assert.equal(run(['--apply',bothUpgrade.digest]).status,'applied')
   assert.equal(readFileSync(file,'utf8'),configText)

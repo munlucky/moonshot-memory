@@ -15,7 +15,9 @@ export function init() {
   return {status: 'initialized'}
 }
 const link = z.strictObject({run_id:z.string(), task_id:z.string(), worktreePath:z.string(), startBaselineSha:z.string()})
-const bindings = z.array(z.strictObject({binding_id: uuid, project_id: uuid, root: z.string().min(1),
+export const PERSONAL_ID = '00000000-0000-0000-0000-000000000000'
+const projectId = uuid.refine(id=>id!==PERSONAL_ID)
+const bindings = z.array(z.strictObject({binding_id: uuid, project_id: projectId, root: z.string().min(1),
   git:z.strictObject({family:z.string(),checkout:z.string()}).optional(),relay:z.array(link).optional()}))
 export type Binding = z.infer<typeof bindings>[number]
 const file = () => join(home(), 'bindings.json')
@@ -78,7 +80,7 @@ function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?
 }
 
 export function bind(root?: string, project?: string, linkedOnly=false) {
-  requireThat(project === undefined || uuid.safeParse(project).success)
+  requireThat(project === undefined || projectId.safeParse(project).success)
   if (root===undefined) root=git(process.cwd(),['rev-parse','--show-toplevel'])
   requireThat(existsSync(root) && statSync(root).isDirectory())
   root = realpathSync.native(root)

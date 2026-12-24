@@ -49,7 +49,7 @@ for (const host of ['codex','claude']) {
       assert.equal(run(['--restore',plan.digest]).status,'restored')
       assert.equal(existsSync(file) ? readFileSync(file,'utf8') : null,text)
     }
-    assert.equal(raw(['setup','qwen','--dry-run']).session_hook,undefined)
+    assert.ok(raw(['setup','qwen','--dry-run']).session_hook)
   })
 
   test(host+' setup leaves an existing or edited session hook alone',t=>{

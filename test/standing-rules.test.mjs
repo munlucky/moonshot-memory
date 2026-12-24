@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -187,4 +188,63 @@ test('rules stay whole within each host limit, and a damaged store starts the se
   writeFileSync(file,readFileSync(file,'utf8').replace('applies to','is void for'))
   const damaged = await connect(a.root)
   assert.ok(damaged === undefined || !damaged.includes('is void for'))
+})
+
+test('everywhere snapshots only an approved user rule, keeps project priority and removes it independently',async t=>{
+  const {project,connect,temp}=setup(t)
+  const a=project('a'), b=project('b')
+  const run=(cwd,args,status=0,input='')=>{
+    const r=spawnSync(process.execPath,[entry,...args],{cwd,input,encoding:'utf8',
+      env:{...process.env,MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}})
+    assert.equal(r.status,status,r.stdout+r.stderr)
+    return r.stdout
+  }
+  const everywhere=(cwd,...args)=>JSON.parse(run(cwd,['everywhere',...args]))
+  const words='항상 한글로 설명해 주세요.'
+  const wiki=a.publish(words)
+  a.publish('Only project A.')
+  b.publish('Only project B.')
+  assert.deepEqual(everywhere(temp),[])
+  run(a.root,['everywhere',a.submit('Pending.')],2)
+  run(b.root,['everywhere',wiki],2)
+  const {id}=everywhere(a.root,wiki.slice(0,8))
+  assert.equal(everywhere(a.root,wiki).id,id)
+  a.publish('Use English.',{kind:'correction',target_id:wiki})
+  run(a.root,['everywhere',wiki],2)
+  const list=everywhere(b.root)
+  assert.equal(list.length,1)
+  assert.equal(list[0].source_project_id,a.b.project_id)
+  assert.equal(list[0].source_wiki_id,wiki)
+  assert.equal(list[0].text,words)
+  assert.ok(Date.parse(list[0].recorded_at))
+  const check=text=>{
+    assert.ok(text.includes('Only project B.') && text.indexOf('Only project B.')<text.indexOf(words),text)
+    assert.match(text,/Personal.*project.*repository/i)
+    assert.doesNotMatch(text,/Only project A|Use English|Pending/)
+  }
+  check(await connect(b.root))
+  const empty=project('empty')
+  assert.ok((await connect(empty.root)).includes(words))
+  assert.equal(run(temp,['hook-context','--host','qwen']),'')
+  run(empty.root,['bind','--root',empty.root,'--project','00000000-0000-0000-0000-000000000000'],2)
+  const another=a.publish('Be concise.')
+  const copy=everywhere(a.root,another)
+  withProject(a.b,p=>p.deleteRecord(another,p.deleteRecord(another).digest))
+  assert.ok((await connect(empty.root)).includes('Be concise.'))
+  everywhere(b.root,'--remove',copy.id)
+  const start=host=>{
+    const raw=run(b.root,['hook-context','--host',host],0,JSON.stringify({cwd:b.root}))
+    return host==='agy'?JSON.parse(raw).injectSteps[0].systemMessage.systemMessage:raw
+  }
+  for (const host of ['agy','qwen','claude','codex']) check(start(host))
+  for (let i=0;i<10;i++) b.publish('Local '+i+' 한'.repeat(280))
+  for (const [host,max] of [['agy',7000],['qwen',9500],['claude',9500],['codex',7000]]) {
+    const text=start(host)
+    assert.ok(Buffer.byteLength(text)<=max && text.includes('Local '))
+  }
+  everywhere(temp,'--remove',id)
+  assert.deepEqual(everywhere(temp),[])
+  assert.ok(!start('qwen').includes(words))
+  assert.ok(!(await connect(empty.root))?.includes(words))
+  assert.ok((await connect(a.root)).includes('Use English.'))
 })

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { agyFolder } from './agy-hook.js'
 import { parseArgs } from 'node:util'
 import { readFileSync, accessSync, constants } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
@@ -21,7 +22,8 @@ import { send, receive } from '../adapters/git/remote.js'
 import { exportPacket, importPackets } from '../adapters/git/share.js'
 import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
-import { ruleBlock } from '../retrieval/standing-rules.js'
+import { appendPersonal, everywhere, promote, removePersonal } from '../store/everywhere.js'
+import { currentRules, ruleBlock } from '../retrieval/standing-rules.js'
 import { formatHookContext, HOOK_LIMITS } from '../domain/session-extract.js'
 import {
   buildSessionStartHookConfig,
@@ -47,7 +49,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:[], undo:[], answer:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    everywhere:['remove'], rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:[], undo:[], answer:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -226,12 +228,12 @@ async function interactiveReview(
 
 const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'serve' || cmd === 'launch') ? cmd : 'unknown')
 
-function main() {
+async function main() {
   requireThat(cmd && Object.hasOwn(allowed, cmd))
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer'].includes(cmd)
+  const targeted = ['everywhere','session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -246,7 +248,7 @@ function main() {
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
     undo:{type:'boolean'}, remove:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
   }}))
-  requireThat(!targeted || cmd==='session' || cmd==='answer' || cmd==='auto' || (cmd==='setup' && !positionals.length) ||
+  requireThat(!targeted || cmd==='session' || cmd==='answer' || cmd==='auto' || (cmd==='everywhere' && !positionals.length) || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   if (values.korean || values.literal) requireThat(values.current && !(values.korean && values.literal))
@@ -254,6 +256,23 @@ function main() {
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
   if (cmd==='install' || cmd==='uninstall') return import('./install.js').then(api=>api.installCommand(cmd,values))
+  if (cmd==='everywhere') {
+    const id=positionals[0]
+    if (values.remove) {
+      requireThat(id)
+      return removePersonal(id)
+    }
+    if (!id) return everywhere()
+    const binding=current()
+    const wiki=withQuery(binding,p=>{
+      const matches=currentRules(p).rules.filter(rule=>rule.id===id || (id.length===8 && rule.id.startsWith(id)))
+      requireThat(matches.length===1,'INVALID_REFERENCE')
+      const record=p.lookup(matches[0]!.id)?.record
+      requireThat(record?.kind==='wiki','INVALID_REFERENCE')
+      return record
+    })
+    return promote(binding.project_id,wiki.id,wiki.body)
+  }
   if (cmd==='auto') return autoCommand(positionals)
   if (cmd === 'setup') {
     if (positionals.length) {
@@ -272,6 +291,11 @@ function main() {
   if (cmd === 'bind') {
     const binding = trace.measure('binding', () => bind(root, project))
     return {project_id:binding.project_id, binding_id:binding.binding_id}
+  }
+  if (cmd==='hook-context' && values.host==='agy') {
+    const folder=await agyFolder()
+    if (!folder) return {}
+    process.chdir(folder)
   }
   const binding = trace.measure('binding', () => cmd==='hook-context' && values.host ? hookBinding() : current())
   async function showSummary() {
@@ -500,12 +524,17 @@ function main() {
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     // Open work comes first, and rules get the room that is left.
     const work = [values.host && KEEP_GOALS,withQuery(binding,p=>openWork(p),trace)].filter(Boolean).join('\n\n')
-    const room = values.host === 'claude' || values.host === 'codex' ? HOOK_LIMITS[values.host]-Buffer.byteLength(work) : undefined
+    const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
+    const budget = limit === 'claude' || limit === 'codex' ? HOOK_LIMITS[limit] : Infinity
+    const room = budget-Buffer.byteLength(work)
     const known = [work, formatHookContext(bullets.slice(0, count), bullets.slice(count),
       room)].filter(Boolean).join('\n\n')
     // Only a real host start tells the user and starts background work. A manual look changes nothing.
-    const text = values.host ? [known, autoNews(binding,values.host)].filter(Boolean).join('\n\n') : known
+    const newsRoom = values.host==='agy' || values.host==='qwen' ? budget-Buffer.byteLength(known)-2 : Infinity
+    const project = values.host ? [known, autoNews(binding,values.host,newsRoom)].filter(Boolean).join('\n\n') : known
+    const text = appendPersonal(project,budget-1)
     if (values.host) startAuto(binding,process.argv[1]!)
+    if (values.host==='agy') return text ? {injectSteps:[{systemMessage:{systemMessage:text}}]} : {}
     return values.json ? {count, lessons, text} : text
   }
   if (cmd === 'answer') {
@@ -515,7 +544,7 @@ function main() {
   if (cmd === 'undo') return undoAuto(binding,positionals[0]!)
   if (cmd === 'hook-config') {
     const h = positionals[0]
-    requireThat(h === 'claude' || h === 'codex')
+    requireThat(h === 'claude' || h === 'codex' || h === 'agy' || h === 'qwen')
     const out = buildSessionStartHookConfig(h, process.argv[1]!)
     return values.json ? out : JSON.stringify(out.config, null, 2)
   }
@@ -612,7 +641,10 @@ try {
     String((error as NodeJS.ErrnoException).code).startsWith('ERR_PARSE_ARGS')
     ? new Fault('INVALID_INPUT') : new Fault('STORE_ERROR', 4)
   // A user-level hook also runs in folders without a binding. There it adds nothing and never fails the session.
-  if (cmd==='hook-context' && args.some(arg=>arg==='--host' || arg.startsWith('--host='))) process.exit(0)
+  if (cmd==='hook-context' && args.some(arg=>arg==='--host' || arg.startsWith('--host='))) {
+    if (args.includes('--host=agy') || args[args.indexOf('--host')+1]==='agy') console.log('{}')
+    process.exit(0)
+  }
   process.exitCode = fault.exit
   if (cmd!=='install' && cmd!=='uninstall') trace.finish('error')
   if (process.argv[2] === 'serve') process.exit(fault.exit)

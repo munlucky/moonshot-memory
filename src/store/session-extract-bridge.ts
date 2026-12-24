@@ -60,15 +60,16 @@ export function installLauncher(cliPath: string): void {
   }
 }
 
-export function sessionStartHook(host: ExtractHost) {
+export type HookHost = ExtractHost | 'qwen' | 'agy'
+export function sessionStartHook(host: HookHost) {
   const launcher = join(home(), 'hook.mjs').replaceAll('\\', '/')
   return { hooks: [{ type: 'command', command: `node "${launcher}" --host ${host}` }] }
 }
 
-export function buildSessionStartHookConfig(host: ExtractHost, cliPath: string) {
+export function buildSessionStartHookConfig(host: HookHost, cliPath: string) {
   installLauncher(cliPath)
   const hook = sessionStartHook(host)
-  return { host, command: hook.hooks[0]!.command, config: { hooks: { SessionStart: [hook] } } }
+  return { host, command: hook.hooks[0]!.command, config: host==='agy' ? {moonmem:{SessionStart:hook.hooks}} : { hooks: { SessionStart: [hook] } } }
 }
 
 // Reads stored, masked/clear session events from the project's SQLite/segment store

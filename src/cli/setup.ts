@@ -103,7 +103,8 @@ export function paths(host: string, overrides?: HostHomeOverrides) {
     qwen:[join(homes.qwenHome,'settings.json'),join(homes.qwenHome,'QWEN.md')]
   }
   requireThat(Object.hasOwn(targets,host))
-  const hooks:Record<string,string> = {codex:join(homes.codexHome,'hooks.json'),claude:join(homes.claudeHome,'settings.json')}
+  const hooks:Record<string,string> = {codex:join(homes.codexHome,'hooks.json'),claude:join(homes.claudeHome,'settings.json'),
+    qwen:targets.qwen![0]!,agy:join(homes.agyHome,'config','hooks.json')}
   return {files:targets[host]!,hookFile:hooks[host]}
 }
 
@@ -375,11 +376,13 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
     const extra = entries.slice(managed.length).map(item=>item.file)
     const allowed = new Set(extra.length && host === 'codex' ? boundRoots().map(({root})=>projectConfig(root)) : [])
     requireThat(extra.every(file=>allowed.has(file)),'CONFLICT',3)
-    const changes = [...managed,...extra].map((file,i)=>{
+    const changes:Change[] = []
+    for (const [i,file] of Array.from([...managed,...extra].entries()).reverse()) {
       const item = entries[i]!
-      const before = read(file)
+      const prior = changes.find(c=>c.file===file)
+      const before = prior ? prior.after : read(file)
       requireThat(file === item.file,'CONFLICT',3)
-      if (signature(before) === item.before) return {file,before,after:before}
+      if (signature(before) === item.before || (host==='qwen' && i===2 && signature(before)===entries[0]!.before)) continue
       requireThat(before !== null && signature(before) === item.after,'CONFLICT',3)
       const removed = item.previous?.startsWith('release:') ? item.previous.slice('release:'.length)
         : item.previous==='613ae5a' ? previousGuides['613ae5a']
@@ -391,8 +394,8 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
         : ''
       const after = item.created ? null : before.slice(0,item.start)+removed+before.slice(item.start+item.length)
       requireThat(signature(after) === item.before,'CONFLICT',3)
-      return {file,before,after}
-    })
+      changes.push({file,before,after})
+    }
     commit(changes)
     return {...checks,status:'restored',next:preview}
   }
@@ -404,8 +407,9 @@ function setupWithHomes(host:string, options:SetupOptions, overrides?:HostHomeOv
     changes.push(change)
     return {file,state:change.upgrade!==undefined?'upgrade':before===change.after?'matched':before===null?'create':'insert'}
   })
-  if (hookFile && (host === 'claude' || host === 'codex')) {
-    const before = read(hookFile)
+  if (hookFile && (host === 'claude' || host === 'codex' || host === 'agy' || host === 'qwen')) {
+    // Qwen keeps MCP and SessionStart in the same file.
+    const before = qwen ? changes.find(c=>c.file===hookFile)?.after ?? read(hookFile) : read(hookFile)
     const after = registerHook(host,before)
     // Hosts rewrite this file for unrelated settings. Without a change it stays out of the receipt, so it cannot block a restore.
     if (after !== undefined && after !== before) changes.push({file:hookFile,before,after})

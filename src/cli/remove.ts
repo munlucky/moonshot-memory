@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { inputDigest, requireThat } from '../domain/records.js'
 import { boundRoots, home } from '../store/bindings.js'
 import { sessionStartHook } from '../store/session-extract-bridge.js'
-import { closing, memberSpan, ownGroup } from './setup-hook.js'
+import { closing, memberSpan, ownAgy, ownGroup } from './setup-hook.js'
 import { commit, configure, hostGuide, paths, projectConfig, read, signature, type SetupReceipt } from './setup.js'
 
 const cli=fileURLToPath(new URL('./main.js',import.meta.url))
@@ -27,9 +27,9 @@ function receipts() {
     const items:SetupReceipt[]=JSON.parse(read(join(dir,name))!)
     const host=['codex','claude','agy','qwen'].find(h=>inputDigest(h,items)+'.json'===name)
     requireThat(host && Array.isArray(items),'CONFLICT',3)
-    for (const item of items) {
+    for (const [index,item] of items.entries()) {
       if (item.before===item.after) continue
-      const key=host+':'+item.file
+      const key=host+':'+item.file+(host==='qwen' && index===2 ? ':hook' : '')
       if (!item.previous) result.set(key,[item])
       else result.set(key,[...result.get(key)??[],item])
     }
@@ -79,8 +79,12 @@ function removeJson(text:string,kind:Kind,host:string,server:unknown,receipt:Set
     const remove=addedParent && Object.keys(data.mcpServers).length===1 ? owner : item
     result=cut(text,remove.start,remove.end)
     if (parse(result).mcpServers?.moonmem!==undefined) return
+  } else if (host==='agy') {
+    const item=field(text,root,'moonmem','{')
+    if (!item || !ownAgy(data.moonmem)) return
+    result=cut(text,item.start,item.end,true)
   } else {
-    if (host!=='codex' && host!=='claude') return
+    if (host!=='codex' && host!=='claude' && host!=='qwen') return
     const group=sessionStartHook(host)
     const groups:unknown[]=data.hooks?.SessionStart
     if (!Array.isArray(groups) || groups.filter(g=>ownGroup(host,g)).length!==1) return
@@ -137,12 +141,13 @@ export function planRemoval() {
   const history=receipts()
   const files:Removal[]=[]
   function plan(host:string,file:string,kind:Kind,id?:string) {
-    const writes=history.get(host+':'+file)
+    const writes=history.get(host+':'+file+(host==='qwen' && kind==='SessionStart' ? ':hook' : ''))
     if (!writes && kind==='pin') return
     const initial=writes?.[0] ?? byHand, last=writes?.at(-1) ?? byHand
     const item:Removal={host,file,kind,status:'edited'}
     try {
-      const before=read(file)
+      const previous=files.find(f=>f.file===file)?.change
+      const before=previous ? previous.after : read(file)
       if (before===null || signature(before)===initial.before) return
       let after:string|null|undefined
       if (kind==='pin') {
@@ -176,9 +181,10 @@ export function planRemoval() {
   }
   for (const host of ['codex','claude','agy','qwen']) {
     const {files,hookFile}=paths(host)
+    if (host==='qwen') plan(host,hookFile!,'SessionStart')
     plan(host,files[0]!,'MCP')
     plan(host,files[1]!,'guide')
-    if (hookFile) plan(host,hookFile,'SessionStart')
+    if (hookFile && host!=='qwen') plan(host,hookFile,'SessionStart')
   }
   for (const {root,binding_id} of boundRoots()) plan('codex',projectConfig(root),'pin',binding_id)
   return files

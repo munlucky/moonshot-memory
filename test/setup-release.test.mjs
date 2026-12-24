@@ -39,7 +39,7 @@ for (const [host,config] of Object.entries(configs)) test(host+' registration mo
   }
   const before = readFileSync(file,'utf8')
   const plan = run(B,['setup',host,'--dry-run'])
-  assert.deepEqual([plan.status,plan.operation,plan.files.map(f=>f.state)],['preview','upgrade',['upgrade','matched',...host==='codex'||host==='claude'?['matched']:[]]])
+  assert.deepEqual([plan.status,plan.operation,plan.files.map(f=>f.state)],['preview','upgrade',['upgrade','matched','matched']])
   run(B,['setup',host,'--apply',plan.digest])
   const after = readFileSync(file,'utf8')
   const literal = sha => JSON.stringify(entry(sha))

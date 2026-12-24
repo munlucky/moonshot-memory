@@ -22,7 +22,7 @@ function setup(t) {
   mkdirSync(root)
   // The tests themselves may run inside an agent, whose marks must not leak in.
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k)))
-  const raw = (...args) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:'',
+  const raw = (...args) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:args.includes('agy')?JSON.stringify({cwd:root}):'',
     env:{...clean,...setup.extra,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}})
   const cli = (...args) => {
     const r = raw(...args,'--json')
@@ -144,11 +144,11 @@ test('an unattended run does not use up a notice',async t => {
   say('a',0,'Always use tabs here.')
   await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
   for (const extra of [{CLAUDE_CODE_SESSION_ATTENDED:'0'},{CLAUDE_CODE_ENTRYPOINT:'sdk-cli'}]) assert.equal(start('claude',extra),false)
-  assert.equal(start('codex',{CLAUDECODE:'1'}),false)
+  for (const host of ['codex','qwen','agy']) assert.equal(start(host,{CLAUDECODE:'1'}),false)
   assert.deepEqual([start('codex',{}),start('claude',{CLAUDE_CODE_SESSION_ATTENDED:'1'}),start('claude',{}),start('codex',{})],[true,true,false,false])
   say('b',0,'Always sort imports.')
   await run(() => [item('declared_rule','Sort imports.','Always sort imports.')])
-  assert.deepEqual([1,2,3,4].map(() => start('codex',{})),[true,true,true,false])
+  assert.deepEqual(['qwen','agy','codex','qwen'].map(host=>start(host,{CI:''})),[true,true,true,false])
 })
 
 test('the goal of a piece of work never becomes a standing rule by itself',async t => {

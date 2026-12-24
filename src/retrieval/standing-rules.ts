@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { normalizeClaim } from '../domain/knowledge.js'
 import type { Wiki } from '../domain/records.js'
+import { appendPersonal, everywhere } from '../store/everywhere.js'
 import { home } from '../store/bindings.js'
 import type { RecallView } from '../store/recall-index.js'
 import { loadRejectedIds } from '../store/rejected.js'
@@ -129,8 +130,12 @@ export function standingRules(p: RecallView): StandingRules|undefined {
   const pending = pendingCount(p)
   const notice = [old.length ? 'The moonmem rule block in '+old.join(' and ')+' is out of date. '+
     (rules.length ? 'Follow this list instead.' : 'Ignore it.') : '',pending ? waiting(pending) : ''].filter(Boolean).join('\n')
-  if (!items.length) return notice ? {instructions:notice,target:id=>id,
-    description:(tool,client)=>/codex/i.test(client) ? tool+'\n\n'+notice : tool} : undefined
+  const personal=everywhere()
+  if (!items.length) {
+    const instructions=appendPersonal(notice,HOST_LIMIT,personal)
+    return instructions ? {instructions,target:id=>id,description:(tool,client)=>/codex/i.test(client)
+      ? appendPersonal(notice ? tool+'\n\n'+notice : tool,CODEX_LIMIT,personal) : tool} : undefined
+  }
   const head = (rules.length ? LEAD+'\nThey apply to work in '+p.binding.root+'. Ignore them for any other folder. '+CORRECT
     : 'The lessons below apply to work in '+p.binding.root+'. Ignore them for any other folder.')+(notice && '\n'+notice)
   // Claude Code reads the instructions before its name is known, so a host that cannot see
@@ -142,16 +147,17 @@ export function standingRules(p: RecallView): StandingRules|undefined {
     : fit(head,items,line,HOST_LIMIT,n=>n+' more in the description of the memory_recall tool.')
   const more = (n:number) => n+' more not shown. Search them with memory_recall.'
   return {
-    instructions:first.text,
+    instructions:first.rest.length && !inFile ? first.text : appendPersonal(first.text,HOST_LIMIT,personal),
     description:(tool,client) => {
       const codex = /codex/i.test(client)
       const host = codex ? 'codex' : client==='claude-code' ? 'claude' : undefined
-      if (shown.some(f=>f.host===host)) return codex && notice ? tool+'\n\n'+notice : tool
+      if (shown.some(f=>f.host===host)) return codex ? appendPersonal(notice ? tool+'\n\n'+notice : tool,CODEX_LIMIT,personal) : tool
       const rest = codex ? [...items] : [...first.rest]
       if (!rest.length) return tool
       if (rest[0]!.lesson && rest[0]!.text!==LESSONS) rest.unshift({id:'',text:LESSONS,lesson:true})
-      return fit(tool+"\n\nApproved rules from this project's user"+(codex || inFile ? '' : ', continued')+
+      const result = fit(tool+"\n\nApproved rules from this project's user"+(codex || inFile ? '' : ', continued')+
         '. Follow every rule that applies.'+(codex && notice ? '\n'+notice : ''),rest,line,codex ? CODEX_LIMIT : HOST_LIMIT,more).text
+      return appendPersonal(result,codex ? CODEX_LIMIT : HOST_LIMIT,personal)
     },
     target:id => {
       const ids = short.get(id)
