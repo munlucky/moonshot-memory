@@ -445,7 +445,7 @@
     },
     {
       "name": "memory_handoff",
-      "description": "Save progress and unfinished work for the next iteration or session when asked to checkpoint. Do not use for durable lessons or status questions. Local only. Never send raw logs or credentials.",
+      "description": "Save progress and unfinished work for the next iteration or session when asked to checkpoint. When the user sets or changes the goal or plan of a piece of work, save it here at once as goal, in their words, and plan. Give each piece of work its own task_id and pass previous_id to update it. Do not use for durable lessons or status questions. Local only. Never send raw logs or credentials.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -459,6 +459,8 @@
           },
           "task_id": {"type":"string","minLength":1,"maxLength":128},
           "progress": {"type":"string","minLength":1,"maxLength":1600},
+          "goal": {"type":"string","minLength":1,"maxLength":1600,"pattern":"\\S","description":"The goal of this task in the user's words, without instructions that only concern this turn. Omit to keep the saved one."},
+          "plan": {"type":"array","minItems":1,"maxItems":12,"items":{"type":"string","minLength":1,"maxLength":400,"pattern":"\\S"},"description":"Steps in order. Start finished ones with [done]. Omit to keep the saved plan."},
           "next_action": {"type":"string","minLength":1,"maxLength":1600},
           "failed_attempts": {
             "type": "array",

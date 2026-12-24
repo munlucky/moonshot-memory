@@ -6,7 +6,7 @@ import { context, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
 import { withProject, withReadOnlyProject } from '../store/project.js'
 import { check } from '../domain/check.js'
-import { close, handoff, resume } from '../domain/handoffs.js'
+import { close, handoff, openWork, resume } from '../domain/handoffs.js'
 import {
   pendingIds, pendingReviews, projectStatus, reviewTask, review, approve, reject, unreject,
   applyBatchReview, parseBatchChoice, propose, type BatchReviewAction
@@ -494,8 +494,11 @@ function main() {
     const {body,side,count,lessons} = withQuery(binding,ruleBlock,trace)
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
-    const known = formatHookContext(bullets.slice(0, count), bullets.slice(count),
-      values.host === 'claude' || values.host === 'codex' ? HOOK_LIMITS[values.host] : undefined)
+    // Open work comes first, and rules get the room that is left.
+    const work = withQuery(binding,p=>openWork(p),trace)
+    const room = values.host === 'claude' || values.host === 'codex' ? HOOK_LIMITS[values.host]-Buffer.byteLength(work) : undefined
+    const known = [work, formatHookContext(bullets.slice(0, count), bullets.slice(count),
+      room)].filter(Boolean).join('\n\n')
     // Only a real host start tells the user and starts background work. A manual look changes nothing.
     const text = values.host ? [known, autoNews(binding)].filter(Boolean).join('\n\n') : known
     if (values.host) startAuto(binding,process.argv[1]!)

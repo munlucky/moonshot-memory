@@ -52,11 +52,13 @@ export type RelayCheck = z.infer<typeof relay>
 const handoff = z.strictObject({
   ...context.shape,
   ...common, kind: z.literal('handoff'), request_id: text(128), input_digest: digest,
-  progress: text(), next_action: text(), failed_attempts: z.array(text()).max(12)
+  progress: text(), next_action: text(), failed_attempts: z.array(text()).max(12),
+  goal: text().optional(), plan: z.array(text(400)).min(1).max(12).optional()
 })
 export function handoffDigest(r: z.infer<typeof handoff>) {
-  const {request_id,task_id,progress,next_action,failed_attempts,refs} = r
+  const {request_id,task_id,progress,next_action,failed_attempts,goal,plan,refs} = r
   return inputDigest('memory_handoff',{...metadata(r),request_id,task_id,progress,next_action,failed_attempts,
+    ...(goal!==undefined && {goal}),...(plan!==undefined && {plan}),
     evidence_ids:refs.filter(x=>x.relation==='evidence').map(x=>x.dst),
     previous_id:refs.find(x=>x.relation==='previous')?.dst})
 }
