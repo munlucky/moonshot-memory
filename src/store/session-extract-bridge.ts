@@ -72,15 +72,16 @@ export function loadStoredSessionsForExtraction(
   const maxAssistantChars = opts.maxAssistantChars ?? 400
   if (!existsSync(join(home(), 'projects', binding.project_id, 'sessions'))) return []
   // Session keys are hashes, so their order says nothing about time. Read each session's
-  // last event, keep the most recent ones and hand them over oldest first.
+  // last event, take the most recent ones and hand them over oldest first.
   const list = sessionStatus(binding).sessions.map(row => {
     const key = String(row.session_key)
     const last = showSession(binding, key, Math.max(0, Number(row.events) - 1), 1).events.at(-1)
     return { key, at: String(last?.observed_at ?? '') }
-  }).sort((a, b) => a.at.localeCompare(b.at) || a.key.localeCompare(b.key)).slice(-maxSessions)
+  }).sort((a, b) => b.at.localeCompare(a.at) || b.key.localeCompare(a.key))
   const sessions: RawSession[] = []
 
   for (const { key, at } of list) {
+    if (sessions.length >= maxSessions) break
     const events: RawSession['events'] = []
     let from = 0
     while (true) {
@@ -94,9 +95,10 @@ export function loadStoredSessionsForExtraction(
       if (!page.more || page.events.length === 0) break
       from += page.events.length
     }
-    if (events.length) sessions.push({ id: key, date: at.slice(0, 10), events })
+    // Only what the user said can become knowledge. Withheld or tool-only sessions must not use up the limit.
+    if (events.some(e => e.role === 'user')) sessions.push({ id: key, date: at.slice(0, 10), events })
   }
-  return sessions
+  return sessions.reverse()
 }
 
 // Approved user rules can be replaced by ID. Everything else already proposed, waiting or

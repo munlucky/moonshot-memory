@@ -44,6 +44,11 @@ test('sessions are read in time order and only the most recent ones are kept',t 
   const days = opts => loadStoredSessionsForExtraction(binding,opts).map(s => s.events[0].body.match(/\d/)[0]).join('')
   assert.equal(days(),'123456789')
   assert.equal(days({maxSessions:3}),'789')
+  // Later sessions without a user message do not push real ones out.
+  for (const id of ['x','y','z']) storeSession(binding,{project_id:binding.project_id,host:'codex',session_id:id,start:0,
+    cursor:{format:'jsonl',position:10,fingerprint:createHash('sha256').update(id).digest('hex')},
+    events:[{project_id:binding.project_id,role:'assistant',visibility:'public',observed_at:'2026-12-20T01:00:00Z',body:'Working.'}]})
+  assert.equal(days({maxSessions:3}),'789')
 })
 
 test('a changed rule replaces the approved one and names the session it came from',t => {
