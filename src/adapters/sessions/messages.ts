@@ -1,7 +1,7 @@
 import { requireThat } from '../../domain/records.js'
 import { localKey, type ParserContext } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
-import { checkRoot, childKey, fields, identifier, object, text, Transcript, type Event, type Row } from './transcript.js'
+import { childKey, fields, identifier, object, text, Transcript, type Event, type Row } from './transcript.js'
 
 export class Messages {
   private readonly transcript:Transcript
@@ -24,7 +24,7 @@ export class Messages {
     if (!['summary','user','assistant','tool_result'].includes(String(row.type))) {t.ignored++;return}
     const summary=row.type==='summary'||row.isCompactSummary===true||row.provenance==='summary'
     if (row.isMeta===true || row.isApiErrorMessage===true) {t.ignored++;return}
-    checkRoot(t.binding,row.cwd)
+    t.root(row.cwd)
     const session=identifier(row.sessionId)
     const parent=text(row.parentSessionId)
     const agent=text(row.agentId)??text(row.subagentId)

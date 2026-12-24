@@ -9,7 +9,7 @@ import {bind} from '../dist/store/bindings.js'
 import {localKey} from '../dist/domain/session.js'
 import {checkpoint,sessionStatus} from '../dist/store/sessions.js'
 import {checkpointSource} from '../dist/adapters/sessions/checkpoint.js'
-import {enableSync,runSync} from '../dist/adapters/sessions/sync.js'
+import {enableSync,pauseSync,runSync} from '../dist/adapters/sessions/sync.js'
 import {loadSyncState} from '../dist/adapters/sessions/sync-state.js'
 
 const entry=resolve('dist/cli/main.js')
@@ -152,7 +152,7 @@ for (const host of ['codex','claude']) {
     assert.equal((await checkpointSource(binding,host,path)).added,0)
   })
 
-  test(host+' two worktrees with identical directory names do not share consent',async t=>{
+  test(host+' sibling checkpoint uses project consent until the sibling has its own slot',async t=>{
     const {temp,file}=fixture(t)
     const cwd=join(temp,'one','same')
     const peer=join(temp,'two','same')
@@ -167,9 +167,15 @@ for (const host of ['codex','claude']) {
     assert.notEqual(a.binding_id,b.binding_id)
     const data=input(host,peer)
     const path=file('peer.jsonl',data.header+data.done+data.open)
-    approve(a,file('scope.json',JSON.stringify([{source:host,root:path}])))
-    await assert.rejects(checkpointSource(a,host,path),{code:'CWD_SIBLING_WORKTREE_UNAPPROVED'})
+    const scope=file('scope.json',JSON.stringify([{source:host,root:path}]))
+    approve(a,scope)
+    assert.equal((await checkpointSource(a,host,path)).added,2)
     await assert.rejects(checkpointSource(b,host,path),{code:'SYNC_DISABLED'})
-    assert.deepEqual(sessionStatus(a).sessions,[])
+    approve(b,scope)
+    pauseSync(b)
+    appendFileSync(path,data.close)
+    await assert.rejects(checkpointSource(a,host,path),{code:'CWD_SIBLING_WORKTREE_UNAPPROVED'})
+    assert.equal((await runSync(a)).added_events,0)
+    assert.equal(sessionStatus(a).sessions.length,1)
   })
 }

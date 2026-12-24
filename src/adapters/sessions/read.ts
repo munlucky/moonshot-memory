@@ -51,7 +51,8 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
 type TurnWindow={completed:(position:number)=>void} | {position:number,mark:string}
 
 async function readValidated(binding:Binding,host:SessionBatch['host'],source:string,
-  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void,window?:TurnWindow) {
+  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void,window?:TurnWindow,
+  accepted?:ReadonlySet<string>) {
   const startedAt=performance.now()
   if (host==='agy' && !access) {
     requireThat(source==='cli'||source==='app','UNSUPPORTED_SOURCE')
@@ -73,7 +74,7 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
     file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW))
     const stat=await file.stat({bigint:true})
     requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
-    const parser=host==='agy'?agy!:host==='codex'?new Codex(binding):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
+    const parser=host==='agy'?agy!:host==='codex'?new Codex(binding,undefined,accepted):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
     const limit=window && 'position' in window ? window : undefined
     if (limit) requireThat(mark===limit.mark,'SOURCE_CHANGED')
     const input=file.createReadStream({autoClose:false,...(limit?{end:limit.position-1}:{})})
@@ -140,7 +141,7 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
       elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
     return {batch,sourceDigest,report,mark,fileId,fileIdHash:hash(fileId),
       session_key:parsed.session_key,child,unknownParent:parsed.unknownParent,
-      parser:compressed?undefined:parsed.parser,metrics}
+      parser:compressed?undefined:parsed.parser,recheckRoot:parsed.recheckRoot,metrics}
   } catch (e) {
     if (e instanceof Fault) throw e
     if (e instanceof SyntaxError || (e as NodeJS.ErrnoException).code==='ERR_ENCODING_INVALID_ENCODED_DATA')
@@ -166,7 +167,7 @@ export async function readTurnWindow(binding:Binding,host:'codex'|'claude',sourc
 // reading only newly appended JSONL bytes. Never applies byte offsets to zstd/db/agy.
 export async function readIncremental(
   binding:Binding,host:SessionBatch['host'],source:string,checkpoint?:IncrementalCheckpoint,
-  onRead?:(bytes:number)=>void
+  onRead?:(bytes:number)=>void,accepted?:ReadonlySet<string>
 ) {
   const startedAt=performance.now()
   if (host==='agy') {
@@ -177,7 +178,7 @@ export async function readIncremental(
   const compressed=/\.jsonl\.zst$/i.test(path)
   requireThat(/\.jsonl$/i.test(path) || compressed && host==='codex','UNSUPPORTED_FORMAT')
   const fallback=async (reason?:string)=>{
-    const full=await readSource(binding,host,source,undefined,undefined,onRead)
+    const full=await readValidated(binding,host,source,undefined,undefined,onRead,undefined,accepted)
     return {
       ...full,
       cursor:full.batch.cursor,
@@ -296,7 +297,7 @@ export async function readIncremental(
             elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
           return {batch,sourceDigest:undefined,report,mark,fileId,fileIdHash,
             session_key:parsed.session_key,child,unknownParent:parsed.unknownParent,
-            parser:parsed.parser,cursor:nextCursor,metrics}
+            parser:parsed.parser,recheckRoot:parsed.recheckRoot,cursor:nextCursor,metrics}
         }
       }
     }

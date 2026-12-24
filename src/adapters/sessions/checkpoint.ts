@@ -73,6 +73,7 @@ export async function checkpointSource(binding:Binding,host:Host,source:string,
   const active=createActiveGuard(binding,saved,manifest)
   const guard=()=>{
     active()
+    result.recheckRoot?.()
     const live=candidate(saved,host,path)
     requireThat(live.file_key===item.file_key && live.source===item.source && live.mark===item.mark,
       'SOURCE_CHANGED',3)
@@ -107,7 +108,8 @@ export async function checkpointSource(binding:Binding,host:Host,source:string,
   // existing cursor mismatch path to reconcile on the next run.
   const tracked:TrackedFile={
     file_key:item.file_key,host,source:item.source,mark:item.mark,file_id_hash:result.fileIdHash,
-    session_key,status:partial?'partial':'synced',cursor:batch.cursor,next:batch.events.length,parser,
+    session_key,status:partial?'partial':'synced',cursor:batch.cursor,next:batch.events.length,
+    parser:result.recheckRoot?undefined:parser,
     ...(partial?{reason:'INCOMPLETE_TURN'}:{}),
     ...(prior?.last_synced_at?{last_synced_at:prior.last_synced_at}:{})
   }

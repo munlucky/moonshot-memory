@@ -1,8 +1,8 @@
-import { isAbsolute, relative } from 'node:path'
-import { realpathSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { Fault, hash, inputDigest, requireThat } from '../../domain/records.js'
 import { localKey, safeMetadata, tool, type ParserContext, type SessionBatch } from '../../domain/session.js'
-import { classifyPathAttribution, type Binding } from '../../store/bindings.js'
+import { canCollectSibling, classifyPathAttribution, inside, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
+import { fullObjectId } from '../git/checkout.js'
 
 export type Row=Record<string,unknown>
 export type Event=SessionBatch['events'][number]
@@ -20,28 +20,39 @@ export function identifier(value:unknown) {
   requireThat(id && id.length<=512,'MISSING_ID')
   return id
 }
-export function matchesBindingRoot(binding:Binding,cwd:unknown) {
-  const path=text(cwd)
-  if (!path || !isAbsolute(path)) return false
-  try {return !relative(binding.root,realpathSync.native(path))} catch {return false}
+export function matchesBindingRoot(cwd:string,root:unknown) {
+  return typeof root==='string' && isAbsolute(root) &&
+    (root===cwd || normalizeAttributionPath(root)===normalizeAttributionPath(cwd))
 }
-const faultPaths=new WeakMap<Fault,string>()
-export function faultPath(error:unknown):string|undefined {
-  return error instanceof Fault ? faultPaths.get(error) : undefined
+const faults=new WeakMap<Fault,{cwd:string,commit?:string}>()
+export function faultAttribution(error?:Fault) {
+  return error && faults.get(error)
 }
-export function checkRoot(binding:Binding,cwd:unknown) {
+export function checkRoot(binding:Binding,cwd:unknown,commit?:unknown,accepted?:ReadonlySet<string>) {
   const reason=classifyPathAttribution(binding,cwd)
-  if (reason!=='MATCHED') {
-    const err=new Fault(reason)
-    if (typeof cwd==='string' && cwd.length) faultPaths.set(err,cwd)
-    throw err
+  if (typeof cwd==='string' && (reason==='MATCHED' || canCollectSibling(binding,cwd,reason))) return cwd
+  const err=new Fault(reason)
+  if (typeof cwd==='string' && cwd.length) {
+    let id:string|undefined
+    if (reason==='CWD_DELETED_UNKNOWN' && fullObjectId(commit)) {
+      const key=normalizeAttributionPath(cwd)
+      const history=loadBindingHistory(binding)
+      const foreign=[...history.other_roots,...history.other_relay_paths]
+      if (!foreign.some(root=>root===key || inside(root,key))) {
+        id=commit.toLowerCase()
+        if ((accepted??uniqueCommits(binding,[id])).has(id)) return cwd
+      }
+    }
+    faults.set(err,{cwd,commit:id})
   }
+  throw err
 }
 
 export class Transcript {
   readonly events:Event[]=[]
   readonly calls=new Map<string,string>()
   private readonly seen=new Map<string,string>()
+  private readonly peers=new Map<string,()=>void>()
   private session?:string
   sessionKey?:string
   private seenComplete=true
@@ -59,6 +70,16 @@ export class Transcript {
     }
   }
 
+  // Check each distinct cwd once per file and again under the write guard.
+  // Never resume past non-local metadata when a file grows.
+  root(value:unknown,commit?:unknown,accepted?:ReadonlySet<string>) {
+    if (typeof value==='string' && this.peers.has(value)) return value
+    const cwd=checkRoot(this.binding,value,commit,accepted)
+    if (!matchesBindingRoot(this.binding.root,cwd))
+      this.peers.set(cwd,()=>checkRoot(this.binding,cwd,commit,accepted))
+    return cwd
+  }
+
   identify(id:string) {
     const derived=localKey(this.binding.project_id,this.host,id)
     requireThat(!this.sessionKey || this.sessionKey===derived,'MIXED_SESSION')
@@ -69,7 +90,8 @@ export class Transcript {
   result(allowEmpty=false) {
     requireThat(this.sessionKey && (allowEmpty || this.session && this.events.length),'NO_PUBLIC_EVENTS')
     return {session_id:this.session,session_key:this.sessionKey,events:this.events,duplicates:this.duplicates,
-      ignored:this.ignored,terminal_turn:this.finished}
+      ignored:this.ignored,terminal_turn:this.finished,
+      recheckRoot:this.peers.size ? ()=>{for (const verify of this.peers.values()) verify()} : undefined}
   }
 
   snapshot():Pick<ParserContext,'calls'|'seen'|'seen_complete'>|undefined {

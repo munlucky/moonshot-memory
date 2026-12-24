@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -35,8 +37,56 @@ function setup(t) {
   const apply = host => cli(['rules',host,'--apply',cli(['rules',host]).digest])
   cli(['init'])
   cli(['bind','--root',root])
-  return {root,cli,submit,publish,open,apply,file:name => join(root,name)}
+  return {root,env,cli,submit,publish,open,apply,file:name => join(root,name)}
 }
+
+test('hook-context --host and MCP recognize only live worktrees of the registered family', async t => {
+  const {root,env,cli,publish} = setup(t)
+  const git = (...args) => execFileSync('git',['-C',root,...args],{stdio:'pipe'})
+  git('init','-q')
+  git('-c','user.name=fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','base')
+  const owner = cli(['bind'])
+  const claim = 'Keep the fixture isolated.'
+  const {wiki_id} = publish(claim)
+  const sibling = name => join(root,'..',name)
+  const hook = sibling('hook'), mcp = sibling('mcp'), remote = sibling('remote')
+  for (const path of [hook,mcp,remote]) git('worktree','add','--detach',path)
+  const start = (cwd,...args) => spawnSync(process.execPath,[entry,'hook-context',...args],{cwd,env,encoding:'utf8'}).stdout
+  const connect = async (cwd,path) => {
+    const client = new Client({name:'fixture',version:'1'},{capabilities:{roots:{}}})
+    client.setRequestHandler(ListRootsRequestSchema,()=>({roots:[{uri:pathToFileURL(path).href}]}))
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[entry,'serve'],cwd,env,stderr:'ignore'}))
+    try {
+      const result = await client.callTool({name:'memory_read',arguments:{ids:[wiki_id]}})
+      return {rules:client.getInstructions()??'',body:JSON.stringify(result)}
+    } finally { await client.close() }
+  }
+  assert.match(start(hook),/UNBOUND/)
+  assert.ok(start(hook,'--host','codex').includes(claim))
+  const direct = await connect(mcp,mcp)
+  assert.ok(direct.rules.includes(claim) && direct.body.includes(claim))
+  assert.ok((await connect(sibling('.'),remote)).body.includes(claim))
+  const clone = sibling('clone'), copy = sibling('copy'), foreign = sibling('foreign')
+  git('clone','-q',root,clone)
+  mkdirSync(copy)
+  writeFileSync(join(copy,'.git'),readFileSync(join(hook,'.git')))
+  git('-C',clone,'worktree','add','--detach',foreign)
+  for (const cwd of [clone,copy,foreign]) {
+    assert.equal(start(cwd,'--host','codex'),'')
+    const {rules,body} = await connect(cwd,cwd)
+    assert.equal(rules,'')
+    assert.match(body,/UNBOUND/)
+  }
+  const rows = JSON.parse(readFileSync(join(env.MOONSHOT_MEMORY_HOME,'bindings.json')))
+  assert.equal(rows.length,4)
+  assert.ok(rows.every(row=>row.project_id===owner.project_id))
+  const other = cli(['bind','--root',clone])
+  assert.notEqual(other.project_id,owner.project_id)
+  const isolated = await connect(foreign,foreign)
+  assert.ok(!isolated.rules.includes(claim) && !isolated.body.includes(claim))
+  const registered = JSON.parse(readFileSync(join(env.MOONSHOT_MEMORY_HOME,'bindings.json')))
+  assert.equal(registered.find(row=>row.root===foreign)?.project_id,other.project_id)
+})
 
 test('the block is written only after its preview is confirmed, follows approvals and is removed exactly', t => {
   const {cli,submit,publish,apply,file} = setup(t)

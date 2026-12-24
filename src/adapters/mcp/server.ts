@@ -51,7 +51,7 @@ function advertised(t: Tool): Tool {
 function startupRules(bindings: string[]) {
   try {
     const id = bindings[0] ?? (process.env.MOONSHOT_MEMORY_BINDING || undefined)
-    const binding = current()
+    const binding = current(!bindings.length && id===undefined)
     if (bindings.length>1 || (id!==undefined && id!==binding.binding_id)) return
     return withQuery(binding,standingRules)
   } catch { return }

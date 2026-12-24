@@ -73,7 +73,7 @@ PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Sco
 
 ## 3. 첫 프로젝트 검증과 확대
 
-기존 MOONSHOT_MEMORY_HOME 또는 기본 홈을 유지한다. 각 Git checkout에서 `moonmem bind`와 `moonmem doctor`로 프로젝트·바인딩, FTS5, diagnostics를 확인한다. 연결 worktree는 project_id가 같고 binding_id가 달라야 한다. 독립 clone은 별도 프로젝트다. 새 checkout에서는 `moonmem session sync status`가 disabled인지 확인하고 필요한 범위만 다시 검토한다. 상위 폴더 일괄 바인딩을 피한다. 여섯 프로젝트 ID는 서로 달라야 한다.
+기존 MOONSHOT_MEMORY_HOME 또는 기본 홈을 유지한다. 각 Git checkout에서 `moonmem bind`와 `moonmem doctor`로 프로젝트·바인딩, FTS5, diagnostics를 확인한다. 연결 worktree는 project_id가 같고 binding_id가 달라야 한다. 독립 clone은 별도 프로젝트다. 새 worktree에서 `moonmem session sync status`가 disabled여도 별도 상태 파일이 없으면 같은 프로젝트의 활성 checkout이 수집한다. 상위 폴더 일괄 바인딩을 피한다. 여섯 프로젝트 ID는 서로 달라야 한다.
 
 이전 버전에서 등록한 worktree는 경로를 재사용하기 전에 원본에서 `git worktree list`를 확인하고 `moonmem bind`를 실행한다. 남아 있는 checkout의 기존 ID를 확인한다. 삭제 경로에 새로 만든 작업 폴더가 CONFLICT이면 기존 승인 데이터를 복사하지 않는다. 새 경로에서 등록하고 수집 범위를 검토한다. 식별값을 기록한 바인딩은 이전 형식만 읽는 설치본과 혼용하지 않는다.
 

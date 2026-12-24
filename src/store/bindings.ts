@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
 import { stage } from './files.js'
-import { git, probeGit } from '../adapters/git/checkout.js'
+import { commitIds, git, probeGit } from '../adapters/git/checkout.js'
 
 export function home() {
   return resolve(process.env.MOONSHOT_MEMORY_HOME || join(homedir(), '.moonshot-memory'))
@@ -76,7 +76,7 @@ function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?
   return {related,stamp}
 }
 
-export function bind(root?: string, project?: string) {
+export function bind(root?: string, project?: string, linkedOnly=false) {
   requireThat(project === undefined || uuid.safeParse(project).success)
   if (root===undefined) root=git(process.cwd(),['rev-parse','--show-toplevel'])
   requireThat(existsSync(root) && statSync(root).isDirectory())
@@ -87,6 +87,13 @@ export function bind(root?: string, project?: string) {
   const found = matches[0]
   const family=hasGit(root) ? gitFamily(root,all,'CONFLICT') : undefined
   const inferred=family?.related[0]?.project_id
+  if (linkedOnly) {
+    requireThat(inferred && family && lstatSync(join(root,'.git')).isFile(),'UNBOUND',3)
+    const key=normalizeAttributionPath(root)
+    const shared=family.stamp(root).family
+    requireThat(all.every(b=>b.project_id===inferred || (b.git?.family!==shared &&
+      !b.relay?.some(r=>normalizeAttributionPath(r.worktreePath)===key))),'UNBOUND',3)
+  }
   requireThat(!project || !inferred || project===inferred,'CONFLICT',3)
   project ??= inferred ?? found?.project_id
   if (project && !inferred) requireThat(all.every(b=>b.project_id!==project ||
@@ -114,12 +121,16 @@ function verified(binding:Binding,all:Binding[],probe?:GitProbe) {
   }
   return binding
 }
-export function current() {
+function bindLinked(root:string) {
+  try { return bind(root,undefined,true) } catch { throw new Fault('UNBOUND',3) }
+}
+export function current(autoBind=false) {
   const all = load()
   let dir = realpathSync.native(process.cwd())
   for (;;) {
     const match = all.find(b => relative(b.root, dir) === '')
     if (match) return verified(match,all)
+    if (autoBind && hasGit(dir)) return bindLinked(dir)
     requireThat(!hasGit(dir) && dir !== dirname(dir), 'UNBOUND', 3)
     dir = dirname(dir)
   }
@@ -181,6 +192,10 @@ export function forServer(...args:Parameters<typeof selectServerBinding>) {
   return verified(binding,all)
 }
 export async function forMcp(...args:Parameters<typeof selectServerBinding>) {
+  const [id,roots]=args
+  const root=typeof roots==='string' ? roots : roots?.length===1 ? roots[0] : undefined
+  if (root && id===undefined && !process.env.MOONSHOT_MEMORY_BINDING &&
+      hasGit(root) && !load().some(b=>same(b.root,root))) bindLinked(root)
   const {binding,all}=selectServerBinding(...args)
   if (!hasGit(binding.root)) return verified(binding,all)
   const probe=await Promise.all([probeGit(binding.root,locationArgs),probeGit(binding.root,worktreeArgs)])
@@ -279,14 +294,52 @@ function readSyncSlotStatus(path: string, binding: Binding): 'active' | 'paused'
   }
 }
 
-// Read-only per-binding sync approval check; never adopts another checkout's consent slot.
-export function isBindingSyncApproved(binding: Binding): boolean {
+function syncSlotStatus(binding:Binding) {
   const root = join(home(), 'projects', binding.project_id)
   const own = join(root, 'sync-' + binding.binding_id + '.json')
   const ownStatus = readSyncSlotStatus(own, binding)
-  if (ownStatus !== 'missing') return ownStatus === 'active'
+  if (ownStatus !== 'missing') return ownStatus==='other_owner' ? 'disabled' : ownStatus
   const legacy = join(root, 'collection', 'sync-state.json')
-  return readSyncSlotStatus(legacy, binding) === 'active'
+  const status=readSyncSlotStatus(legacy,binding)
+  return status==='other_owner' ? 'missing' : status
+}
+
+export function isBindingSyncApproved(binding: Binding): boolean {
+  return syncSlotStatus(binding)==='active'
+}
+
+export function canCollectSibling(binding:Binding,cwd:string,reason:PathAttributionReason) {
+  if (reason!=='CWD_DELETED_IN_BINDING_HISTORY' &&
+      !(reason==='CWD_SIBLING_WORKTREE_UNAPPROVED' && hasGit(binding.root))) return false
+  if (!isBindingSyncApproved(binding)) return false
+  const key=normalizeAttributionPath(cwd)
+  const peers=load().filter(b=>normalizeAttributionPath(b.root)===key)
+  return !peers.length || (peers.length===1 && peers[0]!.project_id===binding.project_id &&
+    syncSlotStatus(peers[0]!)==='missing')
+}
+
+// Deleted checkouts can share a repository with a surviving checkout. Every registered project
+// that still exists must be verifiable. One whose folders are all gone has nothing left to compare,
+// and its own paths are refused by history. It must not switch this off for everyone else.
+export function uniqueCommits(binding:Binding,ids:string[]) {
+  try {
+    const all=load()
+    requireThat(all.some(b=>b.binding_id===binding.binding_id && b.project_id===binding.project_id &&
+      same(b.root,binding.root)) && hasGit(binding.root),'UNBOUND',3)
+    verified(binding,all)
+    const matches=commitIds(binding.root,ids)
+    const others=Map.groupBy(all.filter(b=>b.project_id!==binding.project_id),b=>b.project_id)
+    for (const peers of others.values()) {
+      const live=peers.find(b=>hasGit(b.root))
+      if (!live) {
+        if (peers.every(b=>!b.git || !existsSync(b.root))) continue
+        return new Set<string>()
+      }
+      verified(live,all)
+      for (const id of commitIds(live.root,ids)) matches.delete(id)
+    }
+    return matches
+  } catch { return new Set<string>() }
 }
 
 type LiveGitFamily = {
@@ -382,7 +435,7 @@ function buildBindingHistory(binding: Binding, all: Binding[]): BindingHistory {
 }
 
 export function loadBindingHistory(binding: Binding): BindingHistory {
-  return buildBindingHistory(binding, loadBindingsReadOnly())
+  return buildBindingHistory(binding, load())
 }
 
 export function listSiblingWorktrees(binding: Binding): SiblingWorktree[] {
@@ -461,15 +514,16 @@ export function classifyPathAttribution(binding: Binding, rawPath: unknown): Pat
   let canonical: string | undefined
   try {
     canonical = realpathSync.native(rawPath)
-  } catch {
-    canonical = undefined
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code!=='ENOENT' || lstatSync(rawPath,{throwIfNoEntry:false}))
+      return 'PROJECT_UNKNOWN'
   }
   // Happy path: matching binding.root requires zero git subprocesses and zero bindings.json reads.
   if (canonical !== undefined && same(binding.root, canonical)) {
     return 'MATCHED'
   }
 
-  const all = loadBindingsReadOnly()
+  const all = load()
   const history = buildBindingHistory(binding, all)
 
   if (canonical === undefined) {

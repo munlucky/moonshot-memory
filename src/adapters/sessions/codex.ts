@@ -1,9 +1,9 @@
 import { realpathSync } from 'node:fs'
-import { isAbsolute, relative } from 'node:path'
+import { isAbsolute } from 'node:path'
 import { Fault, requireThat } from '../../domain/records.js'
 import { localKey, type ParserContext } from '../../domain/session.js'
-import { inside, type Binding } from '../../store/bindings.js'
-import { checkRoot, fields, identifier, matchesBindingRoot, object, text, Transcript, type Row } from './transcript.js'
+import { inside, normalizeAttributionPath, type Binding } from '../../store/bindings.js'
+import { fields, identifier, matchesBindingRoot, object, text, Transcript, type Row } from './transcript.js'
 
 // The host repeats its question and internal routing ID alongside the user's reply.
 function replyBody(body:string) {
@@ -35,7 +35,7 @@ export class Codex {
   private baseTurn?:number
   private baseTurnRanks={user:0,assistant:0}
   private readonly positions:number[]=[]
-  constructor(binding:Binding,seed?:ParserContext) {
+  constructor(binding:Binding,seed?:ParserContext,private accepted?:ReadonlySet<string>) {
     this.transcript=new Transcript(binding,'codex',seed)
     if (seed) {
       this.meta=true
@@ -52,20 +52,19 @@ export class Codex {
     this.order++
     if (row.type==='session_meta' || row.type==='turn_context') {
       const roots=p.runtime_workspace_roots
-      checkRoot(t.binding,p.cwd)
+      const cwd=t.root(p.cwd,row.type==='session_meta'?object(p.git).commit_hash:undefined,this.accepted)
       if (roots!==undefined) {
         requireThat(Array.isArray(roots) && roots.length>0,'PROJECT_UNKNOWN')
         if (roots.length===1) {
           const singleRoot=text(roots[0])
           requireThat(singleRoot && isAbsolute(singleRoot),'PROJECT_UNKNOWN')
-          requireThat(matchesBindingRoot(t.binding,singleRoot),'PROJECT_CONFLICT')
+          requireThat(matchesBindingRoot(cwd,singleRoot),'PROJECT_CONFLICT')
         } else {
-          // checkRoot has already attributed the canonical cwd to this binding.
           requireThat(roots.some(root=>{
             if (typeof root!=='string' || !isAbsolute(root)) return false
+            if (matchesBindingRoot(cwd,root)) return true
             try {
-              const path=realpathSync.native(root)
-              return !relative(path,t.binding.root) || inside(path,t.binding.root)
+              return inside(realpathSync.native(root),normalizeAttributionPath(cwd))
             } catch {return false}
           }),'PROJECT_CONFLICT')
         }

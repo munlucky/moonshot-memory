@@ -269,7 +269,7 @@ function main() {
     const binding = trace.measure('binding', () => bind(root, project))
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
-  const binding = trace.measure('binding', current)
+  const binding = trace.measure('binding', () => current(cmd==='hook-context' && !!values.host))
   async function showSummary() {
     const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
     const {buildHeldFingerprint,decideAlert,deliverAlert,loadAlertWatermark}=await import('../adapters/sessions/alert-watermark.js')

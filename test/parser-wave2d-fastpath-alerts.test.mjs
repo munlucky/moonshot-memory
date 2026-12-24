@@ -183,7 +183,8 @@ test('P1-1: 2nd-run 0-byte fast path skips SIDECAR_META_JSON, EXCLUDED, CWD_DELE
 
   enableFor(bindingA, scopePath)
   enableFor(bindingB, scopePath)
-  // bindingC intentionally unapproved
+  enableFor(bindingC, scopePath)
+  disableSync(bindingC)
   assert.equal(syncStatus(bindingC).state, 'disabled')
 
   // Register schedule on bindingA so scheduled runs can be tested
@@ -270,6 +271,8 @@ test('P1-1: worktree & sibling approval changes invalidate PROJECT_MISMATCH / CW
 
   const fkSibC = fileKeyFor('codex', logs, fSibC)
   const fkOther = fileKeyFor('codex', logs, fOther)
+  enableFor(bindingC, scopePath)
+  pauseSync(bindingC)
 
   // Run 1 -> Run 2 (0 bytes)
   await runSync(bindingA, {}, 'manual')
@@ -372,7 +375,7 @@ test('P1-1: CWD_DELETED_UNKNOWN quarantine cache invalidates on attribution hist
   await runSync(bindingA, {}, 'manual', { onFileRead: tSkipAgain.onFileRead })
   assert.equal(tSkipAgain.totalBytes(), 0)
 
-  // (b) Attribution history change via connectRun (identical .zst mark!) -> MUST invalidate & reclassify as CWD_DELETED_IN_BINDING_HISTORY
+  // (b) Relay history now attributes the deleted path, but not the unrelated holds.
   const relayTarget = {
     run_id: 'run-w2d-history',
     task_id: 'T-W2D-HIST',
@@ -386,8 +389,8 @@ test('P1-1: CWD_DELETED_UNKNOWN quarantine cache invalidates on attribution hist
   await runSync(bindingA, {}, 'manual', { onFileRead: tAfterHistory.onFileRead })
   assert.ok(tAfterHistory.bytesOf(fHistZst) > 0, 'attribution history change must invalidate CWD_DELETED_UNKNOWN .zst cache')
   assert.equal(loadSyncState(bindingA).files[fkHist].mark, markHist)
-  assert.equal(loadSyncState(bindingA).files[fkHist].status, 'held')
-  assert.equal(loadSyncState(bindingA).files[fkHist].reason, 'CWD_DELETED_IN_BINDING_HISTORY')
+  assert.equal(loadSyncState(bindingA).files[fkHist].status, 'synced')
+  assert.equal(loadSyncState(bindingA).files[fkReapp].reason, 'CWD_DELETED_UNKNOWN')
 
   // (c) Restoring previously missing path on disk (identical mark!) -> MUST invalidate & reclassify as PROJECT_MISMATCH
   mkdirSync(missingForRestore, { recursive: true })

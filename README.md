@@ -61,7 +61,9 @@ moonmem check --task T1 --watch main.py --watch-imports --python-executable $pyt
 
 `moonmem setup`은 네 호스트의 설정을 읽고 각각 다음 명령을 보여 준다(비대화형·`--json` 계약 유지). 처음 설정할 때는 프로젝트 루트에서 `moonmem setup --interactive` 대화형 마법사를 사용할 수 있다. 대화형 설정은 감지된 호스트(Codex, Claude Code, Qwen Code, AGY) 상태를 확인하고 선택적 MCP·지침 설정 적용, 프로젝트 바인딩(`bind`), 감지된 Codex·Claude Code·Qwen Code의 수집 가능 경로 읽기 전용 탐색 및 미리보기(수집할 호스트, 대상 프로젝트, 프로젝트 필터링 전 파일 수·용량, 수집 제외 대상·사유, 저장 위치, MCP 전달 범위)를 순서대로 진행한다. 사용자가 명시적으로 동의하면 `<MOONSHOT_MEMORY_HOME>/projects/<project_id>/collection/scope-<binding_id>.json`에 범위 파일을 생성하고 기존 `session sync start`로 최초 1회 실행을 연계한다(Windows에서는 자정 예약 등록을 선택적으로 안내). AGY(Antigravity)는 대화별 명시 승인 경계를 유지하기 위해 자동 수집 범위에 포함하지 않는다. 범위·거절·메모리 상태 파일은 모두 `<MOONSHOT_MEMORY_HOME>` 아래에만 기록하며 사용자 Git 저장소 루트(`binding.root`)에는 어떤 파일도 생성하지 않는다.
 
-적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree에서도 같은 명령을 한 번 실행한다. 같은 프로젝트의 기억을 사용하되 수집은 각 checkout에서 따로 동의한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.
+적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree는 세션 시작 훅이나 MCP에서 소속이 확인되면 자동 등록한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.
+
+수집 동의는 같은 프로젝트의 worktree에도 적용된다. 별도 수집 설정이 없으면 활성 checkout이 수집한다. 개별 설정이 있으면 그 설정을 따른다. 삭제한 폴더는 등록 이력으로 확인한다. 이력이 없는 Codex 세션은 전체 커밋 ID가 등록 저장소 한 곳에서만 확인될 때 수집한다.
 
 기본 데이터 위치는 `~/.moonshot-memory`다. 변경하려면 모든 클라이언트에 동일한 `MOONSHOT_MEMORY_HOME`을 지정한다. 설치 폴더에서 `npm uninstall moonshot-memory`로 패키지를 제거해도 데이터는 유지된다.
 
@@ -89,7 +91,7 @@ moonmem session checkpoint --host claude --source "<승인된 JSONL 파일>"
 
 활성 동기화 범위에 속하는 최상위 일반 JSONL만 읽는다. 경로 지정으로 수집 권한을 얻을 수 없다. 전체 파일의 완결 행을 검증한 뒤 마지막 완료 턴까지 기존 마스킹 정책으로 로컬에 저장한다. `partial`이면 진행 중인 턴이나 미완성 줄을 제외했다. 세션 종료나 전체 동기화 성공을 뜻하지 않는다. 반복 실행 시 기존 사건을 대조하고 이후 완료분은 다음 `session sync run`에서 이어 받는다. 저장 전에 사라진 발화는 복구할 수 없다. 이 명령은 제안 생성, 훅 설치, 예약 변경을 실행하지 않는다.
 
-설치본에서 `moonmem setup codex --dry-run`으로 사용자 MCP 설정과 작업 지침의 변경 대상을 확인한다. `moonmem setup codex --apply <digest>`로 적용한다. `--diagnose`로 파일을 대조하고 새 세션에서 memory_resume을 호출해 확인한다. 원복은 같은 digest로 `moonmem setup codex --restore <digest>`를 실행한다. claude, agy, qwen도 같은 절차를 사용한다. [호스트별 경로와 제한](docs/sot/CLIENTS.md)을 확인한다. 호스트가 등록한 단일 checkout 루트를 MCP roots로 제공하면 직접 연결한다. roots를 제공하지 않으면 launch를 사용한다.
+설치본에서 `moonmem setup codex --dry-run`으로 사용자 MCP 설정과 작업 지침의 변경 대상을 확인한다. `moonmem setup codex --apply <digest>`로 적용한다. `--diagnose`로 파일을 대조하고 새 세션에서 memory_resume을 호출해 확인한다. 원복은 같은 digest로 `moonmem setup codex --restore <digest>`를 실행한다. claude, agy, qwen도 같은 절차를 사용한다. [호스트별 경로와 제한](docs/sot/CLIENTS.md)을 확인한다. 호스트가 단일 checkout 루트를 MCP roots로 제공하면 직접 연결한다. roots를 제공하지 않으면 launch를 사용한다.
 
 수동 설정 시 호스트에 stdio 명령으로 node와 설치한 moonshot-memory/dist/cli/main.js의 절대 경로, serve를 각각 등록한다. 기존 동명 등록과 차이를 먼저 확인한다. 작업 루트에서 `moonmem launch codex`처럼 시작한다. 지원 대상 이름은 codex, claude, agy, qwen이다. 프로젝트 전환 시 세션을 다시 연다.
 
@@ -225,7 +227,7 @@ moonmem setup claude
 
 `extract run`은 저장된 최근 세션 최대 60개를 고른 호스트의 모델에 보내 사용자가 말한 규칙, 교정, 이유 있는 선택, 실패와 해결, 반복 요청을 제안으로 만든다. 모델 사용량이 든다. 제안은 승인 전에는 전달되지 않는다. 이미 승인된 규칙을 바꾸는 말이면 그 규칙을 대체하는 정정으로 제안한다. 제안의 `event`로 `moonmem session show <session_id> --from <N>`을 실행하면 사용자가 말한 원문을 볼 수 있다.
 
-`moonmem setup claude|codex`를 적용하면 SessionStart 훅도 사용자 설정(`~/.claude/settings.json`, `~/.codex/hooks.json`)에 등록한다. 기존 훅은 그대로 두고 맨 뒤에 추가한다. Codex는 승인한 훅만 실행하므로 Codex에서 `/hooks`를 열어 한 번 승인한다. 훅은 메모리 홈의 `hook.mjs`를 부르고, 이 파일이 현재 설치본을 찾아 실행한다. 설치본을 바꿔도 훅 명령이 같아 Codex에서 다시 승인할 필요가 없다. 직접 넣으려면 `moonmem hook-config claude|codex`의 출력을 쓴다. 이 훅은 세션 시작, 재개, 초기화, 압축 때 승인한 지식을 넣는다. 등록하지 않은 폴더에서는 아무것도 출력하지 않는다. 호스트의 길이 한도를 넘는 항목은 줄이지 않고 남은 수와 `memory_recall` 안내를 적는다. 저장소의 SOT와 다르면 SOT를 따르고 사용자에게 알리게 한다.
+`moonmem setup claude|codex`를 적용하면 SessionStart 훅도 사용자 설정(`~/.claude/settings.json`, `~/.codex/hooks.json`)에 등록한다. 기존 훅은 그대로 두고 맨 뒤에 추가한다. Codex는 승인한 훅만 실행하므로 Codex에서 `/hooks`를 열어 한 번 승인한다. 훅은 메모리 홈의 `hook.mjs`를 부르고, 이 파일이 현재 설치본을 찾아 실행한다. 설치본을 바꿔도 훅 명령이 같아 Codex에서 다시 승인할 필요가 없다. 직접 넣으려면 `moonmem hook-config claude|codex`의 출력을 쓴다. 이 훅은 세션 시작, 재개, 초기화, 압축 때 승인한 지식을 넣는다. 프로젝트를 확인할 수 없는 폴더에서는 아무것도 출력하지 않는다. 호스트의 길이 한도를 넘는 항목은 줄이지 않고 남은 수와 `memory_recall` 안내를 적는다. 저장소의 SOT와 다르면 SOT를 따르고 사용자에게 알리게 한다.
 
 `moonmem auto on`을 실행하면 등록한 모든 프로젝트에서 세션을 시작할 때 뒤에서 약 하루 한 번 새 대화를 수집하고 추출한다. 기본은 꺼짐이다. Claude 세션은 Claude로, Codex 세션은 Codex로만 보내고 그 밖의 호스트 세션은 보내지 않는다. 이미 읽은 부분은 다시 보내지 않는다. 사용자가 최근 3일 안에 분명히 말한 규칙은 사용자 원문과 함께 바로 적용한다. 기존 규칙을 분명히 바꾼 말이면 그 규칙을 대체한다. 자동으로 적용한 것은 다음 세션에서 바뀐 옛 문안과 함께 한 번 알린다. 그 밖의 것은 적용하지 않고 다음 세션에서 두 건까지 한 번만 묻는다. 대답은 `moonmem answer <ID> yes|no`로 처리되며, 답하지 않으면 적용하지도 다시 묻지도 않는다. `moonmem undo <ID>`로 되돌리면 다시 적용하지 않는다. `moonmem auto status`로 확인하고 `moonmem auto off`로 끈다.
 

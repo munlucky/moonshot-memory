@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import childProcess, { execFileSync } from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
@@ -81,6 +82,100 @@ function fileKeyFor(scopePath, targetPath) {
   assert.ok(entry, `expected discovered entry for ${targetPath}`)
   return entry.file_key
 }
+
+test('deleted unknown Codex cwd requires a unique full commit and checks every later cwd', async t => {
+  const { dir, git, initRepo, addWorktree } = makeGitEnv(t)
+  const root = initRepo('repo'), binding = bind(root)
+  const sha = git(root,'rev-parse','HEAD').toString().trim()
+  const gone = join(dir,'gone'), logs = join(dir,'logs'), scope = join(dir,'scope.json')
+  mkdirSync(logs)
+  writeFileSync(scope, JSON.stringify([{source:'codex',root:logs}]))
+  const clone = join(dir,'clone')
+  git(dir,'clone','-q',root,clone)
+  const peer = bind(clone)
+  const foreign = addWorktree(clone,'foreign')
+  bind(foreign)
+  git(clone,'worktree','remove',foreign)
+  git(root,'-c','user.name=fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','unique')
+  const unique = git(root,'rev-parse','HEAD').toString().trim()
+  const write = (id,commit_hash,cwd=gone,turn=cwd) => {
+    const data = codexSession(id,cwd,{git:{commit_hash},runtime_workspace_roots:[cwd]},
+      [{type:'turn_context',payload:{cwd:turn,runtime_workspace_roots:[turn]}}])
+    writeFileSync(join(logs,id+'.jsonl'),data)
+  }
+  write('unique',unique)
+  write('shared',sha)
+  write('other-history',unique,foreign)
+  write('moved',unique,gone,join(dir,'elsewhere'))
+  write('short',unique.slice(0,12))
+  write('bad',unique+'\nHEAD')
+  write('tree',git(root,'rev-parse','HEAD^{tree}').toString().trim())
+  for (let i=0;i<10;i++) write('unknown'+i,String(i).repeat(40))
+  enableFor(binding,scope)
+  const stored = id => checkpoint(binding,localKey(binding.project_id,'codex',id))
+  const first = await runSync(binding)
+  assert.equal(first.stored_sessions,1)
+  assert.equal(stored('unique').count,2)
+  assert.equal(first.held,16)
+  for (const id of ['shared','other-history','moved','short','bad','tree','unknown0']) assert.equal(stored(id),undefined)
+  const batches = []
+  const original = childProcess.spawnSync
+  t.mock.method(childProcess,'spawnSync',(file,args,opts)=>{
+    if (file==='git' && args.includes('cat-file')) batches.push(opts.input)
+    return original(file,args,opts)
+  })
+  syncBuiltinESMExports()
+  t.after(()=>{ t.mock.restoreAll(); syncBuiltinESMExports() })
+  assert.equal((await runSync(binding)).held,16)
+  assert.equal(batches.length,2)
+  for (const input of batches) assert.ok(input.trim().split('\n').every(id=>/^[a-f0-9]{40}$/.test(id)))
+  assert.notEqual(peer.project_id,binding.project_id)
+})
+
+test('held worktree cache rechecks object availability and refuses shallow or broken repositories', async t => {
+  const { dir, git, initRepo } = makeGitEnv(t)
+  const root = initRepo('repo'), binding = bind(root)
+  const other = initRepo('other')
+  git(other,'-c','user.name=fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','new')
+  const id = git(other,'rev-parse','HEAD').toString().trim()
+  const logs = join(dir,'logs'), scope = join(dir,'scope.json')
+  mkdirSync(logs)
+  writeFileSync(scope, JSON.stringify([{source:'codex',root:logs}]))
+  const write = name => writeFileSync(join(logs,name+'.jsonl'),codexSession(name,join(dir,'gone'),{git:{commit_hash:id}}))
+  write('waiting')
+  enableFor(binding,scope)
+  assert.equal((await runSync(binding)).held,1)
+  git(root,'fetch','-q',other,'HEAD')
+  assert.equal((await runSync(binding)).stored_sessions,1)
+  const shallow = join(dir,'shallow')
+  git(dir,'clone','--depth=1','--no-local','-q',initRepo('independent'),shallow)
+  bind(shallow)
+  write('blocked')
+  assert.equal((await runSync(binding)).held,1)
+  const parked = join(dir,'parked')
+  renameSync(join(shallow,'.git'),parked)
+  assert.equal((await runSync(binding)).held,1,'a registered repository that lost its identity')
+  // A project whose folder is gone must not stop every other project.
+  rmSync(shallow,{recursive:true,force:true})
+  assert.equal((await runSync(binding)).stored_sessions,1)
+})
+
+test('a worktree taking its own slot during sync vetoes the pending write', async t => {
+  const {dir,initRepo,addWorktree} = makeGitEnv(t)
+  const root = initRepo('repo'), binding = bind(root)
+  const peer = bind(addWorktree(root,'peer'))
+  const log = join(dir,'peer.jsonl'), scope = join(dir,'scope.json')
+  writeFileSync(log,codexSession('peer',peer.root))
+  writeFileSync(scope,JSON.stringify([{source:'codex',root:log}]))
+  enableFor(binding,scope)
+  await assert.rejects(runSync(binding,{},'manual',{onStage(stage) {
+    if (stage==='before_session_commit') {
+      enableFor(peer,scope)
+      pauseSync(peer)
+    }
+  }}),{code:'SYNC_STATE_CHANGED'})
+  assert.equal(checkpoint(binding,localKey(binding.project_id,'codex','peer')),undefined)
+})
 
 test('Wave 2B full attribution & approval matrix separates attribution from consent with zero misattribution', async t => {
   const { dir, home, git, initRepo, addWorktree } = makeGitEnv(t)
@@ -169,7 +264,7 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   const scopePath = join(dir, 'scope.json')
   writeFileSync(scopePath, JSON.stringify([{ source: 'codex', root: logs }]))
 
-  // Approve ONLY bindingA and bindingB. bindingC remains disabled (unapproved).
+  // Only A and B have collection slots.
   enableFor(bindingA, scopePath)
   enableFor(bindingB, scopePath)
 
@@ -196,9 +291,9 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   // Execute runSync on bindingA
   const runA = await runSync(bindingA, {}, 'manual')
   assert.equal(runA.status, 'synced')
-  assert.equal(runA.stored_sessions, 2, 'only bindingA.root session may be stored by bindingA')
-  assert.equal(runA.excluded, 5, 'sibling approved/unapproved + other project + clone must be excluded')
-  assert.equal(runA.held, 5, 'deleted(binding/relay/unknown/zst) + reused-path must be held')
+  assert.equal(runA.stored_sessions, 6, 'own, slotless worktrees and deleted project history')
+  assert.equal(runA.excluded, 3, 'active sibling + other project + clone')
+  assert.equal(runA.held, 3, 'unknown deleted paths and reused checkout')
 
   const stateA = loadSyncState(bindingA)
   assert.ok(stateA)
@@ -208,14 +303,8 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   assert.equal(tfA('matched').status, 'synced')
   assert.equal(tfA('siblingApproved').status, 'excluded')
   assert.equal(tfA('siblingApproved').reason, 'CWD_SIBLING_WORKTREE_APPROVED')
-  assert.equal(tfA('siblingUnapprovedBound').status, 'excluded')
-  assert.equal(tfA('siblingUnapprovedBound').reason, 'CWD_SIBLING_WORKTREE_UNAPPROVED')
-  assert.equal(tfA('siblingUnapprovedUnbound').status, 'excluded')
-  assert.equal(tfA('siblingUnapprovedUnbound').reason, 'CWD_SIBLING_WORKTREE_UNAPPROVED')
-  assert.equal(tfA('deletedBinding').status, 'held')
-  assert.equal(tfA('deletedBinding').reason, 'CWD_DELETED_IN_BINDING_HISTORY')
-  assert.equal(tfA('deletedRelay').status, 'held')
-  assert.equal(tfA('deletedRelay').reason, 'CWD_DELETED_IN_BINDING_HISTORY')
+  for (const name of ['siblingUnapprovedBound','siblingUnapprovedUnbound','deletedBinding','deletedRelay'])
+    assert.equal(tfA(name).status, 'synced')
   assert.equal(tfA('deletedUnknown').status, 'held')
   assert.equal(tfA('deletedUnknown').reason, 'CWD_DELETED_UNKNOWN')
   assert.equal(tfA('deletedUnknownZst').status, 'held')
@@ -232,7 +321,7 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   // Verify zero misattribution in L0 session store
   assert.ok(checkpoint(bindingA, localKey(bindingA.project_id, 'codex', 's-matched')))
   for (const sid of [
-    's-sib-ok', 's-sib-unap-b', 's-sib-unap-u', 's-del-bind', 's-del-relay',
+    's-sib-ok',
     's-del-unk', 's-del-unk-zst', 's-other', 's-clone', 's-reused'
   ]) {
     assert.equal(checkpoint(bindingA, localKey(bindingA.project_id, 'codex', sid)), undefined,
@@ -252,10 +341,10 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
   assert.equal(tfB('siblingApproved').status, 'synced')
   assert.equal(tfB('matched').status, 'excluded')
   assert.equal(tfB('matched').reason, 'CWD_SIBLING_WORKTREE_APPROVED')
-  assert.equal(tfB('siblingUnapprovedBound').status, 'excluded')
-  assert.equal(tfB('siblingUnapprovedBound').reason, 'CWD_SIBLING_WORKTREE_UNAPPROVED')
+  assert.equal(tfB('siblingUnapprovedBound').status, 'synced')
   assert.ok(checkpoint(bindingB, localKey(bindingB.project_id, 'codex', 's-sib-ok')))
-  assert.equal(checkpoint(bindingB, localKey(bindingB.project_id, 'codex', 's-sib-unap-b')), undefined)
+  for (const id of ['s-sib-unap-b','s-sib-unap-u','s-del-bind','s-del-relay'])
+    assert.equal(checkpoint(bindingB, localKey(bindingB.project_id, 'codex', id)).count, 2)
 
   // Pausing bindingB dynamically demotes wtApproved to CWD_SIBLING_WORKTREE_UNAPPROVED on bindingA
   pauseSync(bindingB)
