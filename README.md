@@ -7,8 +7,8 @@ Node.js 24에서 프로젝트별 검사 결과, 독립 인계와 승인한 지�
 | 운영체제 | 지원 상태 | 비고 |
 |---|---|---|
 | Windows | 지원 | PowerShell 7, Node.js 24 환경에서 검증. Windows 작업 스케줄러 기반 매일 자정(00:00) 자동 동기화 예약 및 `scripts/moonmem-path.ps1` PATH 활성화·복원 지원 |
-| macOS | 미검증 | 기본 CLI·MCP 동작 및 설치 경로 미검증. 자동 자정 예약 미지원(수동 `moonmem session sync run` 사용) |
-| Linux | 미검증 | 기본 CLI·MCP 동작 및 설치 경로 미검증. 자동 자정 예약 미지원(수동 `moonmem session sync run` 사용) |
+| macOS | 시험 통과 | GitHub Actions에서 단위, 설치 패키지, MCP 연결 시험을 통과했다. 실제 에이전트와 연결한 사용은 아직 확인하지 않았다. 자정 예약은 없고 세션을 시작할 때 수집한다 |
+| Linux | 시험 통과 | GitHub Actions에서 단위, 설치 패키지, MCP 연결 시험을 통과했다. 실제 에이전트와 연결한 사용은 아직 확인하지 않았다. 자정 예약은 없고 세션을 시작할 때 수집한다 |
 
 ## 설치와 시작
 

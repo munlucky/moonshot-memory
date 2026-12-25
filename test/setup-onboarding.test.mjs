@@ -415,7 +415,7 @@ test('P1-1 & P1-2: CLI non-TTY / --json non-interactive setup contracts stay 100
   assert.equal(cliJson.sync_executed, true)
   assert.equal(cliJson.sync.stored_sessions, 3)
   assert.equal(cliJson.sync.added_events, 6)
-  assert.equal(cliJson.schedule.status, 'skipped')
+  assert.equal(cliJson.schedule.status, process.platform === 'win32' ? 'skipped' : 'unsupported_platform')
   assert.ok(cliJson.scope_path && existsSync(cliJson.scope_path))
   assert.ok(cliJson.preview.entries.every(e => e.source !== 'agy_cli' && e.source !== 'agy_app'))
 

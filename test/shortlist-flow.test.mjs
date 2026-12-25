@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test from './fixtures/model-test.mjs'
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'

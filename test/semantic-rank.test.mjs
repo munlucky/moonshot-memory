@@ -3,7 +3,7 @@ import childProcess from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import test from 'node:test'
+import test from './fixtures/model-test.mjs'
 import { compare, rank } from '../research/semantic/rank.mjs'
 
 const resources = join(process.env.MOONSHOT_RELAY_HOME || join(homedir(), '.moonshot-relay'),
