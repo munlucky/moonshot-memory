@@ -58,7 +58,7 @@ if ($pathPlan.status -eq 'preview') {
 & $cli setup codex --dry-run
 ~~~
 
-PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Scope Process를 사용한다. 새 PowerShell에서 Get-Command moonmem.cmd -All로 우선순위를 대조한다. 호스트별로 [설정 계약](CLIENTS.md)을 따라 필요한 경우에만 setup HOST --apply DIGEST를 실행한다. 기존 동명 설정은 자동 대체하지 않는다. 미리보기가 upgrade이면 그대로 적용한다. conflict이고 이전 버전에서 관리한 항목이면 해당 설치본의 setup HOST --restore DIGEST로 되돌린 뒤 새 미리보기를 검토한다. PATH와 호스트별 적용 digest를 따로 보관한다. 복원 시 새 설정을 먼저 되돌리고 이전 설치본의 설정을 재적용한다.
+PATH에는 메모리 홈의 `bin` 하나만 넣는다. 그 안의 `moonmem`은 `release.json`이 가리키는 설치본을 실행한다. 이전에 넣은 버전별 폴더는 뺀다. 바꾸기 전 값은 메모리 홈의 `path-before.txt`에 남긴다. PATH는 기본 User 범위다. 임시 검증은 같은 PowerShell 안에서 -Scope Process를 사용한다. 새 PowerShell에서 Get-Command moonmem.cmd -All로 우선순위를 대조한다. 호스트별로 [설정 계약](CLIENTS.md)을 따라 필요한 경우에만 setup HOST --apply DIGEST를 실행한다. 기존 동명 설정은 자동 대체하지 않는다. 미리보기가 upgrade이면 그대로 적용한다. conflict이고 이전 버전에서 관리한 항목이면 해당 설치본의 setup HOST --restore DIGEST로 되돌린 뒤 새 미리보기를 검토한다. PATH와 호스트별 적용 digest를 따로 보관한다. 복원 시 새 설정을 먼저 되돌리고 이전 설치본의 설정을 재적용한다.
 
 ~~~powershell
 & $cli setup codex --restore <호스트-적용-digest>

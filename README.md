@@ -368,7 +368,7 @@ moonmem setup <codex|claude|agy|qwen> --restore <호스트-적용-digest>
 moonmem setup <codex|claude|agy|qwen> --diagnose
 ```
 
-3. **PATH 복원 (Windows)**: `scripts/moonmem-path.ps1`로 활성화한 경우 보관한 PATH digest로 되돌린다.
+3. **PATH 복원 (Windows)**: `scripts/moonmem-path.ps1`은 `<MOONSHOT_MEMORY_HOME>/bin` 하나만 PATH에 넣는다. 그 안의 `moonmem`은 항상 지금 설치본을 실행하므로 새 버전으로 바꿔도 PATH는 그대로다. 예전 버전 폴더는 PATH에서 뺀다. 되돌리려면 보관한 digest를 쓴다.
 
 ```powershell
 & ./scripts/moonmem-path.ps1 -VersionRoot <설치-버전-경로> -Restore <path-digest>

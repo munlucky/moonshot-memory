@@ -121,4 +121,4 @@ export function registerHook(host:HookHost, before:string|null): string|undefine
 }
 
 // A registered hook does nothing without the files it starts from.
-export const launcherReady = () => ['hook.mjs','release.json'].every(name => existsSync(join(home(),name)))
+export const launcherReady = () => ['hook.mjs','release.json','bin/moonmem.mjs'].every(name => existsSync(join(home(),name)))

@@ -73,7 +73,9 @@ export class Codex {
       }
       if (row.type==='turn_context') {requireThat(this.meta,'PROJECT_UNKNOWN');return}
       requireThat(!this.meta,'MIXED_SESSION')
-      t.identify(identifier(p.id??p.session_id))
+      // Codex continues a long session in a second file with the same ID. It holds only the new part, so it is kept as its own session.
+      const from=object(p.history_base).end_ordinal_exclusive
+      t.identify(identifier(p.id??p.session_id)+(Number.isSafeInteger(from) ? '@'+from : ''))
       const sub=object(p.source).subagent
       this.parent=text(object(object(sub).thread_spawn).parent_thread_id)??text(p.parent_session_id)
       this.parentKey=this.parent?localKey(t.binding.project_id,'codex',this.parent):undefined

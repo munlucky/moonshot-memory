@@ -91,6 +91,22 @@ test('no value leaves through a rule, a start message, a tool result, a personal
   }
 })
 
+test('a long Codex session that continues in a second file keeps both parts',async t => {
+  const {binding,root,file,temp} = fixture(t)
+  mkdirSync(join(temp,'codex'))
+  const part = (name,base,text) => {
+    const m = meta(root)
+    m.payload = {...m.payload,...(base && {history_base:{thread_id:m.payload.id,end_ordinal_exclusive:base,end_byte_offset:9}})}
+    return file('codex/'+name,lines([m,said(text,'u'+name),reply('네','a'+name),stop]))
+  }
+  part('1.jsonl',0,'첫 부분'); part('2.jsonl',17,'둘째 부분'); part('3.jsonl',40,'셋째 부분')
+  const scope = file('scope.json',JSON.stringify([{source:'codex',root:join(temp,'codex')}]))
+  enableSync(binding,scope,enableSync(binding,scope).digest)
+  const run = await runSync(binding,{},'manual')
+  assert.deepEqual([run.held,run.stored_sessions,spoken(binding).readable],[0,3,3])
+  assert.deepEqual((await runSync(binding,{},'manual')).added_events,0)
+})
+
 // Store what an earlier release stored: the same events, with the text of some of them withheld.
 async function old(binding,host,path,hide,host_text=[]) {
   const {batch,parser} = await readSource(binding,host,path)

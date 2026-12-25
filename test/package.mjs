@@ -46,11 +46,16 @@ test('versioned installation, reversible activation, installed stdio and six iso
   if (process.platform==='win32') {
     execFileSync('pwsh',['-NoProfile','-Command',`
       $ErrorActionPreference='Stop'
+      $stale=Join-Path (Split-Path $env:VERSION_ROOT -Parent) ('a'*40+'\\node_modules\\.bin')
+      $env:PATH="$stale;C:\\other;$env:PATH;$stale"
       $before=$env:PATH
       $args1=@{Scope='Process';VersionRoot=$env:VERSION_ROOT}
       $preview=& ./scripts/moonmem-path.ps1 @args1
       $applied=& ./scripts/moonmem-path.ps1 @args1 -Apply $preview.digest
       if ($applied.status -ne 'applied' -or (Get-Command moonmem.cmd).Source -ne (Join-Path $preview.bin 'moonmem.cmd')) { throw 'activation' }
+      if ($env:PATH.Contains($stale) -or !$env:PATH.Contains('C:\\other;') -or $preview.removed -ne 2) { throw 'stale' }
+      $answer=moonmem auto status --json | ConvertFrom-Json
+      if ($LASTEXITCODE -or $null -eq $answer.auto) { throw 'command' }
       $again=& ./scripts/moonmem-path.ps1 @args1
       if ($again.status -ne 'present') { throw 'duplicate' }
       $restored=& ./scripts/moonmem-path.ps1 @args1 -Restore $preview.digest

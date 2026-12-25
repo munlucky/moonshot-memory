@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { inputDigest } from '../domain/records.js'
 import { normalizeClaim, propose } from '../domain/knowledge.js'
@@ -52,13 +52,26 @@ try { cli = JSON.parse(readFileSync(new URL('./release.json', import.meta.url), 
 process.argv = [process.argv[0], cli, 'hook-context', ...process.argv.slice(2)]
 try { await import(pathToFileURL(cli)) } catch { process.exit(0) }
 `
+// An open terminal keeps the PATH it started with. These files stay in one place and always run the current release.
+const COMMAND = LAUNCHER.replace("'./release.json'","'../release.json'").replace("cli, 'hook-context', ",'cli, ')
+  .replace(/catch \{ process\.exit\(0\) \}/, "catch { console.error('moonmem: release.json is missing. Run the installation again.'); process.exit(1) }")
+  .replace('try { await import(pathToFileURL(cli)) } catch { process.exit(0) }','await import(pathToFileURL(cli))')
+const COMMANDS: Record<string, string> = {
+  'moonmem.mjs': COMMAND,
+  'moonmem.cmd': '@node "%~dp0moonmem.mjs" %*\r\n',
+  'moonmem.ps1': 'if ($MyInvocation.ExpectingInput) { $input | & node "$PSScriptRoot/moonmem.mjs" $args } else { & node "$PSScriptRoot/moonmem.mjs" $args }\nexit $LASTEXITCODE\n',
+  'moonmem': '#!/bin/sh\nexec node "$(dirname "$0")/moonmem.mjs" "$@"\n'
+}
+
 export function installLauncher(cliPath: string): void {
   const file = join(home(), 'hook.mjs')
-  mkdirSync(home(), { recursive: true, mode: 0o700 })
-  for (const [path, text] of [[file, LAUNCHER], [join(home(), 'release.json'), JSON.stringify({ cli: cliPath }) + '\n']] as const) {
+  const bin = join(home(), 'bin')
+  mkdirSync(bin, { recursive: true, mode: 0o700 })
+  for (const [path, text] of [...Object.entries(COMMANDS).map(([name, text]) => [join(bin, name), text] as const), [file, LAUNCHER], [join(home(), 'release.json'), JSON.stringify({ cli: cliPath }) + '\n']] as const) {
     let now = ''
     try { now = readFileSync(path, 'utf8') } catch { /* first use */ }
     if (now !== text) renameSync(stage(path, text), path)
+    if (path.endsWith('moonmem')) chmodSync(path, 0o700)
   }
 }
 

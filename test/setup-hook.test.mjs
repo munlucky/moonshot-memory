@@ -45,6 +45,9 @@ for (const host of ['codex','claude']) {
       // Codex approves by position, so an existing hook stays first.
       if (text?.includes(other)) assert.ok(now.includes('[\r\n  '+other+','))
       assert.equal(JSON.parse(readFileSync(join(home,'release.json'),'utf8')).cli,entry)
+      // The command a terminal runs follows the same pointer.
+      const out = spawnSync(process.execPath,[join(home,'bin','moonmem.mjs'),'auto','status','--json'],{encoding:'utf8'})
+      assert.equal(typeof JSON.parse(out.stdout).auto,'boolean')
       assert.equal(run(['--diagnose']).status,'configured')
       assert.equal(run(['--restore',plan.digest]).status,'restored')
       assert.equal(existsSync(file) ? readFileSync(file,'utf8') : null,text)
