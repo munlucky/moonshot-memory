@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { inputDigest } from '../domain/records.js'
 import { normalizeClaim, propose } from '../domain/knowledge.js'
-import { currentRules } from '../retrieval/standing-rules.js'
+import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { withQuery } from './recall-index.js'
 import {
   EXTRACT_SYSTEM_PROMPT,
@@ -28,6 +28,8 @@ export type ExtractBridgeOptions = {
   apply?: boolean
   only?: string
   seen?: Record<string, number>
+  // Send only what the user typed. Agent and tool text can carry instructions from files and web pages.
+  userOnly?: boolean
 }
 
 export type HostExecResult = {
@@ -117,11 +119,11 @@ export function loadStoredSessionsForExtraction(
 
 // Approved user rules can be replaced by ID. Everything else already proposed, waiting or
 // rejected is listed without one, so a second run neither repeats nor revives it.
-export function knownKnowledge(binding: Binding): KnownKnowledge[] {
+export function knownKnowledge(binding: Binding, userOnly = false): KnownKnowledge[] {
   const approved = withQuery(binding, p => currentRules(p).rules)
   const texts = new Set(approved.map(r => normalizeClaim(r.text)))
   const other = withProject(binding, p => [...p.entries.values()].flatMap(({ record }) =>
-    record.kind === 'note' && !texts.has(normalizeClaim(record.claim)) ? [record] : []))
+    record.kind === 'note' && (!userOnly || record.task_id === AUTO_TASK) && !texts.has(normalizeClaim(record.claim)) ? [record] : []))
     .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at)).slice(-100)
   return [...approved, ...other.map(r => ({ text: normalizeClaim(r.claim) }))]
 }
@@ -272,7 +274,8 @@ export function runHostExtraction(
   if (!sessions.length) {
     return { host, ok: true, limit: false, sessions: 0, verified: [] as VerifiedKnowledge[], proposals: [] as ReturnType<typeof verifyAndApplyExtracted>['proposals'], cost_usd: 0 }
   }
-  const transcript = serializeSessionsForExtraction(sessions, knownKnowledge(binding))
+  const sent = opts.userOnly ? sessions.map(s => ({ ...s, events: s.events.filter(e => e.role === 'user') })) : sessions
+  const transcript = serializeSessionsForExtraction(sent, knownKnowledge(binding, opts.userOnly))
   const runner = opts.execHost ?? defaultExecHost
   const execRes = runner(host, EXTRACT_SYSTEM_PROMPT, transcript, binding.root)
   if (!execRes.ok) {

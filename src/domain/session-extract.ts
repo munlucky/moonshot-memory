@@ -47,7 +47,7 @@ export const EXTRACT_SYSTEM_PROMPT = `You extract durable, reusable project know
 Return ONLY a valid JSON array (no markdown fences, no commentary).
 
 Extract ONLY items that belong to one of these 5 types based strictly on [USER] utterances:
-0. "declared_rule": The user states how things are to be done in this project or from now on ("from now on", "always", "never", "in this repo we", "앞으로", "항상", "우리 프로젝트에서는"). Stating it ONCE, without a reason, is enough. It often shares a turn with an unrelated task request.
+0. "declared_rule": The user states how things are to be done in this project or from now on ("from now on", "always", "never", "in this repo we", "앞으로", "항상", "우리 프로젝트에서는"). Stating it ONCE, without a reason, is enough. It often shares a turn with an unrelated task request. A standing rule given with a reason is still a declared_rule, not a choice.
 1. "correction": The user corrected the assistant's output or default convention (e.g. "not X, use Y", "X 말고 Y로").
 2. "choice": The user chose a specific format/design/convention WITH a concrete reason.
 3. "failure_fix": A real bug/error/crash encountered in work and the concrete fix that solved it.
@@ -64,7 +64,7 @@ Sessions are in time order, oldest first. When the user changed their mind, outp
 When the user only dropped a rule, output it if it replaces a listed item, and otherwise output nothing about that rule.
 The input may begin with [ALREADY KNOWN] items. Never output an item that says the same as one of them, in any wording or language.
 When a later user statement makes a known item with an ID no longer true, output the new statement and put that ID in "replaces". Leave "replaces" out when both can be followed together.
-Write the claim in the language the user used.
+Write each claim in the language of its own quote, whatever language the other sessions use.
 
 Output schema (JSON array):
 [
