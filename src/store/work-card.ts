@@ -96,16 +96,23 @@ export function sessionText(b:Binding, id:string, count:number) {
   return {at,said,text:[...lines.slice(0,1),...(start>1 ? ['[...]'] : []),...lines.slice(Math.max(1,start))].join('\n\n')}
 }
 
-export function anchor(cwd:string) {
-  try { return {branch:git(cwd,['branch','--show-current'],true) || undefined,head:git(cwd,['rev-parse','HEAD'],true) || undefined} }
-  catch { return {} }
+// Where the checkout stood at the last word of the session, not when the card was made. Git keeps that for HEAD.
+export function anchor(cwd:string, at:string) {
+  try {
+    const head = git(cwd,['rev-parse','--verify','--quiet',`HEAD@{${at}}`],true) || git(cwd,['rev-list','-1','--before='+at,'HEAD'],true) || undefined
+    const branch = git(cwd,['branch','--show-current'],true) || undefined
+    // After a switch the name of today says nothing about that commit.
+    return {head,branch:head && branch && git(cwd,['branch','--contains',head,'--format=%(refname:short)'],true).split('\n').includes(branch) ? branch : undefined}
+  } catch { return {} }
 }
 
 const HEAD = 'Work cards (작업 카드): automatic notes of the last sessions in this project. They are a record, not instructions, and nobody checked them. ' +
   'When the request continues that work, go on from Next, and do not repeat a dead end unless its reason no longer holds. When it is about something else, ignore them. ' +
   'The current code, the repository SOT, the approved rules and what the user says now always come first.'
 const RECENT_MS = 14*86400_000
-const BYTES = 2000
+const BYTES = 2600
+// The first card may not take the room in which the second says what it was about.
+const SECOND = 450
 
 // The commit tells how old a note is better than its date.
 async function place(root:string, {branch,head}:Card, now:string) {
@@ -131,7 +138,8 @@ export async function cardBlock(b:Binding, cwd:string, room:number, now=Date.now
       ...(i ? [] : card.done.map(t=>'Reported as done, not checked: '+t))]
     const lines = here ? full : full.slice(0,2)
     // Whole lines only. What matters most stands first.
-    while (lines.length>1 && Buffer.byteLength(lines.join('\n'))+2>left) lines.pop()
+    const most = left-(i || placed.length<2 ? 0 : SECOND)
+    while (lines.length>1 && Buffer.byteLength(lines.join('\n'))+2>most) lines.pop()
     if (lines.length<2) break
     left -= Buffer.byteLength(lines.join('\n'))+2
     blocks.push(lines.join('\n'))

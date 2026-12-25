@@ -18,8 +18,10 @@ function setup(t) {
   })
   mkdirSync(root); mkdirSync(logs)
   const git = (...args) => { const r = spawnSync('git',['-C',root,'-c','user.name=t','-c','user.email=t@t.invalid',...args],{encoding:'utf8'}); assert.equal(r.status,0,r.stderr); return r.stdout.trim() }
+  const past = hours => { process.env.GIT_COMMITTER_DATE = new Date(Date.now()-hours*3600_000).toISOString() }
+  t.after(() => { delete process.env.GIT_COMMITTER_DATE })
   const commit = name => { writeFileSync(join(root,name),name); git('add','-A'); git('commit','-qm',name); return git('rev-parse','HEAD') }
-  git('init','-q','-b','main'); commit('first')
+  past(48); git('init','-q','-b','main'); commit('first'); delete process.env.GIT_COMMITTER_DATE
   const env = {...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k))),MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}
   const raw = (...args) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:'',env})
   const cli = (...args) => { const r = raw(...args,'--json'); assert.equal(r.status,0,args.join(' ')+r.stdout+r.stderr); return JSON.parse(r.stdout) }
@@ -120,5 +122,22 @@ test('a card says how the code moved since, and one from another branch steps ba
   assert.equal(await block(500),'')
   const huge = card(1,'main',first,'Big'); huge.next = Array(3).fill('n'.repeat(290)); huge.dead_ends = Array(4).fill({what:'w'.repeat(290),why:'y'.repeat(290)})
   saveCards(binding,{cards:[huge],read:[],made:[]})
-  assert.ok(Buffer.byteLength(await block(9000))<=2000)
+  assert.ok(Buffer.byteLength(await block(9000))<=2600)
+  saveCards(binding,{cards:[huge,card(5,'main',first,'Small')],read:[],made:[]})
+  const both = await block(9000)
+  assert.ok(Buffer.byteLength(both)<=2600 && /Goal: Big[^]*Goal: Small\nNext: Next of Small$/.test(both))
+})
+
+test('a card made late names the commit of the session, not the one of today',async t => {
+  const {root,binding,talk,make,git,commit} = setup(t), first = git('rev-parse','HEAD')
+  talk('s',[['Make the search faster.','The index is next.']])
+  commit('second')
+  await make(good)
+  assert.deepEqual([loadCards(binding).cards[0].head,loadCards(binding).cards[0].branch],[first,'main'])
+  assert.match(await cardBlock(binding,root,9000),/branch main at [0-9a-f]{8}, 1 commit since\. Check git log/)
+  git('switch','-q','--orphan','fresh'); commit('third')
+  talk('s',[['Make the search faster.','The index is next.'],['Go on.','Done.']])
+  await make(good)
+  assert.deepEqual([loadCards(binding).cards[0].head,loadCards(binding).cards[0].branch],[first,undefined])
+  assert.match(await cardBlock(binding,root,9000),/on another commit, not part of the current branch\nGoal: [^\n]+$/)
 })

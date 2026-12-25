@@ -61,7 +61,7 @@ export async function makeCard(b:Binding, {ended=false,execHost=defaultExecHost}
         return {made:false,reason:res.limit ? 'limit' : 'failed'}
       }
       const found = readCard(res.text,said)
-      const card:Card|undefined = found && {session_key:id,host,events,at,...anchor(cwd!),...found}
+      const card:Card|undefined = found && {session_key:id,host,events,at,...anchor(cwd!,at),...found}
       saveCards(b,{cards:[...rest.cards,...(card ? [card] : [])].sort((x,y)=>x.at.localeCompare(y.at)).slice(-10),
         read:[...rest.read,...(card ? [] : [{session_key:id,events}])].slice(-50),made:[...made,new Date(now).toISOString()]})
       return {made:!!card,...(card ? {goal:card.goal} : {reason:'nothing to go on from'})}
