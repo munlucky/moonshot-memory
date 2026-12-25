@@ -321,6 +321,9 @@ const lines = text => [...(text.split('Unconfirmed temporary memory')[1] ?? '').
 
 test('temporary memory has its own section after the rules, five items at most, newest first, until it ends or the user objects',async t => {
   const {raw,cli,say,run} = setup(t), hook = (host='claude') => raw('hook-context','--host',host).stdout
+  // A CI run counts as one that nobody reads.
+  t.after(() => { setup.extra = {} })
+  setup.extra = {CI:''}
   const words = ['amber banners','green footers','purple links','narrow tables','round buttons','large titles','short menus']
   say('rule',0,'Always use tabs here.')
   words.forEach((w,i) => say('s'+i,i+1,`Not that, I want ${w}.`))
