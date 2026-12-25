@@ -43,6 +43,7 @@ function installPlan() {
     ...(excluded.length ? ['제외할 폴더 · '+excluded.join(', ')] : []),
     '읽을 세션 폴더 · '+(entries.map(e=>e.root).join(', ') || '아직 없음'),
     '하루에 한 번 정도 새 대화를 Claude는 Claude로만, Codex는 Codex로만 보냅니다. 내 사용량에서 차감됩니다.',
+    '처음 한 번은 지난 대화도 읽어 답변 방식, 작업 방식, 반복한 교정만 임시 기억으로 씁니다. 확인하지 않으면 21일 뒤 사라집니다.',
     'Qwen은 로컬에만 저장합니다. AGY는 자동 수집하지 않습니다.',
     '저장 위치 · '+home()+' (auto.json, 프로젝트별 수집 설정과 기억)',
     '제거하려면 moonmem uninstall을 실행하세요.'

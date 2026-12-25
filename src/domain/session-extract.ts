@@ -79,6 +79,27 @@ Output schema (JSON array):
 ]
 If nothing qualifies, return [].`
 
+// Old sessions are full of designs that have changed since. Only how the user likes to work outlives them.
+export const PAST_SYSTEM_PROMPT = EXTRACT_SYSTEM_PROMPT + `
+
+THESE SESSIONS ARE OLD, AND THE CODE HAS CHANGED SINCE. These limits come before everything above:
+- Output ONLY how this user wants an agent to work with them: language and style of answers, working method, how to verify, review, commit and report, when to ask or not to ask, and corrections of the agent's behaviour.
+- Use ONLY the types "declared_rule", "correction" and "repeated_preference".
+- NEVER output anything about the product or its code: structure, files, modules, APIs, names, libraries, versions, data formats, screens, features, design or architecture decisions, plans, goals, schedules. If a change of the code could make it wrong, leave it out.
+- NEVER turn a request for one piece of work into a rule ("finish this to the end", "commit and push", "ask that session"). The user must have said that it holds from then on, or asked for the same in two sessions.
+- One item per topic. When statements differ, output only the latest one.
+- A known item is newer than these sessions. Never output anything that contradicts or replaces it.
+- Few items are normal. When in doubt, leave it out.`
+
+// The prompt can be ignored, so the same limits hold here without a model.
+const CODE_LIKE = /`|\w\(\)|\b[a-z]+[A-Z]\w*|\b\w+_\w+\b|\bv?\d+\.\d+|\.(?:[cm]?[jt]sx?|py|java|kt|go|rs|sql|json|ya?ml|toml|md|html|css|sh|ps1)\b|[\w.-]+[\\/][\w.-]+[\\/]/
+// On real old sessions most single requests came back as rules. Without one of these words only a repeat counts.
+const LASTING = /앞으로|항상|언제나|매번|절대|무조건|반드시|다음부터|이제부터|할\s*때마다|\balways\b|\bnever\b|\bfrom now on\b|\bevery time\b|\bwhenever\b/i
+export const aboutWork = (item: VerifiedKnowledge) => !item.replaces && !CODE_LIKE.test(item.claim) &&
+  // A link names one session, file or skill of that time.
+  !item.evidence_quotes.some(q => /:\/\/|\]\(/.test(q)) && (item.type === 'repeated_preference' ||
+    ['declared_rule', 'correction'].includes(item.type) && item.evidence_quotes.some(q => LASTING.test(q)))
+
 export function serializeSessionsForExtraction(sessions: RawSession[], known: KnownKnowledge[] = []): string {
   const head = known.length
     ? '[ALREADY KNOWN]\n' + known.map(k => `- ${k.id ? `[${k.id}] ` : ''}${k.text.replace(/\s+/g, ' ')}`).join('\n') + '\n[/ALREADY KNOWN]\n\n'

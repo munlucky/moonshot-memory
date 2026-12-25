@@ -6,7 +6,9 @@ import { normalizeClaim, propose } from '../domain/knowledge.js'
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { withQuery } from './recall-index.js'
 import {
+  aboutWork,
   EXTRACT_SYSTEM_PROMPT,
+  PAST_SYSTEM_PROMPT,
   serializeSessionsForExtraction,
   verifyExtractedKnowledge,
   type KnownKnowledge,
@@ -28,6 +30,12 @@ export type ExtractBridgeOptions = {
   apply?: boolean
   only?: string
   seen?: Record<string, number>
+  // Only these sessions.
+  pick?: Set<string>
+  // Old sessions teach only how the user works.
+  past?: boolean
+  // Proposals without effect. They are not known knowledge.
+  forget?: Set<string>
   // Send only what the user typed. Agent and tool text can carry instructions from files and web pages.
   userOnly?: boolean
 }
@@ -87,6 +95,9 @@ export function buildSessionStartHookConfig(host: HookHost, cliPath: string) {
   return { host, command: hook.hooks[0]!.command, config: host==='agy' ? {moonmem:{SessionStart:hook.hooks}} : { hooks: { SessionStart: [hook] } } }
 }
 
+// A long old message is mostly pasted text. What the user says about it stands at either end.
+const ends = (body: string) => body.length > 5000 ? body.slice(0, 3000) + '\n[...]\n' + body.slice(-1500) : body
+
 // Reads stored, masked/clear session events from the project's SQLite/segment store
 // into RawSession[] for extraction and deterministic grounding verification.
 export function loadStoredSessionsForExtraction(
@@ -100,7 +111,7 @@ export function loadStoredSessionsForExtraction(
   if (!existsSync(join(home(), 'projects', binding.project_id, 'sessions'))) return []
   // Session keys are hashes, so their order says nothing about time. Read each session's
   // last event, take the most recent ones and hand them over oldest first.
-  const list = sessionStatus(binding).sessions.filter(row => (!opts.only || row.host === opts.only) &&
+  const list = sessionStatus(binding).sessions.filter(row => (!opts.only || row.host === opts.only) && (!opts.pick || opts.pick.has(String(row.session_key))) &&
     Number(row.events) > (opts.seen?.[String(row.session_key)] ?? 0)).map(row => {
     const key = String(row.session_key)
     const last = showSession(binding, key, Math.max(0, Number(row.events) - 1), 1).events.at(-1)
@@ -118,7 +129,7 @@ export function loadStoredSessionsForExtraction(
         if (e.masking !== 'clear' && e.masking !== 'masked') return
         if (!e.body) return
         const role = e.role === 'user' ? 'user' : e.role === 'assistant' ? 'assistant' : 'tool'
-        events.push({ role, seq: from + i, at: e.observed_at, body: role === 'user' ? e.body : e.body.slice(0, maxAssistantChars) })
+        events.push({ role, seq: from + i, at: e.observed_at, body: role !== 'user' ? e.body.slice(0, maxAssistantChars) : opts.past ? ends(e.body) : e.body })
       })
       from += page.events.length
       if (!page.more || page.events.length === 0) break
@@ -132,11 +143,11 @@ export function loadStoredSessionsForExtraction(
 
 // Approved user rules can be replaced by ID. Everything else already proposed, waiting or
 // rejected is listed without one, so a second run neither repeats nor revives it.
-export function knownKnowledge(binding: Binding, userOnly = false): KnownKnowledge[] {
+export function knownKnowledge(binding: Binding, userOnly = false, forget?: Set<string>): KnownKnowledge[] {
   const approved = withQuery(binding, p => currentRules(p).rules)
   const texts = new Set(approved.map(r => normalizeClaim(r.text)))
   const other = withProject(binding, p => [...p.entries.values()].flatMap(({ record }) =>
-    record.kind === 'note' && (!userOnly || record.task_id === AUTO_TASK) && !texts.has(normalizeClaim(record.claim)) ? [record] : []))
+    record.kind === 'note' && !forget?.has(record.id) && (!userOnly || record.task_id === AUTO_TASK) && !texts.has(normalizeClaim(record.claim)) ? [record] : []))
     .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at)).slice(-100)
   return [...approved, ...other.map(r => ({ text: normalizeClaim(r.claim) }))]
 }
@@ -170,9 +181,9 @@ export function verifyAndApplyExtracted(
   proposals: Array<{ proposal_id: string; claim: string; type: string; item: VerifiedKnowledge }>
 } {
   const sessions = loadStoredSessionsForExtraction(binding, opts)
-  const known = knownKnowledge(binding)
+  const known = knownKnowledge(binding, false, opts.forget)
   const said = new Set(known.map(k => normalizeClaim(k.text)))
-  const verified = verifyExtractedKnowledge(candidates, sessions, known).filter(item => !said.has(normalizeClaim(claimText(item))))
+  const verified = verifyExtractedKnowledge(candidates, sessions, known).filter(item => !said.has(normalizeClaim(claimText(item))) && (!opts.past || aboutWork(item)))
   const proposals: Array<{ proposal_id: string; claim: string; type: string; item: VerifiedKnowledge }> = []
 
   if (opts.apply && verified.length) {
@@ -288,9 +299,9 @@ export function runHostExtraction(
     return { host, ok: true, limit: false, sessions: 0, verified: [] as VerifiedKnowledge[], proposals: [] as ReturnType<typeof verifyAndApplyExtracted>['proposals'], cost_usd: 0 }
   }
   const sent = opts.userOnly ? sessions.map(s => ({ ...s, events: s.events.filter(e => e.role === 'user') })) : sessions
-  const transcript = serializeSessionsForExtraction(sent, knownKnowledge(binding, opts.userOnly))
+  const transcript = serializeSessionsForExtraction(sent, knownKnowledge(binding, opts.userOnly, opts.forget))
   const runner = opts.execHost ?? defaultExecHost
-  const execRes = runner(host, EXTRACT_SYSTEM_PROMPT, transcript, binding.root)
+  const execRes = runner(host, opts.past ? PAST_SYSTEM_PROMPT : EXTRACT_SYSTEM_PROMPT, transcript, binding.root)
   if (!execRes.ok) {
     return {
       host, ok: false, limit: execRes.limit, sessions: sessions.length,

@@ -1,15 +1,16 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
-import { approve, compareClaims, pendingReviews, reject, review } from '../domain/knowledge.js'
+import { approve, pendingReviews, reject, review } from '../domain/knowledge.js'
 import { Fault, requireThat } from '../domain/records.js'
 import type { VerifiedKnowledge } from '../domain/session-extract.js'
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { home, inside, type Binding } from './bindings.js'
 import { withQuery } from './recall-index.js'
 import { stage } from './files.js'
+import { bare, conflicts, idleProposals, liveProvisional, provisionalBlock, PROVISIONAL_MS, type Provisional } from './provisional.js'
 import { withProject } from './project.js'
-import { runHostExtraction, type ExtractHost, type HostExtractorFn } from './session-extract-bridge.js'
+import { loadStoredSessionsForExtraction, runHostExtraction, type ExtractHost, type HostExtractorFn } from './session-extract-bridge.js'
 import { sessionStatus, showSession } from './sessions.js'
 import { logUsage, type HostRun } from './usage-log.js'
 
@@ -17,11 +18,11 @@ import { logUsage, type HostRun } from './usage-log.js'
 const HOSTS: ExtractHost[] = ['claude','codex']
 const INTERVAL_MS = 20 * 3600_000
 const FRESH_MS = 3 * 86400_000
-// Older statements are often settled or outdated by now. They wait for a review without a question.
+// Older sessions teach only how the user works, and only as temporary memory.
 const ASK_MS = 14 * 86400_000
 type Applied = {wiki_id:string, proposal_id:string, text:string, before?:string, at:string, told:boolean, shown?:number}
 type Question = {proposal_id:string, asked:boolean, shown?:number}
-type State = {seen:Record<string,number>, applied:Applied[], questions?:Question[]}
+type State = {seen:Record<string,number>, applied:Applied[], questions?:Question[], provisional?:Provisional[], past?:Record<string,boolean>}
 
 const settings = () => join(home(),'auto.json')
 const folder = (b:Binding) => join(home(),'projects',b.project_id)
@@ -64,8 +65,9 @@ function due(b:Binding) {
 }
 export function autoStatus(b?:Binding) {
   const {on,all_projects,excluded}=autoSettings()
-  const applied=b ? state(b).applied : []
-  return {auto:on,all_projects,excluded,due:b ? due(b) : false,applied:applied.slice(-20).map(({wiki_id,text,at})=>({wiki_id,text,at}))}
+  const {applied,provisional}=b ? state(b) : {applied:[],provisional:[]}
+  return {auto:on,all_projects,excluded,due:b ? due(b) : false,applied:applied.slice(-20).map(({wiki_id,text,at})=>({wiki_id,text,at})),
+    provisional:b ? liveProvisional(b,provisional ?? []).map(({proposal_id,text,said,until})=>({proposal_id,text,said,until})) : []}
 }
 
 // Never blocks the session that starts it. A failed run also waits for the next day,
@@ -90,7 +92,7 @@ const WORK_GOAL = /목표|작업\s*계획|이번\s*작업|\bgoals?\b|\bobjective
 // with their quote, and one in 3,000 unrelated pairs does. The rest is asked, not dropped.
 const stems = (text:string) => new Set((text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
   .flatMap(w=>/[가-힣]/.test(w) ? (w.length>1 ? [w.slice(0,2)] : []) : w.length>3 ? [w.slice(0,5)] : []))
-function saysTheSame({claim,evidence_quotes}:VerifiedKnowledge) {
+function saysTheSame({claim,evidence_quotes}:Pick<VerifiedKnowledge,'claim'|'evidence_quotes'>) {
   const rule = [...stems(claim)], said = stems(evidence_quotes.join('\n'))
   return rule.length>0 && rule.filter(w=>said.has(w)).length>=rule.length*0.4
 }
@@ -101,15 +103,70 @@ export function certain(item:VerifiedKnowledge, now=Date.now()) {
   return (item.type==='declared_rule' || (item.type==='correction' && !!item.replaces)) && age>=-3600_000 && age<=FRESH_MS
 }
 
-// The model may miss a contradiction, so an opposite statement about mostly the same words waits
-// for the user. Compare the rules themselves, without the quotes and reasons stored after them.
-const bare = (text:string) => text.replace(/ \((?:user said|사용자 원문|reason|이유): [^]*\)$/,'')
+// The model may miss a contradiction, so an opposite statement about mostly the same words waits for the user.
 function opposes(b:Binding, claim:string, replaces?:string) {
-  return withQuery(b,p=>currentRules(p).rules).some(rule=>{
-    if (rule.id===replaces) return false
-    const c = compareClaims(claim,bare(rule.text))
-    return c?.relation==='conflicting' && c.score>=0.6
+  return withQuery(b,p=>currentRules(p).rules).some(rule=>rule.id!==replaces && conflicts(claim,rule.text))
+}
+
+// What cannot be taken back needs a rule the user confirmed. Temporary memory never gives permission.
+const PERMISSION = /push|푸시|deploy|배포|publish|게시|\bdelet|\bremov|삭제|제거|지운|지우|merge|머지|병합|결제|\bpay|without (?:asking|approval)|(?:묻지|승인|확인)\s*(?:없이|말|않)/i
+
+// A goal, a permission, a change of a rule and a wording the user did not say need an answer. Anything else may be used as temporary memory.
+const unclear = (b:Binding, item:VerifiedKnowledge) => !!item.replaces || !saysTheSame(item) || PERMISSION.test(item.claim) ||
+  WORK_GOAL.test([item.claim,...item.evidence_quotes].join('\n')) || opposes(b,item.claim)
+const until = () => new Date(Date.now()+PROVISIONAL_MS).toISOString()
+const forget = (b:Binding, s=state(b)) => idleProposals(b,new Set([...(s.questions ?? []).map(q=>q.proposal_id),
+  ...(s.provisional ?? []).filter(i=>Date.parse(i.until)>Date.now()).map(i=>i.proposal_id)]))
+
+// Questions from before temporary memory existed, or never answered. The clear ones are used instead of asked.
+function adopt(b:Binding) {
+  const s = state(b), waiting = s.questions ?? []
+  if (!waiting.length) return
+  const open = withProject(b,p=>new Map(pendingReviews(p).items.flatMap(i=>{
+    const note = p.entries.get(i.proposal_id)?.record
+    return note?.kind==='note' && !note.target_id ? [[note.id,note] as const] : []
+  })))
+  const taken = waiting.flatMap(({proposal_id})=>{
+    const note = open.get(proposal_id)
+    const quote = / \((?:user said|사용자 원문): "([^]*)"\)$/.exec(note?.claim ?? '')?.[1]
+    return note && quote && saysTheSame({claim:bare(note.claim),evidence_quotes:[quote]}) && !WORK_GOAL.test(note.claim) && !PERMISSION.test(bare(note.claim)) && !opposes(b,bare(note.claim)) ? [{proposal_id,said:saidAt(b,note.event) ?? note.recorded_at,until:until()}] : []
   })
+  if (!taken.length) return
+  const ids = new Set(taken.map(t=>t.proposal_id))
+  save(file(b),{...s,questions:waiting.filter(q=>!ids.has(q.proposal_id)),provisional:[...(s.provisional ?? []),...taken].slice(-50)})
+}
+function saidAt(b:Binding, event?:{session_id:string,event_id:string}) {
+  try { return event && showSession(b,event.session_id,Number(event.event_id.replace('seq-','')),1).events[0]?.observed_at }
+  catch { return }
+}
+
+// One request holds this much of what the user typed. Older sessions than these are not worth the quota.
+const PAST_CHARS = 150_000
+const PAST_SESSIONS = 100
+// Newest first, so an older batch already knows the later statements and cannot bring back what they changed.
+function learnPast(b:Binding, host:ExtractHost, old:Set<string>, execHost?:HostExtractorFn): HostRun[] {
+  const sessions = loadStoredSessionsForExtraction(b,{only:host,pick:old,past:true,maxSessions:PAST_SESSIONS}).reverse()
+  const batches: Set<string>[] = []
+  let size = Infinity
+  for (const s of sessions) {
+    const chars = s.events.reduce((n,e)=>n+(e.role==='user' ? e.body!.length : 0),0)
+    if (size+chars>PAST_CHARS) { batches.push(new Set()); size = 0 }
+    batches.at(-1)!.add(s.id)
+    size += chars
+  }
+  const runs: HostRun[] = []
+  for (const pick of batches) {
+    const res = runHostExtraction(b,{host,only:host,pick,past:true,forget:forget(b),maxSessions:pick.size,userOnly:true,taskId:AUTO_TASK,execHost})
+    if (!res.ok) return [...runs,{host,ok:false,limit:res.limit,past:true}]
+    const kept = res.proposals.filter(({item})=>!unclear(b,item))
+      .map(({proposal_id,item})=>({proposal_id,said:item.source.at ?? new Date().toISOString(),until:until()}))
+    const latest = state(b)
+    save(file(b),{...latest,provisional:[...(latest.provisional ?? []),...kept].slice(-50)})
+    runs.push({host,ok:true,past:true,sessions:res.sessions,proposed:res.proposals.length,provisional:kept.length,cost_usd:res.cost_usd})
+  }
+  const latest = state(b), events = new Map(sessionStatus(b).sessions.map(r=>[String(r.session_key),Number(r.events)]))
+  save(file(b),{...latest,past:{...latest.past,[host]:true},seen:{...latest.seen,...Object.fromEntries([...old].map(id=>[id,events.get(id) ?? 0]))}})
+  return runs
 }
 
 // It runs detached with no output, so its result is only visible in the usage log.
@@ -155,17 +212,30 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
       } catch (error) { unread = error instanceof Fault ? error.code : 'STORE_ERROR' }
     } catch { /* not enabled for this project */ }
     const hosts:HostRun[] = []
+    adopt(b)
     for (const host of HOSTS) {
-      const {seen} = state(b)
+      const {seen,past} = state(b)
       const rows = sessionStatus(b).sessions.filter(r=>r.host===host)
-      if (!rows.some(r=>Number(r.events)>(seen[String(r.session_key)] ?? 0))) continue
+      const unread = rows.filter(r=>Number(r.events)>(seen[String(r.session_key)] ?? 0))
+      const old = new Set((past?.[host] ? unread : rows).map(r=>String(r.session_key)).filter(id=>{
+        const at = showSession(b,id,Number(rows.find(r=>r.session_key===id)!.events)-1,1).events[0]?.observed_at
+        return !!at && Date.now()-Date.parse(at)>ASK_MS
+      }))
+      const pick = new Set(unread.map(r=>String(r.session_key)).filter(id=>!old.has(id)))
+      if (old.size) {
+        const runs = learnPast(b,host,old,execHost)
+        hosts.push(...runs)
+        if (runs.some(r=>!r.ok)) continue
+      }
+      if (!pick.size) continue
       const handled: Record<string,number> = {}
-      const res = runHostExtraction(b,{host,only:host,seen,handled,maxSessions:20,userOnly:true,taskId:AUTO_TASK,execHost})
+      const res = runHostExtraction(b,{host,only:host,seen,handled,pick,forget:forget(b),maxSessions:20,userOnly:true,taskId:AUTO_TASK,execHost})
       if (!res.ok) { hosts.push({host,ok:false,limit:res.limit}); continue }
-      const applied: Applied[] = [], questions: Question[] = []
+      const applied: Applied[] = [], questions: Question[] = [], provisional: Provisional[] = []
       for (const {proposal_id,item} of res.proposals) {
         if (!certain(item) || opposes(b,item.claim,item.replaces)) {
-          if (Date.now()-Date.parse(item.source.at ?? '')<=ASK_MS) questions.push({proposal_id,asked:false})
+          if (!unclear(b,item)) provisional.push({proposal_id,said:item.source.at ?? new Date().toISOString(),until:until()})
+          else if (Date.now()-Date.parse(item.source.at ?? '')<=ASK_MS) questions.push({proposal_id,asked:false})
           continue
         }
         withProject(b,p=>{
@@ -176,9 +246,10 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
         })
       }
       const latest = state(b)
-      save(file(b),{seen:{...latest.seen,...handled},applied:[...latest.applied,...applied].slice(-200),
-        questions:[...(latest.questions ?? []),...questions].slice(-50)})
-      hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,asked:questions.length,cost_usd:res.cost_usd})
+      save(file(b),{...latest,seen:{...latest.seen,...handled},applied:[...latest.applied,...applied].slice(-200),
+        questions:[...(latest.questions ?? []),...questions].slice(-50),
+        provisional:[...(latest.provisional ?? []),...provisional].slice(-50)})
+      hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,provisional:provisional.length,asked:questions.length,cost_usd:res.cost_usd})
     }
     logUsage(b.project_id,{type:'run',stored,hosts,...(unread && {error:unread})})
     return {ran:true,collected,hosts}
@@ -221,13 +292,15 @@ function questions(b:Binding, s:State, who:Reader) {
 
 export function answer(b:Binding, id:string, reply:string) {
   requireThat(reply==='yes' || reply==='no')
-  const hit = (state(b).questions ?? []).filter(q=>(q.asked || q.shown) && id.length>=8 && q.proposal_id.startsWith(id))
+  const s = state(b), hit = [...(s.questions ?? []).filter(q=>q.asked || q.shown),...(s.provisional ?? [])]
+    .filter(q=>id.length>=8 && q.proposal_id.startsWith(id))
   requireThat(hit.length===1,'INVALID_REFERENCE')
   const {proposal_id} = hit[0]!
   const result = withProject(b,p=>{
     const {digest} = review(p,proposal_id)
     return reply==='yes' ? approve(p,proposal_id,digest) : reject(p,proposal_id,digest,'사용자가 질문에 아니라고 답했다.')
   })
+  if (s.provisional) save(file(b),{...s,provisional:s.provisional.filter(i=>i.proposal_id!==proposal_id)})
   logUsage(b.project_id,{type:reply,proposal_id})
   return result
 }
@@ -249,8 +322,14 @@ export function autoNews(b:Binding, who:Reader, room=Infinity) {
   } catch { return '' }
 }
 
+// Temporary memory gets only the room that everything confirmed has left.
+export function autoProvisional(b:Binding, who:Reader, room:number) {
+  try { return who==='nobody' ? '' : provisionalBlock(b,state(b).provisional ?? [],room) } catch { return '' }
+}
+
 export function undoAuto(b:Binding, id:string) {
   const s = state(b), hit = s.applied.filter(a=>id.length>=8 && a.wiki_id.startsWith(id))
+  if (!hit.length && (s.provisional ?? []).some(i=>id.length>=8 && i.proposal_id.startsWith(id))) return answer(b,id,'no')
   requireThat(hit.length===1,'INVALID_REFERENCE')
   const {wiki_id,proposal_id,text} = hit[0]!
   withProject(b,p=>{

@@ -31,7 +31,7 @@ import {
   serializeStoredSessions,
   verifyAndApplyExtracted
 } from '../store/session-extract-bridge.js'
-import { answer, autoNews, reader, startAuto, undoAuto } from '../store/auto-loop.js'
+import { answer, autoNews, autoProvisional, reader, startAuto, undoAuto } from '../store/auto-loop.js'
 import { logUsage } from '../store/usage-log.js'
 import { autoCommand, hookBinding, pauseByUser } from './auto-project.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
@@ -536,7 +536,8 @@ async function main() {
     // Only a real host start tells the user and starts background work. A manual look changes nothing.
     const newsRoom = values.host==='agy' || values.host==='qwen' ? budget-Buffer.byteLength(known)-2 : Infinity
     const project = values.host ? [known, autoNews(binding,who,newsRoom)].filter(Boolean).join('\n\n') : known
-    const text = appendPersonal(project,budget-1)
+    const confirmed = appendPersonal(project,budget-1)
+    const text = [confirmed, values.host ? autoProvisional(binding,who,budget-Buffer.byteLength(confirmed)-3) : ''].filter(Boolean).join('\n\n')
     if (values.host) {
       if (who!=='nobody') logUsage(binding.project_id,{type:'start',host:values.host})
       startAuto(binding,process.argv[1]!)
