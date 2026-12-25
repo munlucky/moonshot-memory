@@ -31,7 +31,8 @@ import {
   serializeStoredSessions,
   verifyAndApplyExtracted
 } from '../store/session-extract-bridge.js'
-import { answer, autoNews, startAuto, undoAuto } from '../store/auto-loop.js'
+import { answer, autoNews, reader, startAuto, undoAuto } from '../store/auto-loop.js'
+import { logUsage } from '../store/usage-log.js'
 import { autoCommand, hookBinding, pauseByUser } from './auto-project.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
@@ -49,7 +50,7 @@ const allowed: Record<string, string[]> = {
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
     export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    everywhere:['remove'], rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:[], undo:[], answer:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
+    everywhere:['remove'], rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:['days','text'], undo:[], answer:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
 
 async function writeAlert(line: string) {
@@ -242,7 +243,7 @@ async function main() {
     ids:{type:'string'}, to:{type:'string'}, 'dry-run':{type:'boolean'},
     remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
     run:{type:'string'}, confirm:{type:'string'},
-    yes:{type:'boolean'}, json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
+    days:{type:'string'}, text:{type:'boolean'}, yes:{type:'boolean'}, json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
     watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
     'python-executable':{type:'string',multiple:true},
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
@@ -273,7 +274,7 @@ async function main() {
     })
     return promote(binding.project_id,wiki.id,wiki.body)
   }
-  if (cmd==='auto') return autoCommand(positionals)
+  if (cmd==='auto') return autoCommand(positionals,values)
   if (cmd === 'setup') {
     if (positionals.length) {
       requireThat(!values.interactive)
@@ -533,7 +534,10 @@ async function main() {
     const newsRoom = values.host==='agy' || values.host==='qwen' ? budget-Buffer.byteLength(known)-2 : Infinity
     const project = values.host ? [known, autoNews(binding,values.host,newsRoom)].filter(Boolean).join('\n\n') : known
     const text = appendPersonal(project,budget-1)
-    if (values.host) startAuto(binding,process.argv[1]!)
+    if (values.host) {
+      if (reader(values.host)!=='nobody') logUsage(binding.project_id,{type:'start',host:values.host})
+      startAuto(binding,process.argv[1]!)
+    }
     // Qwen Code 0.21 shows plain text to the user only. The JSON form reaches the model in every version.
     if (values.host==='qwen') return text ? {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:text}} : undefined
     if (values.host==='agy') return text ? {injectSteps:[{systemMessage:{systemMessage:text}}]} : {}

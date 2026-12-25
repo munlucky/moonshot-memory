@@ -3,6 +3,8 @@ import { dirname, join, relative } from 'node:path'
 import { onboardingRoots, writeScopeManifest } from '../adapters/sessions/onboarding-scope.js'
 import { enableSync, loadSyncState, pauseSync, saveSyncState } from '../adapters/sessions/sync-state.js'
 import { Fault, requireThat } from '../domain/records.js'
+import { addNote } from '../store/usage-log.js'
+import { autoReport } from './auto-report.js'
 import { autoSettings, autoStatus, excludedFolder, runAuto, setAuto } from '../store/auto-loop.js'
 import { bind, boundRoots, current, forServer, normalizeAttributionPath, type Binding } from '../store/bindings.js'
 
@@ -45,6 +47,11 @@ export function hookBinding() {
   return enroll(git.root).binding
 }
 
+function here():Binding|undefined {
+  try { return current() }
+  catch (error) { if (!(error instanceof Fault && error.code==='UNBOUND')) throw error }
+}
+
 // The user's own pause outlives the exclusion that stopped it first.
 export function pauseByUser(binding:Binding) {
   const {on,paused}=autoSettings()
@@ -78,8 +85,12 @@ function changeExclusion(folder:string, exclude:boolean) {
   return {...result,changed,failed}
 }
 
-export function autoCommand([sub,folder,...extra]:string[]) {
-  requireThat(!extra.length)
+export function autoCommand([sub,folder,...extra]:string[], values:{days?:string,text?:boolean,json?:boolean}={}) {
+  requireThat(!extra.length && (sub==='report' || (values.days===undefined && !values.text)))
+  if (sub==='note') {
+    requireThat(folder && folder.trim() && folder.length<=2000)
+    return addNote(folder.trim(),here()?.project_id)
+  }
   if (sub==='exclude' || sub==='include') {
     requireThat(folder)
     return changeExclusion(folder,sub==='exclude')
@@ -90,9 +101,7 @@ export function autoCommand([sub,folder,...extra]:string[]) {
     if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !autoSettings().on) return {ran:false,reason:'disabled'}
     return runAuto(current())
   }
+  if (sub==='report') return autoReport(values,values.json)
   requireThat(sub==='status')
-  let binding:Binding|undefined
-  try { binding=current() }
-  catch (error) { if (!(error instanceof Fault && error.code==='UNBOUND')) throw error }
-  return autoStatus(binding)
+  return autoStatus(here())
 }

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { approve, compareClaims, pendingReviews, reject, review } from '../domain/knowledge.js'
-import { requireThat } from '../domain/records.js'
+import { Fault, requireThat } from '../domain/records.js'
 import type { VerifiedKnowledge } from '../domain/session-extract.js'
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { home, inside, type Binding } from './bindings.js'
@@ -11,6 +11,7 @@ import { stage } from './files.js'
 import { withProject } from './project.js'
 import { runHostExtraction, type ExtractHost, type HostExtractorFn } from './session-extract-bridge.js'
 import { sessionStatus } from './sessions.js'
+import { logUsage, type HostRun } from './usage-log.js'
 
 // Each host's sessions go only to that host's own model. Other hosts have no extractor yet.
 const HOSTS: ExtractHost[] = ['claude','codex']
@@ -111,20 +112,31 @@ function opposes(b:Binding, claim:string, replaces?:string) {
   })
 }
 
+// It runs detached with no output, so its result is only visible in the usage log.
 export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
   if (excludedFolder(b.root)) return {ran:false,reason:'disabled'}
+  try { return await loop(b,execHost) }
+  catch (error) {
+    logUsage(b.project_id,{type:'run',hosts:[],error:error instanceof Fault ? error.code : 'STORE_ERROR'})
+    throw error
+  }
+}
+
+async function loop(b:Binding, execHost?:HostExtractorFn) {
   const lock = join(folder(b),'auto-running')
   mkdirSync(folder(b),{recursive:true,mode:0o700})
   try { if (Date.now()-statSync(lock).mtimeMs>30*60_000) rmSync(lock,{recursive:true,force:true}) } catch { /* no lock */ }
   try { mkdirSync(lock) } catch { return {ran:false,reason:'already running'} }
   try {
     // Collection has its own consent. Without it only stored sessions are used.
-    let collected = false
+    let collected = false, stored:number|undefined
     try {
       const {runSync} = await import('../adapters/sessions/sync.js')
-      collected = !!await runSync(b,{},'manual')
+      const result = await runSync(b,{},'manual')
+      collected = !!result
+      stored = result?.stored_sessions
     } catch { /* not enabled for this project */ }
-    const hosts = []
+    const hosts:HostRun[] = []
     for (const host of HOSTS) {
       const {seen} = state(b)
       const rows = sessionStatus(b).sessions.filter(r=>r.host===host)
@@ -148,8 +160,9 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
       const latest = state(b)
       save(file(b),{seen:{...latest.seen,...handled},applied:[...latest.applied,...applied].slice(-200),
         questions:[...(latest.questions ?? []),...questions].slice(-50)})
-      hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,cost_usd:res.cost_usd})
+      hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,asked:questions.length,cost_usd:res.cost_usd})
     }
+    logUsage(b.project_id,{type:'run',stored,hosts})
     return {ran:true,collected,hosts}
   } finally { rmSync(lock,{recursive:true,force:true}) }
 }
@@ -191,10 +204,12 @@ export function answer(b:Binding, id:string, reply:string) {
   const hit = (state(b).questions ?? []).filter(q=>(q.asked || q.shown) && id.length>=8 && q.proposal_id.startsWith(id))
   requireThat(hit.length===1,'INVALID_REFERENCE')
   const {proposal_id} = hit[0]!
-  return withProject(b,p=>{
+  const result = withProject(b,p=>{
     const {digest} = review(p,proposal_id)
     return reply==='yes' ? approve(p,proposal_id,digest) : reject(p,proposal_id,digest,'사용자가 질문에 아니라고 답했다.')
   })
+  logUsage(b.project_id,{type:reply,proposal_id})
+  return result
 }
 
 // Said once, at the next session start. Nothing is applied silently.
@@ -226,5 +241,6 @@ export function undoAuto(b:Binding, id:string) {
   // Rejected, so the next run does not bring it back.
   withProject(b,p=>reject(p,proposal_id,review(p,proposal_id).digest,'사용자가 자동 적용을 되돌렸다.'))
   save(file(b),{...s,applied:s.applied.filter(a=>a.wiki_id!==wiki_id)})
+  logUsage(b.project_id,{type:'undo',proposal_id})
   return {status:'undone',wiki_id,text}
 }

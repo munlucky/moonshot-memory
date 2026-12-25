@@ -153,7 +153,8 @@ export function resume(p: RecallView, data: unknown, environment?: string) {
 export const KEEP_GOALS = 'Moonshot Memory keeps the goal and plan of each piece of work across sessions. When the user sets or changes a goal or a plan, ' +
   'call memory_handoff before you answer, with goal in their words, plan as steps, and one task_id for that piece of work. ' +
   'Update it when a step is finished. Do not do this for a request that is done in this session. ' +
-  'When the user says that a rule listed below holds in all their projects, run: moonmem everywhere ID'
+  'When the user says that a rule listed below holds in all their projects, run: moonmem everywhere ID. ' +
+  'When the user says that this memory got something wrong or was no help, run: moonmem auto note "their words"'
 
 const OPEN_WORK = 'Open work in this project, one block per task. When the user\'s request continues one of these tasks, treat its goal and plan ' +
   'as the top context and continue from its next step. When the request is about something else, ignore this section. What the user says now ' +

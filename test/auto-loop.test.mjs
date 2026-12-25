@@ -226,6 +226,47 @@ test('events added while the host runs are sent next time',async t => {
   assert.deepEqual((await run(() => [])).hosts,[])
 })
 
+test('the report counts what was applied, undone and answered in every project, without quoting it',async t => {
+  const {raw,cli,binding,say,run} = setup(t), hook = () => raw('hook-context','--host','claude').stdout
+  say('a',0,'Always use tabs here.'); say('b',0,'Always sort imports.'); say('c',5,'Never use amber for banners.')
+  await run(() => [item('declared_rule','Use tabs.','Always use tabs here.'),item('declared_rule','Sort imports.','Always sort imports.'),
+    item('declared_rule','Never use amber for banners.','Never use amber for banners.')])
+  const question = /^- \[([0-9a-f-]{36})\] Never use amber/m.exec(hook())[1]
+  cli('undo',cli('auto','status').applied[0].wiki_id)
+  cli('answer',question,'yes')
+  say('d',0,'Another talk.')
+  await runAuto(binding,() => ({ok:false,limit:true,text:'',cost_usd:0,reason:'limit'}))
+  assert.equal(cli('auto','note','It forgot my port.').project_id,binding.project_id)
+  const {totals,projects,notes} = cli('auto','report')
+  assert.deepEqual(totals,{applied:2,undone:1,asked:1,yes:1,no:0,runs:2,failed:1,sessions_read:3,active_days:1})
+  assert.deepEqual([projects.length,projects[0].starts,projects[0].rules,notes[0].text],[1,{claude:1},2,'It forgot my port.'])
+  assert.equal(projects[0].signals.length,2)
+  const plain = raw('auto','report').stdout
+  assert.ok(plain.includes('자동 적용 2건 중 되돌림 1건') && plain.includes('It forgot my port.') && !/tabs|imports|amber/.test(plain))
+  assert.match(raw('auto','report','--text').stdout,/\+ Sort imports[^]*되돌림: Use tabs/)
+  // An unattended start is not use.
+  setup.extra = {CLAUDE_CODE_SESSION_ATTENDED:'0'}
+  hook()
+  setup.extra = {}
+  assert.deepEqual(cli('auto','report').projects[0].starts,{claude:1})
+  assert.equal(raw('auto','report','--days','x').status,2)
+})
+
+test('the report says when sessions start but the daily run never happens',t => {
+  const {cli,binding} = setup(t), log = join(process.env.MOONSHOT_MEMORY_HOME,'projects',binding.project_id,'auto-log.jsonl')
+  const signals = () => cli('auto','report').projects[0].signals
+  mkdirSync(join(log,'..'),{recursive:true})
+  const line = (type,hours) => JSON.stringify({at:new Date(Date.now()-hours*3600_000).toISOString(),type,host:'claude',hosts:[]})+'\n'
+  writeFileSync(log,line('start',2))
+  assert.deepEqual(signals(),[],'off')
+  cli('auto','on')
+  assert.equal(signals().length,1)
+  writeFileSync(log,line('run',20)+line('start',2))
+  assert.deepEqual(signals(),[],'less than a day after the last run')
+  writeFileSync(log,line('run',30)+line('start',2)+'broken line\n')
+  assert.equal(signals().length,1)
+})
+
 test('it is off until turned on, and a failed run is not marked as read',async t => {
   const {cli,binding,say,run} = setup(t)
   assert.equal(autoOn(),false)
