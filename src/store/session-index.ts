@@ -291,10 +291,6 @@ export function fillSession(p:Project,id:string,fresh:Map<string,Omit<SessionEve
   const linked=new Set(p.db.prepare('SELECT DISTINCT segment_id FROM session_refs').all().map(r=>String(r.segment_id)))
   const parts=p.db.prepare(`SELECT s.segment_id,s.digest FROM session_segments s JOIN session_events e USING(segment_id)
     WHERE s.session_key=? GROUP BY s.segment_id ORDER BY min(e.seq)`).all(id)
-  // When the file still has everything else, an empty user message it no longer yields was the host's own text.
-  const keys=p.db.prepare('SELECT event_key,segment_id FROM session_events WHERE session_key=?').all(id)
-  const whole=keys.filter(k=>!fresh.has(String(k.event_key)))
-    .every(k=>load(p,id,String(k.segment_id)).rows.some(({event:e})=>e.event_key===k.event_key && e.role==='user'))
   let filled=0, last=s.last_digest
   for (const part of parts) {
     const segment=String(part.segment_id)
@@ -303,8 +299,8 @@ export function fillSession(p:Project,id:string,fresh:Map<string,Omit<SessionEve
     let changed=0
     const events=load(p,id,segment,last).rows.map(({event:{segment_id,...old}})=>{
       const now=fresh.get(old.event_key)
-      if (!now && whole && old.role==='user' && old.masking==='held') { changed++; return {...old,role:'system' as const} }
-      if (!now || now.masking==='held' || old.masking!=='held' && old.role===now.role) return old
+      const host=now?.role==='system' && old.role!=='system'
+      if (!now || !host && (now.masking==='held' || old.masking!=='held' && old.role===now.role)) return old
       changed++
       const {body,masks,masking,...rest}=old
       return {...rest,role:now.role,masking:now.masking,masks:now.masks,...(now.body!==undefined && {body:now.body})}

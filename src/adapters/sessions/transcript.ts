@@ -55,6 +55,8 @@ export function checkRoot(binding:Binding,cwd:unknown,commit?:unknown,accepted?:
 // Hosts put their own text into a message. Only that part is not what the person or the agent said.
 const HOST_BLOCK=/<(environment_context|system-reminder|permissions instructions|local-command-caveat|local-command-stdout|command-name|command-message|command-args|developer_instructions|user_instructions|INSTRUCTIONS|codex_internal_context|task-notification|side-sessions-event|ci-monitor-event)(?:\s[^>]*)?>[^]*?(?:<\/\1>|$)/gi
 export const withoutHostText=(body:string)=>/^\s*# AGENTS\.md instructions/i.test(body) ? '' : body.replace(HOST_BLOCK,'')
+// Earlier releases stored these as messages. An empty record keeps the numbers that knowledge points at.
+const PLACE=/^\s*<(?:codex_internal_context|task-notification|side-sessions-event|ci-monitor-event)[\s>]/i
 const PART=60_000
 
 export class Transcript {
@@ -135,7 +137,11 @@ export class Transcript {
   message(at:unknown,role:Event['role'],body:string,links:Partial<Event>) {
     if (!body) return
     const said=withoutHostText(body)
-    if (!said.trim()) {this.ignored++;return}
+    if (!said.trim()) {
+      if (PLACE.test(body)) this.add(at,'system',{...links,visibility:'private'})
+      else this.ignored++
+      return
+    }
     // One stored event has a size limit. A longer message continues in the next ones.
     for (let from=0, part=0; from<said.length; part++) {
       let end=Math.min(said.length,from+PART)

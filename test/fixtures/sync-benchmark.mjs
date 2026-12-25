@@ -326,7 +326,8 @@ async function measureArm(f, mode, scope, spawnWorker) {
 
   const sampleWal = () => {
     const walPath = f.dbPath + '-wal'
-    if (existsSync(walPath)) walPeakBytes = Math.max(walPeakBytes, statSync(walPath).size)
+    // The last connection to close removes the file, so ask once instead of checking first.
+    walPeakBytes = Math.max(walPeakBytes, statSync(walPath,{throwIfNoEntry:false})?.size ?? 0)
   }
 
   // Canonical payload captures for schema/payload invariance check across arms

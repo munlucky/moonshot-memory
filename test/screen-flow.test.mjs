@@ -94,7 +94,8 @@ test('no value leaves through a rule, a start message, a tool result, a personal
 // Store what an earlier release stored: the same events, with the text of some of them withheld.
 async function old(binding,host,path,hide,host_text=[]) {
   const {batch,parser} = await readSource(binding,host,path)
-  return storeSession(binding,{...batch,events:batch.events.map(e => hide(e.body ?? '') ? {...e,visibility:'protected'} : e)
+  return storeSession(binding,{...batch,events:batch.events.map(e => hide(e.body ?? '') ? {...e,visibility:'protected'}
+    : e.role==='system' ? {...e,role:'user',visibility:'public',body:'<task-notification>7</task-notification>'} : e)
     .concat(host_text.map((body,i) => ({project_id:binding.project_id,role:'user',visibility:'public',observed_at:batch.events[0].observed_at,event_id:'n'+i,body})))},parser).session_key
 }
 
@@ -115,28 +116,33 @@ test('sessions stored without their text are read again once, and knowledge keep
   const body = lines([m,said('토큰 열린 턴','o1'),reply('네','o2')])
   const fifth = file('codex/open.jsonl.zst',zstdCompressSync(Buffer.from(body)))
   const open = await old(binding,'codex',fifth,lost,['<task-notification>9</task-notification>'])
+  const host_first = session('early','첫 말','<task-notification>7</task-notification>','끝 말')
+  const early = await old(binding,'codex',host_first,lost)
   const scope = file('scope.json',JSON.stringify([{source:'codex',root:join(temp,'codex')}]))
   enableSync(binding,scope,enableSync(binding,scope).digest)
   const [one,two,gone,linked] = await Promise.all([first,second,third,fourth].map(f => old(binding,'codex',f,lost,
     f===first ? ['<task-notification>1</task-notification>','<task-notification>2</task-notification>'] : [])))
-  assert.deepEqual([spoken(binding).said,spoken(binding).readable],[51,45])
+  assert.deepEqual([spoken(binding).said,spoken(binding).readable],[54,48])
   const range = {ranges:[{session_key:linked,first_seq:0,last_seq:0}],candidate:{kind:'decision',claim:'설정은 JSON 으로 유지한다'}}
   const {proposal_id} = derive(binding,'choice',range,derive(binding,'choice',range).digest)
   const p = autoReport({},true).projects.find(p => p.project_id===binding.project_id)
-  assert.deepEqual([p.said,p.readable,p.unread],[51,45,{protected:6}])
-  assert.ok(p.signals.some(s => s.includes('88.2%')))
+  assert.deepEqual([p.said,p.readable,p.unread],[54,48,{protected:6}])
+  assert.ok(p.signals.some(s => s.includes('88.8%')))
 
   await runSync(binding,{},'manual')
   rmSync(third)
-  assert.deepEqual((await refreshSessions(binding)).sort(),[one,two,linked,open].sort())
+  assert.deepEqual((await refreshSessions(binding)).sort(),[one,two,linked,open,early].sort())
   const words = spoken(binding)
-  assert.deepEqual([words.said,words.readable,words.missing.map(m => [m.session_key,m.seq]).sort()],[49,47,[[gone,0],[linked,2]].sort()])
+  assert.deepEqual([words.said,words.readable,words.missing.map(m => [m.session_key,m.seq]).sort()],[51,49,[[gone,0],[linked,2]].sort()])
   assert.equal(showSession(binding,linked,76,1).events[0].body,'토큰 뒤쪽')
   const wiki = withProject(binding,p => approve(p,proposal_id,review(p,proposal_id).digest)).wiki_id
   assert.deepEqual(withProject(binding,p => review(p,proposal_id).sources.map(s => [s.session_key,s.first_seq])),[[linked,0]])
   assert.ok(wiki)
   assert.deepEqual(showSession(binding,one).events.map(e => e.body),['토큰은 쿠키에 넣지 않는다','네 0','버튼은 amber','네 1'])
   assert.ok(!existsSync(join(folder,'sessions-before')))
+  // The host's own text leaves an empty record, so later numbers do not move.
+  const places = showSession(binding,early).events
+  assert.deepEqual(places.map(e => [e.role,e.body]),[['user','첫 말'],['assistant','네 0'],['system',undefined],['assistant','네 1'],['user','끝 말'],['assistant','네 2']])
   assert.deepEqual(await refreshSessions(binding),[])
   // The next normal run finds nothing to add and no conflict.
   const again = await runSync(binding,{},'manual')

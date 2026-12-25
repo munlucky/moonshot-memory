@@ -11,7 +11,7 @@ import { withoutHostText } from './transcript.js'
 
 // Earlier releases stored a message without its text when it only mentioned a token, a password or a long name.
 // Raise this number when stored text can be recovered by reading the host's files again.
-const VERSION = '1'
+const VERSION = '2'
 const marker = (b:Binding) => join(home(),'projects',b.project_id,'screened')
 // An old copy may hold text the host wrote. Losing that is no loss.
 const settle = (b:Binding) => transaction(b,true,p=>settleAside(p,body=>!!withoutHostText(body).trim()))

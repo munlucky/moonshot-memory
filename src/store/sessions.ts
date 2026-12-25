@@ -117,8 +117,10 @@ function identity(e:Partial<SessionEvent>) {
   const {seq,ordinal,collected_at,segment_id,...content}=e
   return inputDigest('event-content',content)
 }
-// An earlier release kept some messages without their text. The same event with its text does not contradict that.
-const sameEvent=(saved:SessionEvent,digest:string)=>identity(saved)===digest || saved.masking==='held' && saved.masks[0]?.type==='protected'
+// An earlier release kept some messages without their text, and kept the host's own text as a message.
+// The same event read correctly does not contradict that.
+const sameEvent=(saved:SessionEvent,e:Selected['events'][number],digest:string)=>identity(saved)===digest ||
+  saved.masking==='held' && saved.masks[0]?.type==='protected' || saved.role==='user' && e.role==='system'
 type Selected=ReturnType<typeof selectEvents>
 function compare(p:Project|undefined,s:State,b:Selected) {
   const id=b.session_key
@@ -143,7 +145,7 @@ function compare(p:Project|undefined,s:State,b:Selected) {
     const old=prior?.get(s.host,id,e.event_key)
     if (old && p) {
       const saved=readRange(p,s,Number(old.seq),1,cache)[0]!
-      requireThat(sameEvent(saved,digest),'CONFLICT',3)
+      requireThat(sameEvent(saved,e,digest),'CONFLICT',3)
       if (!b.start) requireThat(old.seq===matched++,'SOURCE_CHANGED',3)
     } else {
       requireThat(b.start || matched===s.count,'SOURCE_CHANGED',3)
@@ -454,7 +456,7 @@ export function checkStoredPrefix(binding:Binding,input:SessionBatch,overlay?:Pr
         const old=prior.get(s.host,id,e.event_key)
         if (!old || Number(old.seq)!==matched++) return 'conflict'
         const saved=readRange(p,s,Number(old.seq),1,cache)[0]!
-        if (!sameEvent(saved,digest)) return 'conflict'
+        if (!sameEvent(saved,e,digest)) return 'conflict'
       } else {
         const item=extra[matched++-storedCount]
         if (!item || item.event_key!==e.event_key || item.digest!==digest) return 'conflict'

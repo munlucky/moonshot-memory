@@ -143,14 +143,16 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
   try { mkdirSync(lock) } catch { return {ran:false,reason:'already running'} }
   try {
     // Collection has its own consent. Without it only stored sessions are used.
-    let collected = false, stored:number|undefined
+    let collected = false, stored:number|undefined, unread:string|undefined
     try {
       const {runSync} = await import('../adapters/sessions/sync.js')
       const result = await runSync(b,{},'manual')
       collected = !!result
       stored = result?.stored_sessions
-      const {refreshSessions} = await import('../adapters/sessions/refresh.js')
-      relearn(b,await refreshSessions(b))
+      try {
+        const {refreshSessions} = await import('../adapters/sessions/refresh.js')
+        relearn(b,await refreshSessions(b))
+      } catch (error) { unread = error instanceof Fault ? error.code : 'STORE_ERROR' }
     } catch { /* not enabled for this project */ }
     const hosts:HostRun[] = []
     for (const host of HOSTS) {
@@ -178,7 +180,7 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
         questions:[...(latest.questions ?? []),...questions].slice(-50)})
       hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,asked:questions.length,cost_usd:res.cost_usd})
     }
-    logUsage(b.project_id,{type:'run',stored,hosts})
+    logUsage(b.project_id,{type:'run',stored,hosts,...(unread && {error:unread})})
     return {ran:true,collected,hosts}
   } finally { rmSync(lock,{recursive:true,force:true}) }
 }
