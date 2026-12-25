@@ -1,6 +1,6 @@
 import { rebuildLinks } from './session-links.js'
 import { join } from 'node:path'
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync } from 'node:fs'
 import { z } from 'zod'
 import { Fault, hash, requireThat, uuid } from '../domain/records.js'
 import { cursor, host, key, parserContext, segmentKey, stored, task, type SessionEvent } from '../domain/session.js'
@@ -242,6 +242,88 @@ export function restore(p:Project,id:string) {
   if (old?.count!==s.count) {s.last_batch=undefined;s.parser=undefined}
   save(p,s)
   return s
+}
+
+// A session read again from the host's file keeps its old copy here until the new one is stored.
+const ASIDE='sessions-before'
+const aside=(p:Project)=>join(p.root,ASIDE)
+export function setAside(p:Project,id:string) {
+  const s=state(p,id)
+  valid(s && !s.excluded && !s.dirty && s.count===count(p,id))
+  directory(aside(p),true)
+  renameSync(folder(p,id),join(aside(p),id))
+  renameSync(stateFile(p,id),join(aside(p),id+'.json'))
+  p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(id)
+}
+type Says=(body:string)=>boolean
+const readable=(files:string[],says:Says)=>files.reduce((n,file)=>n+readFileSync(file,'utf8').split('\n')
+  .filter(line=>{ const body=line && JSON.parse(line).body; return body && says(body) }).length,0)
+// Keep the new copy only when it says at least as much as the old one. Returns the replaced sessions.
+export function settleAside(p:Project,says:Says) {
+  if (!lstatSync(aside(p),{throwIfNoEntry:false})) return []
+  const replaced:string[]=[]
+  for (const name of readdirSync(directory(aside(p)))) {
+    if (name.endsWith('.json')) continue
+    valid(key.safeParse(name).success)
+    const old=join(aside(p),name), oldState=old+'.json', path=join(p.root,'sessions',name)
+    const files=(dir:string)=>readdirSync(dir).filter(f=>f.endsWith('.jsonl')).map(f=>join(dir,f))
+    const fresh=state(p,name)
+    if (fresh?.excluded || fresh && !fresh.dirty && readable(files(path),says)>=readable(files(old),says)) replaced.push(name)
+    else {
+      p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(name)
+      rmSync(path,{recursive:true,force:true})
+      renameSync(old,path)
+      if (lstatSync(oldState,{throwIfNoEntry:false})) renameSync(oldState,stateFile(p,name,true))
+      restore(p,name)
+    }
+    rmSync(old,{recursive:true,force:true})
+    rmSync(oldState,{force:true})
+  }
+  rmSync(aside(p),{recursive:true,force:true})
+  return replaced
+}
+
+// Order, numbers and the parts that knowledge points at stay.
+// Only an empty message elsewhere gets its text, and only a wrong speaker is corrected.
+export function fillSession(p:Project,id:string,fresh:Map<string,Omit<SessionEvent,'segment_id'|'seq'|'collected_at'>>) {
+  const s=state(p,id)
+  valid(s && !s.excluded && !s.dirty && s.count===count(p,id))
+  const linked=new Set(p.db.prepare('SELECT DISTINCT segment_id FROM session_refs').all().map(r=>String(r.segment_id)))
+  const parts=p.db.prepare(`SELECT s.segment_id,s.digest FROM session_segments s JOIN session_events e USING(segment_id)
+    WHERE s.session_key=? GROUP BY s.segment_id ORDER BY min(e.seq)`).all(id)
+  // When the file still has everything else, an empty user message it no longer yields was the host's own text.
+  const keys=p.db.prepare('SELECT event_key,segment_id FROM session_events WHERE session_key=?').all(id)
+  const whole=keys.filter(k=>!fresh.has(String(k.event_key)))
+    .every(k=>load(p,id,String(k.segment_id)).rows.some(({event:e})=>e.event_key===k.event_key && e.role==='user'))
+  let filled=0, last=s.last_digest
+  for (const part of parts) {
+    const segment=String(part.segment_id)
+    last=String(part.digest)
+    if (linked.has(segment)) continue
+    let changed=0
+    const events=load(p,id,segment,last).rows.map(({event:{segment_id,...old}})=>{
+      const now=fresh.get(old.event_key)
+      if (!now && whole && old.role==='user' && old.masking==='held') { changed++; return {...old,role:'system' as const} }
+      if (!now || now.masking==='held' || old.masking!=='held' && old.role===now.role) return old
+      changed++
+      const {body,masks,masking,...rest}=old
+      return {...rest,role:now.role,masking:now.masking,masks:now.masks,...(now.body!==undefined && {body:now.body})}
+    })
+    if (!changed) continue
+    filled+=changed
+    for (const next of prepareSegments(p.binding.project_id,id,events)) {
+      const path=join(folder(p,id),next.id+'.jsonl')
+      renameSync(stage(path,next.text),path)
+      last=next.digest
+    }
+    unlinkSync(join(folder(p,id),segment+'.jsonl'))
+  }
+  if (filled) {
+    save(p,{...s,last_digest:last})
+    restore(p,id)
+    rebuildLinks(p)
+  }
+  return filled
 }
 const SCOPE_MANIFEST_FILE = /^scope-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i
 

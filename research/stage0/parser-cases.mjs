@@ -9,17 +9,17 @@ import {
 export function parserGold() {
   return [
     { id: 'CX-main', host: 'codex', session: ids.codexSession, terminal: true, events: [
-      ['u-2', 'user', 'masked', 'Atlas [redacted]'],
+      ['u-2', 'user', 'masked', 'Atlas [email 1]'],
       ['a-2', 'assistant', 'clear', 'PUBLIC_FIXTURE codex reply']
     ] },
     { id: 'CX-other', host: 'codex', reject: 'PROJECT_MISMATCH', status: 'excluded', events: [] },
     { id: 'CL-main', host: 'claude', session: ids.claudeSession, terminal: true, events: [
-      ['claude-u-1', 'user', 'held', null],
+      ['claude-u-1', 'user', 'masked', 'PUBLIC_FIXTURE_RAW_CLAUDE_MAIN_SENTINEL_902 [API key 1] [email 1] 88888888-8888-4888-8888-888888888888'],
       ['claude-a-1', 'assistant', 'clear', 'PUBLIC_FIXTURE main end_turn answer']
     ] },
     { id: 'CL-child', host: 'claude', session: ids.claudeSession, agent: 'agent-sub-wave1b',
       terminal: false, audit: 'partial:INCOMPLETE_TURN', events: [
-        ['claude-sub-u-1', 'subagent', 'held', null],
+        ['claude-sub-u-1', 'subagent', 'clear', 'PUBLIC_FIXTURE_RAW_CLAUDE_SUB_SENTINEL_903'],
         ['claude-sub-a-1', 'tool', 'metadata', null, 'started'],
         ['claude-sub-tr-1', 'tool', 'metadata', null, 'unknown']
       ] },
@@ -31,22 +31,22 @@ export function parserGold() {
         ['claude-pend-a-1', 'assistant', 'clear', 'PUBLIC_FIXTURE pending tail reply']
       ] },
     { id: 'AG-cli', host: 'agy', session: ids.agyCliAuthorized, terminal: false, events: [
-      [null, 'user', 'masked', 'Atlas [redacted]'],
+      [null, 'user', 'masked', 'Atlas [API key 1]'],
       [null, 'assistant', 'clear', 'PUBLIC_FIXTURE agy_cli authorized reply']
     ] },
     { id: 'AG-app', host: 'agy', session: ids.agyAppAuthorized, terminal: false, events: [
-      [null, 'user', 'held', null],
+      [null, 'user', 'clear', 'PUBLIC_FIXTURE_RAW_AGY_APP_AUTH_SENTINEL_907'],
       [null, 'assistant', 'clear', 'PUBLIC_FIXTURE agy_app authorized reply']
     ] },
     { id: 'AG-denied', host: 'agy', reject: 'PROJECT_UNKNOWN', status: 'held', events: [] },
     { id: 'QW-main', host: 'qwen', session: ids.qwenSession, terminal: true, duplicates: 1, events: [
-      ['qwen-u-1', 'user', 'masked', 'Atlas [redacted]'],
+      ['qwen-u-1', 'user', 'masked', 'Atlas [email 1]'],
       ['qwen-a-2', 'assistant', 'clear', 'PUBLIC_FIXTURE qwen final model reply without stop_reason']
     ] },
     // These two child formats are synthetic only. No observed Qwen child corpus.
     { id: 'QW-child', host: 'qwen', session: ids.qwenSession, agent: 'qwen-sub-agent-1',
       terminal: false, status: 'partial', reason: 'INCOMPLETE_TURN', events: [
-        ['qwen-sub-u-1', 'subagent', 'held', null]
+        ['qwen-sub-u-1', 'subagent', 'clear', 'PUBLIC_FIXTURE_RAW_QWEN_SUB_SENTINEL_910']
       ] },
     { id: 'QW-orphan', host: 'qwen', reject: 'PARENT_UNKNOWN', status: 'held', events: [] }
   ]

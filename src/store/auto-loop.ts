@@ -10,7 +10,7 @@ import { withQuery } from './recall-index.js'
 import { stage } from './files.js'
 import { withProject } from './project.js'
 import { runHostExtraction, type ExtractHost, type HostExtractorFn } from './session-extract-bridge.js'
-import { sessionStatus } from './sessions.js'
+import { sessionStatus, showSession } from './sessions.js'
 import { logUsage, type HostRun } from './usage-log.js'
 
 // Each host's sessions go only to that host's own model. Other hosts have no extractor yet.
@@ -122,6 +122,20 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
   }
 }
 
+// A session stored again may now say more. Read it again while its rules can still matter.
+function relearn(b:Binding, ids:string[]) {
+  if (!ids.length) return
+  const latest = state(b), seen = {...latest.seen}, events = new Map(sessionStatus(b).sessions.map(r=>[String(r.session_key),Number(r.events)]))
+  for (const id of ids) {
+    const n = events.get(id)
+    if (!n) continue
+    const at = showSession(b,id,n-1,1).events[0]?.observed_at
+    if (at && Date.now()-Date.parse(at)<=ASK_MS) delete seen[id]
+    else seen[id] = n
+  }
+  save(file(b),{...latest,seen})
+}
+
 async function loop(b:Binding, execHost?:HostExtractorFn) {
   const lock = join(folder(b),'auto-running')
   mkdirSync(folder(b),{recursive:true,mode:0o700})
@@ -135,6 +149,8 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
       const result = await runSync(b,{},'manual')
       collected = !!result
       stored = result?.stored_sessions
+      const {refreshSessions} = await import('../adapters/sessions/refresh.js')
+      relearn(b,await refreshSessions(b))
     } catch { /* not enabled for this project */ }
     const hosts:HostRun[] = []
     for (const host of HOSTS) {

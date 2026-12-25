@@ -1,5 +1,6 @@
 import { metadata, type Context, base, inputDigest, requestId, requireThat, validator, type Handoff, type RecordV1, type Snapshot } from './records.js'
 import { compare } from './check.js'
+import { safeAll, safeText } from './screen.js'
 import type { RecallView } from '../store/recall-index.js'
 import type { Project } from '../store/project.js'
 
@@ -34,7 +35,10 @@ export function heads(p: RecallView, task_id?: string, handoff_id?: string) {
 }
 
 export function handoff(p: Project, data: unknown) {
-  const input = {failed_attempts: [], ...validate(data)}
+  const given = {failed_attempts: [], ...validate(data)}
+  const {progress, next_action, failed_attempts, goal, plan} = given
+  const input = {...given, ...safeAll({progress, next_action, failed_attempts,
+    ...(goal !== undefined && {goal}), ...(plan !== undefined && {plan})})}
   const tool = 'memory_handoff'
   const id = requestId(p.binding.project_id, tool, input.request_id)
   const digest = inputDigest(tool, input)
@@ -180,8 +184,8 @@ export function openWork(p: RecallView, limit = 2500, now = Date.now()) {
       plan ??= at?.plan
     }
     if (goal===undefined) continue
-    const block = [`## ${head.task_id} (${head.recorded_at.slice(0,10)})`,'Goal: '+goal,...(plan ?? []).map((step,i)=>`${i+1}. ${step}`),
-      'Next: '+head.next_action].join('\n')
+    const block = safeText([`## ${head.task_id} (${head.recorded_at.slice(0,10)})`,'Goal: '+goal,...(plan ?? []).map((step,i)=>`${i+1}. ${step}`),
+      'Next: '+head.next_action].join('\n'))
     const size = Buffer.byteLength(block)+2
     if (size>left || blocks.length===3) {
       blocks.push('More open tasks are not shown. Find them with memory_resume.')

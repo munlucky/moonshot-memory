@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { hasValue, screen } from './screen.js'
 import { hash, inputDigest, requireThat, uuid } from './records.js'
 
 export const key = z.string().regex(/^[a-f0-9]{64}$/)
@@ -116,30 +117,8 @@ export function hostEventKey(session:string, id:string) {
 const eventKey = (session:string,id:string|undefined,ordinal:number) =>
   id===undefined ? inputDigest('session-event',[session,['local',ordinal]]) : hostEventKey(session,id)
 
-const personal = /[\w.+-]{1,128}@[\w.-]+\.[a-z]{2,}|(?<![0-9a-fA-F])(?:\+82[- .]?)?0?1[016789][- .]?\d{3,4}[- .]?\d{4}(?![0-9a-fA-F])|(?<![0-9a-fA-F])\d{6}[- ]?[1-8]\d{6}(?![0-9a-fA-F])|(?<![0-9a-fA-F])(?:\d[ -]?){13,19}(?![0-9a-fA-F])|(?:[A-Z]:[\\/]|\/)(?:users|home)[\\/][^\s]+/gi
-const credential = /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza)[\w-]{4,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|\bBearer\s+[^\s"']+|\b[a-z]+:\/\/[^\s/]+:[^\s/]+@/gi
-const rfcUuid = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/g
-const hold = /(?:private[ _-]?key|password|passwd|secret|token|api[ _-]?key|authorization|cookie|credential|비밀|인증값|인증키|토큰|주민등록|개인정보|상담\s*원문|비공개\s*원고|미공개\s*원고|영수증\s*원문|분석\s*계정|위키\s*본문\s*원문|시험\s*문항|학습\s*기록|결제\s*(?:내역|원문)|리포트\s*원문|hidden instructions|chain.of.thought|system prompt|<think>|[\w+/=-]{40,}|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200b-\u200f\u202a-\u202e\u2060-\u206f])/i
-function uuidSpans(value:string) {
-  const spans:Array<[number,number]>=[]
-  for (const m of value.matchAll(rfcUuid)) {
-    if (/[a-f]/.test(m[0])) spans.push([m.index,m.index+m[0].length])
-  }
-  return spans
-}
-// A number match may include one trailing separator. Only its digits decide.
-function insideUuid(match:RegExpExecArray,spans:Array<[number,number]>) {
-  const end=match.index+match[0].replace(/[ -]$/,'').length
-  return spans.some(([a,b])=>match.index>=a && end<=b)
-}
-export function safeMetadata(value:string) {
-  if (hold.test(value) || value.match(credential)) return false
-  const spans=uuidSpans(value)
-  for (const m of value.matchAll(personal)) {
-    if (!insideUuid(m,spans)) return false
-  }
-  return true
-}
+// Metadata such as a task or tool name is refused when it holds a secret or personal value.
+export const safeMetadata = (value:string) => !hasValue(value)
 function select(e:z.infer<typeof source>) {
   const masks:z.infer<typeof mask>[]=[]
   const held=(type:z.infer<typeof mask>['type'])=>({
@@ -152,25 +131,10 @@ function select(e:z.infer<typeof source>) {
     return {masking:'metadata' as const,masks,tool_name:e.tool_name,status:e.status,evidence_id:e.evidence_id}
   }
   if (e.visibility!=='public'||!e.body) return held('unclassified')
-  if (Buffer.byteLength(e.body)>96*1024) return held('oversize')
-  if (hold.test(e.body.normalize('NFKC'))) return held('protected')
-  const spans=uuidSpans(e.body)
-  for (const [type,pattern] of [['credential',credential],['personal',personal]] as const) {
-    for (const m of e.body.matchAll(pattern)) {
-      const start=m.index, end=m.index+m[0].length
-      if (type==='personal' && insideUuid(m,spans)) continue
-      masks.push({type,start,end})
-    }
-  }
-  let body='', end=0
-  for (const m of masks.sort((a,b)=>a.start-b.start)) {
-    if (m.start<end) return held('protected')
-    body+=e.body.slice(end,m.start)+'[redacted]'
-    end=m.end
-  }
-  body+=e.body.slice(end)
-  if (masks.length>256 || !safeMetadata(body.normalize('NFKC'))) return held('protected')
-  return {masking:masks.length?'masked' as const:'clear' as const,masks,body}
+  // Replaced, never dropped: a sentence about a token is not a token.
+  const {body,masks:values}=screen(e.body)
+  if (!body.trim()) return held('unclassified')
+  return {masking:values.length?'masked' as const:'clear' as const,masks:values,body}
 }
 
 export function selectEvents(project:string, input:SessionBatch) {

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { home } from './bindings.js'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
@@ -53,6 +53,27 @@ export function sessionStatus(binding:Binding) {
   })
 }
 
+export type Spoken = {said:number, readable:number, by_agents:number, missing:{host:string,session_key:string,seq:number,at:string,reason:string}[]}
+// How much of what the user said can still be read, and why the rest cannot. Counts only, no text.
+export function spoken(binding:Binding):Spoken {
+  return transaction(binding,false,p=>{
+    const result:Spoken={said:0,readable:0,by_agents:0,missing:[]}
+    for (const row of p.db.prepare('SELECT session_key,segment_id FROM session_segments ORDER BY host,session_key').all()) {
+      const path=join(p.root,'sessions',String(row.session_key),String(row.segment_id)+'.jsonl')
+      for (const line of readFileSync(path,'utf8').split('\n')) {
+        if (!line) continue
+        const e=JSON.parse(line) as SessionEvent
+        if (e.role==='subagent') result.by_agents++
+        if (e.role!=='user') continue
+        result.said++
+        if (e.masking==='clear' || e.masking==='masked') result.readable++
+        else result.missing.push({host:e.host,session_key:e.session_key,seq:e.seq,at:e.observed_at,reason:e.masks[0]?.type ?? 'unclassified'})
+      }
+    }
+    return result
+  })
+}
+
 function readRange(p:Project,s:State,from:number,limit:number,cache=new Map<string,ReturnType<typeof load>>()) {
   const locations=p.db.prepare(`SELECT e.*,s.digest FROM session_events e JOIN session_segments s
     ON e.segment_id=s.segment_id WHERE e.host=? AND e.session_key=? AND e.seq>=?
@@ -96,6 +117,8 @@ function identity(e:Partial<SessionEvent>) {
   const {seq,ordinal,collected_at,segment_id,...content}=e
   return inputDigest('event-content',content)
 }
+// An earlier release kept some messages without their text. The same event with its text does not contradict that.
+const sameEvent=(saved:SessionEvent,digest:string)=>identity(saved)===digest || saved.masking==='held' && saved.masks[0]?.type==='protected'
 type Selected=ReturnType<typeof selectEvents>
 function compare(p:Project|undefined,s:State,b:Selected) {
   const id=b.session_key
@@ -120,7 +143,7 @@ function compare(p:Project|undefined,s:State,b:Selected) {
     const old=prior?.get(s.host,id,e.event_key)
     if (old && p) {
       const saved=readRange(p,s,Number(old.seq),1,cache)[0]!
-      requireThat(identity(saved)===digest,'CONFLICT',3)
+      requireThat(sameEvent(saved,digest),'CONFLICT',3)
       if (!b.start) requireThat(old.seq===matched++,'SOURCE_CHANGED',3)
     } else {
       requireThat(b.start || matched===s.count,'SOURCE_CHANGED',3)
@@ -431,7 +454,7 @@ export function checkStoredPrefix(binding:Binding,input:SessionBatch,overlay?:Pr
         const old=prior.get(s.host,id,e.event_key)
         if (!old || Number(old.seq)!==matched++) return 'conflict'
         const saved=readRange(p,s,Number(old.seq),1,cache)[0]!
-        if (identity(saved)!==digest) return 'conflict'
+        if (!sameEvent(saved,digest)) return 'conflict'
       } else {
         const item=extra[matched++-storedCount]
         if (!item || item.event_key!==e.event_key || item.digest!==digest) return 'conflict'

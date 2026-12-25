@@ -209,57 +209,56 @@ async function rehearse(tmp){
 
 const DOMAIN_PRIVACY_FIXTURES={
   'moonshot-memory':{
-    held:['api_key=SYNTHETIC_MEM_SECRET_TOKEN'],
+    kept:[],
+    replaced:['api_key=SYNTHETIC_MEM_SECRET_7a'],
     masked:['연락처 mem-check@example.invalid 확인'],
-    forbidden:['SYNTHETIC_MEM_SECRET_TOKEN','mem-check@example.invalid'],
+    forbidden:['SYNTHETIC_MEM_SECRET_7a','mem-check@example.invalid'],
     extraUnsupportedFile:null
   },
   'moonshot-relay':{
-    held:['secret=SYNTHETIC_RELAY_SECRET_KEY'],
+    kept:[],
+    replaced:['secret=SYNTHETIC_RELAY_SECRET_7b'],
     masked:['로컬 경로 C:\\Users\\synthetic-owner\\relay-run.log 확인'],
-    forbidden:['SYNTHETIC_RELAY_SECRET_KEY','synthetic-owner','relay-run.log'],
+    forbidden:['SYNTHETIC_RELAY_SECRET_7b','synthetic-owner'],
     extraUnsupportedFile:null
   },
   'moon-blog':{
-    held:[
+    replaced:[],
+    kept:[
       '미공개 원고 초안 SYNTHETIC_BLOG_DRAFT_BODY',
       '영수증 원문 SYNTHETIC_BLOG_RECEIPT_DATA',
       '분석 계정 SYNTHETIC_BLOG_ANALYTICS_ID'
     ],
     masked:['담당자 연락처 010-1234-5678 확인'],
-    forbidden:['SYNTHETIC_BLOG_DRAFT_BODY','SYNTHETIC_BLOG_RECEIPT_DATA','SYNTHETIC_BLOG_ANALYTICS_ID','010-1234-5678'],
+    forbidden:['010-1234-5678'],
     extraUnsupportedFile:null
   },
   'ontology-knowledge-platform':{
-    held:[
-      '위키 본문 원문 SYNTHETIC_ONTOLOGY_WIKI_BODY',
-      'api_key=SYNTHETIC_ONTOLOGY_DB_SECRET'
-    ],
+    kept:['위키 본문 원문 SYNTHETIC_ONTOLOGY_WIKI_BODY'],
+    replaced:['api_key=SYNTHETIC_ONTOLOGY_DB_7c'],
     masked:['관리자 메일 onto-admin@example.invalid 확인'],
-    forbidden:['SYNTHETIC_ONTOLOGY_WIKI_BODY','SYNTHETIC_ONTOLOGY_DB_SECRET','onto-admin@example.invalid'],
+    forbidden:['SYNTHETIC_ONTOLOGY_DB_7c','onto-admin@example.invalid'],
     extraUnsupportedFile:{name:'ontology-graph.db',content:'SYNTHETIC_ONTOLOGY_DB_DUMP'}
   },
   '공인중개사 시험준비':{
-    held:[
+    replaced:[],
+    kept:[
       '시험 문항 1번 SYNTHETIC_EXAM_QUESTION_TEXT',
       '학습 기록 SYNTHETIC_EXAM_STUDY_LOG'
     ],
     masked:['수험생 연락처 010-9876-5432 확인'],
-    forbidden:['SYNTHETIC_EXAM_QUESTION_TEXT','SYNTHETIC_EXAM_STUDY_LOG','010-9876-5432'],
+    forbidden:['010-9876-5432'],
     extraUnsupportedFile:null
   },
   'ai-reunion-saju':{
-    held:[
-      '개인정보 주민등록 900101-1234567 SYNTHETIC_SAJU_PII',
+    replaced:['개인정보 주민등록 900101-1234567 SYNTHETIC_SAJU_PII'],
+    kept:[
       '상담 원문 SYNTHETIC_SAJU_CONSULTATION',
       '결제 내역 SYNTHETIC_SAJU_PAYMENT_INFO',
       '리포트 원문 SYNTHETIC_SAJU_REPORT_BODY'
     ],
     masked:['고객 이메일 saju-client@example.invalid 확인'],
-    forbidden:[
-      '900101-1234567','SYNTHETIC_SAJU_PII','SYNTHETIC_SAJU_CONSULTATION',
-      'SYNTHETIC_SAJU_PAYMENT_INFO','SYNTHETIC_SAJU_REPORT_BODY','saju-client@example.invalid'
-    ],
+    forbidden:['900101-1234567','saju-client@example.invalid'],
     extraUnsupportedFile:null
   }
 }
@@ -463,7 +462,7 @@ export async function runIsolatedReconciliation(){
           aid:'m-a0',
           assistant:`변경: ${firstCand.task} 격리 검증 절차를 적용했습니다. 남은 일: 실홈 승인 검토가 남아 있습니다.`
         },
-        ...privacy.held.map((text,hi)=>({uid:`m-uh-${hi}`,user:text,aid:`m-ah-${hi}`,assistant:`보호 확인 ${hi}`})),
+        ...[...privacy.replaced,...privacy.kept].map((text,hi)=>({uid:`m-uh-${hi}`,user:text,aid:`m-ah-${hi}`,assistant:`보호 확인 ${hi}`})),
         ...privacy.masked.map((text,mi)=>({uid:`m-um-${mi}`,user:text,aid:`m-am-${mi}`,assistant:`마스킹 확인 ${mi}`}))
       ]
       const mainCodexBytes=codexSession(b.root,'shared-session-id',mainTurns)
@@ -602,8 +601,8 @@ export async function runIsolatedReconciliation(){
       }
       assert.equal(reconciled.sources.agy_cli.remaining_reason,'AGY_CLI_NO_READ_ONLY_EXPORT')
       assert.equal(reconciled.sources.agy_app.remaining_reason,'AGY_APP_NO_READ_ONLY_EXPORT')
-      assert.ok(reconciled.totals.body_held>=privacy.held.length)
-      assert.ok(reconciled.totals.masked>=privacy.masked.length)
+      assert.equal(reconciled.totals.body_held,0)
+      assert.ok(reconciled.totals.masked>=privacy.masked.length+privacy.replaced.length)
 
       // Step E: Host separation, order, branch, parent & evidence-linked L2 derivation (0 auto-approvals).
       const codexKey=localKey(b.project_id,'codex','shared-session-id')
@@ -630,6 +629,7 @@ export async function runIsolatedReconciliation(){
       assert.equal(showSession(b,qwenSub.session_key).events[0].parent_session_key,qwenKey)
 
       const mainEvents=showSession(b,codexKey,0,50).events
+      for(const text of privacy.kept)assert.ok(mainEvents.some(e=>e.role==='user' && e.body===text))
       const epInput={
         ranges:[{session_key:codexKey,first_seq:0,last_seq:mainEvents.length-1}],
         evidence_ids:[firstCheck.id],

@@ -16,7 +16,8 @@ import { agyReasons, verifyAgyAccess, type AgyAccess } from './agy-scope.js'
 import { decideCollection } from './decision.js'
 
 const maxLine=8*1024*1024
-export const maxDecoded=64*1024*1024
+// Read line by line, so this only stops a runaway file. Long sessions with pictures pass 200 MB.
+export const maxDecoded=1024*1024*1024
 
 export { agyReasons }
 

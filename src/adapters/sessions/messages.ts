@@ -43,13 +43,15 @@ export class Messages {
     const links={event_id:id,parent_event_id:text(row.parentUuid),parent_session_id,...(task_id?{task_id}:{})}
     const at=row.timestamp
     const user=row.type==='user'
+    // `claude -p` and the SDK are how a program or another agent calls Claude. That prompt is not what the user said.
+    const byAgent=/^sdk/.test(text(row.entrypoint)??'')
     const resumed=row.isResume===true || row.provenance==='resume' || row.provenance==='history'
     const quoted=row.isQuote===true || row.provenance==='quote'
     if (!summary && !resumed && !quoted && row.type!=='tool_result') {
       requireThat(user?message.role==='user':message.role==='assistant'||message.role==='model','UNSUPPORTED_ROLE')
     }
     const role:Event['role']=summary?'summary':resumed?'resume':quoted?'quote':
-      user && child?'subagent':user && this.host==='qwen' && row.provenance!=='real_user'?'quote':
+      user && (child||byAgent)?'subagent':user && this.host==='qwen' && row.provenance!=='real_user'?'quote':
       user?'user':'assistant'
     const parts=this.host==='claude'?fields(message.content):fields(message.parts)
     const single=summary?text(row.summary)??text(message.content):text(message.content)

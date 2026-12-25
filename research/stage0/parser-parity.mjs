@@ -66,8 +66,8 @@ export function verifyParserParity(report) {
   const cases = gold.map(c => ({
     id: c.id, host: c.host, analyzed: !['CL-meta', 'AG-denied'].includes(c.id),
     audit: auditOf(c), status: statusOf(c), reason: reasonOf(c), terminal: c.terminal ?? null,
-    duplicates: c.duplicates ?? 0, expected: c.events.length, matched: c.events.length - Number(c.id === 'AG-cli'),
-    maskingDifference: c.id === 'AG-cli' ? 'masked_to_held' : null,
+    duplicates: c.duplicates ?? 0, expected: c.events.length, matched: c.events.length,
+    maskingDifference: null,
     stored: storesEvents(c) ? c.events.length : 0
   }))
   const expected = { status: 'PASS', metadata: metadata(), cases, hosts: aggregate(cases),
@@ -186,7 +186,7 @@ function checkAudit(report, paths, guard) {
   return { observed, metaInspected: claude.stage1_metadata.meta_json_structure.files_inspected }
 }
 
-export function compareEvents(expected, actual, protectedId) {
+export function compareEvents(expected, actual) {
   const differences = new Set()
   const ids = expected.map(e => e[0])
   const seen = actual.map(e => e[0])
@@ -198,8 +198,6 @@ export function compareEvents(expected, actual, protectedId) {
     const event = actual.find(e => e[0] === id)
     if (!event) continue
     if (event[1] !== role || event[5] !== true) differences.add('attribution')
-    if (id === protectedId && masking === 'masked' && event[2] === 'held' &&
-        event[3] === null && event[4] === status) continue
     if (event[2] !== masking) differences.add('masking')
     if (event[3] !== body || event[4] !== status) differences.add('content')
   }
@@ -234,16 +232,11 @@ async function measure(dir) {
       const planned = expected.map(([id, ...rest], i) => [
         id ? hostEventKey(key, id) : inputDigest('session-event', [key, ['local', i]]), ...rest
       ])
-      // The fixture credential contains the word Token. select() applies the
-      // protected-body hold before credential replacement. Preserve the miss.
-      const held = c.id === 'AG-cli' && events[0]?.masking === 'held'
-      if (held) assert.equal(events[0].masks[0].type, 'protected')
       const count = compareEvents(planned, events.map((e, i) => [
         e.event_key, e.role, e.masking, e.body ?? null, e.status,
         e.session_key === key && e.host === c.host && e.project_id === project &&
         e.parent_session_key === parent && (!stored || e.seq === i) && e.ordinal === i
-      ]), held ? planned[0][0] : undefined)
-      if (stored) assert.equal(held, c.id === 'AG-cli')
+      ]))
       return stored ? events.length : count
     }
     const { candidates } = discover(manifest)
@@ -270,7 +263,7 @@ async function measure(dir) {
       }
       rows.push({ id: c.id, host: c.host, ...observed.get(c.id),
         terminal, duplicates, expected: c.events.length, matched,
-        maskingDifference: matched < c.events.length ? 'masked_to_held' : null })
+        maskingDifference: null })
     }
     guard.assertUntouched()
     phase = 'enable'

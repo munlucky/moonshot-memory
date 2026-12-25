@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { approve, normalizeClaim, propose, review } from '../domain/knowledge.js'
 import { requireThat } from '../domain/records.js'
+import { safeText } from '../domain/screen.js'
 import { home, PERSONAL_ID } from './bindings.js'
 import { withProject } from './project.js'
 import { withQuery, type RecallView } from './recall-index.js'
@@ -18,7 +19,7 @@ function snapshots(p:RecallView) {
     const ref=wiki.refs.find(r=>r.relation==='proposal')
     const note=ref && p.lookup(ref.dst)
     if (!note || note.digest!==ref!.expected_digest || note.record.kind!=='note' || note.record.basis!=='user_statement') return []
-    return [{id:wiki.id,text:wiki.body,recorded_at:wiki.recorded_at,
+    return [{id:wiki.id,text:safeText(wiki.body),recorded_at:wiki.recorded_at,
       source_project_id:wiki.task_id,source_wiki_id:note.record.request_id}]
   })
 }

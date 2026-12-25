@@ -82,7 +82,7 @@ function candidateReasonLabel(code: string): string {
     case 'UNSAFE_SOURCE': return '심볼릭 링크·하드링크·데이터 홈 내부 경로 등 안전하지 않은 파일 제외'
     case 'UNSUPPORTED_FORMAT': return '지원하지 않는 파일 형식 제외'
     case 'EMPTY_SOURCE': return '빈 파일 제외'
-    case 'SOURCE_TOO_LARGE': return '단일 파일 크기 한도(64 MiB) 초과 파일 제외'
+    case 'SOURCE_TOO_LARGE': return '단일 파일 크기 한도(1 GiB) 초과 파일 제외'
     case 'SOURCE_READ_FAILED': return '읽기 권한 부족 또는 접근 불가 파일 제외'
     default: return `수집 제외 (${code})`
   }

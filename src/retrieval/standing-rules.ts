@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { normalizeClaim } from '../domain/knowledge.js'
 import type { Wiki } from '../domain/records.js'
+import { safeText } from '../domain/screen.js'
 import { appendPersonal, everywhere } from '../store/everywhere.js'
 import { home } from '../store/bindings.js'
 import type { RecallView } from '../store/recall-index.js'
@@ -59,7 +60,7 @@ export function currentRules(p: RecallView) {
     const text = normalizeClaim(record.body)
     if (p.review(record)==='approved' && !seen.has(text)) {
       seen.add(text)
-      rules.push({id:record.id,text})
+      rules.push({id:record.id,text:safeText(text)})
     }
     const prior = previousRule(p,record)
     if (prior) seen.add(normalizeClaim(prior.body))
@@ -92,7 +93,7 @@ function approvedLessons(p: RecallView) {
         latest = {at:check.observed_at,paths:check.watched.map(w=>w.path)}
     }
     const basis = latest ? ' (check passed '+latest.at.slice(0,10)+(latest.paths.length ? ', against '+latest.paths.join(', ') : '')+')' : ''
-    lessons.push('- '+normalizeClaim(record.body)+basis)
+    lessons.push('- '+safeText(normalizeClaim(record.body))+basis)
   }
   return lessons
 }

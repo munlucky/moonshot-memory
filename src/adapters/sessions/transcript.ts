@@ -52,6 +52,11 @@ export function checkRoot(binding:Binding,cwd:unknown,commit?:unknown,accepted?:
   throw err
 }
 
+// Hosts put their own text into a message. Only that part is not what the person or the agent said.
+const HOST_BLOCK=/<(environment_context|system-reminder|permissions instructions|local-command-caveat|local-command-stdout|command-name|command-message|command-args|developer_instructions|user_instructions|INSTRUCTIONS|codex_internal_context|task-notification|side-sessions-event|ci-monitor-event)(?:\s[^>]*)?>[^]*?(?:<\/\1>|$)/gi
+export const withoutHostText=(body:string)=>/^\s*# AGENTS\.md instructions/i.test(body) ? '' : body.replace(HOST_BLOCK,'')
+const PART=60_000
+
 export class Transcript {
   readonly events:Event[]=[]
   readonly calls=new Map<string,string>()
@@ -129,12 +134,15 @@ export class Transcript {
 
   message(at:unknown,role:Event['role'],body:string,links:Partial<Event>) {
     if (!body) return
-    // Injected host context is neither a public answer nor a user decision.
-    if (/(?:^\s*# AGENTS\.md instructions|<environment_context>|<system-reminder>|<permissions instructions>|<local-command-caveat>|<command-name>|<developer_instructions>|<INSTRUCTIONS>)/i.test(body)) {
-      this.ignored++
-      return
+    const said=withoutHostText(body)
+    if (!said.trim()) {this.ignored++;return}
+    // One stored event has a size limit. A longer message continues in the next ones.
+    for (let from=0, part=0; from<said.length; part++) {
+      let end=Math.min(said.length,from+PART)
+      if (end<said.length) end=Math.max(said.lastIndexOf('\n',end)+1,from+PART/2)
+      this.add(at,role,{...links,...(part && links.event_id && {event_id:links.event_id+'#'+part}),body:said.slice(from,end),visibility:'public'})
+      from=end
     }
-    this.add(at,role,{...links,body,visibility:'public'})
   }
 
   tool(at:unknown,links:Partial<Event>,name:unknown,call:unknown,status:Event['status']) {

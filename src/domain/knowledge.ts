@@ -1,5 +1,6 @@
 import { localKey, hostEventKey } from './session.js'
 import { compare } from './check.js'
+import { safeText } from './screen.js'
 import { heads } from './handoffs.js'
 import { episodeId, noteRequest, readLinks, type Part } from '../store/session-links.js'
 import { load, state } from '../store/session-index.js'
@@ -281,7 +282,8 @@ export function approvedDecisionRange(p:Project,id:string) {
 }
 
 export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-session'='moonmem') {
-  const input = validate(data)
+  const given = validate(data)
+  const input = {...given,claim:safeText(given.claim)}
   const id = requestId(p.binding.project_id, tool, input.request_id)
   const digest = inputDigest(tool,input)
   let note = p.entries.get(id)?.record

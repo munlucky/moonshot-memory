@@ -28,6 +28,8 @@ export class Codex {
   private parent?:string
   private parentKey?:string
   private child=false
+  // `codex exec` and other programs start sessions too. Their prompt is not what the user said.
+  private byAgent=false
   private meta=false
   private order=0
   private turn=0
@@ -76,6 +78,10 @@ export class Codex {
       this.parent=text(object(object(sub).thread_spawn).parent_thread_id)??text(p.parent_session_id)
       this.parentKey=this.parent?localKey(t.binding.project_id,'codex',this.parent):undefined
       this.child=!!sub || !!this.parent
+      // Codex marks a session a person opened since 0.142. Older files have no mark, so they stay the user's.
+      const version=/^(\d+)\.(\d+)\./.exec(text(p.cli_version)??'')
+      const marks=!!version && (Number(version[1])>0 || Number(version[2])>=142)
+      this.byAgent=p.source==='exec' || (p.thread_source===undefined ? marks : p.thread_source!=='user')
       this.meta=true
       return
     }
@@ -154,7 +160,7 @@ export class Codex {
     for (const m of this.messages) {
       if (m.rank!==ranks.get(m.turn)![m.role]) {t.ignored++;continue}
       const before=t.events.length
-      const role=this.child && m.role==='user'?'subagent':m.role
+      const role=(this.child||this.byAgent) && m.role==='user'?'subagent':m.role
       const links={event_id:m.id,parent_event_id:m.parent,...parentLinks,...(m.task_id?{task_id:m.task_id}:{})}
       const body=m.role==='user'?replyBody(m.body):m.body
       if (body===undefined) t.add(m.at,role,{...links,visibility:'protected'})
@@ -167,7 +173,8 @@ export class Codex {
     const unknownParent=this.child && !this.parent && !this.parentKey
     const snap=t.snapshot()
     const currentRanks=ranks.get(this.turn)??{user:0,assistant:0}
-    const parser:ParserContext|undefined=snap?{
+    // The snapshot cannot say who started the run, so such a file is always read from its first line.
+    const parser:ParserContext|undefined=snap && !this.byAgent?{
       version:1,host:'codex',session_key:result.session_key,
       ...(this.parentKey?{parent_session_key:this.parentKey}:{}),
       child:this.child,unknown_parent:unknownParent,finished:t.finished,

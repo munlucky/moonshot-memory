@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { handoffDigest, hash, inputDigest, requestId, requireThat, reviewDigest, schema, uuid,
   type Check, type Handoff, type RecordV1, type Wiki } from '../../domain/records.js'
+import { hasValue, safeAll } from '../../domain/screen.js'
 import { encode, type Project } from '../../store/project.js'
 
 export type Shared = Check | Handoff | Wiki
@@ -13,26 +14,26 @@ export const manifestSchema = z.strictObject({
 export type Manifest = z.infer<typeof manifestSchema>
 export const relativeFile = (r: Shared) => 'records/' + r.id + (r.kind === 'wiki' ? '.md' : '.json')
 
-// Free text remains visible in the preview. Reject absolute paths and credential markers.
-function safeText(text: string) {
-  requireThat(!/(?:^|[\s"'=(])(?:[a-z]:[\\/]|\/|\\\\|~[\\/])|-----BEGIN .*PRIVATE KEY|\b(?:authorization|api[_-]?key|password|token|secret)\s*[:=]|\bBearer\s+\S+|\b(?:gh[pousr]_|sk-)[\w-]{12,}/i.test(text),
-    'UNSAFE_CONTENT')
+// Free text remains visible in the preview. Values were replaced before this point, so a packet
+// that still holds one was not made here. Absolute paths mean nothing on another computer.
+function checkText(text: string) {
+  requireThat(!hasValue(text) && !/(?:^|[\s"'=(])(?:[a-z]:[\\/]|\/|\\\\|~[\\/])/i.test(text),'UNSAFE_CONTENT')
 }
 
 export function shared(r: RecordV1): asserts r is Shared {
   requireThat(r.producer === 'moonmem-share' && !r.session_id,'INVALID_PACKET')
   requireThat(!('event' in r) && !('topics' in r) && !('command_digest' in r) && !('basis' in r),'INVALID_PACKET')
-  safeText(r.task_id)
-  safeText(r.summary)
+  checkText(r.task_id)
+  checkText(r.summary)
   if (r.kind === 'evidence') {
     requireThat(r.source === 'check' && !r.watched.length && !r.environment_digest,'INVALID_PACKET')
-    safeText(r.label)
+    checkText(r.label)
   } else if (r.kind === 'handoff') {
     requireThat(/^share-[a-f0-9]{64}$/.test(r.request_id),'INVALID_PACKET')
-    for (const text of [r.progress,r.next_action,...r.failed_attempts]) safeText(text)
+    for (const text of [r.progress,r.next_action,...r.failed_attempts]) checkText(text)
   } else {
     requireThat(r.kind === 'wiki' && r.verified.length === 1 && r.verified[0]!.by === 'user','INVALID_PACKET')
-    safeText(r.body)
+    checkText(r.body)
   }
 }
 
@@ -58,9 +59,10 @@ export function prepare(p: Project, ids: string[]) {
   function projectRecord(id: string): Shared {
     const existing = mapped.get(id)
     if (existing) return existing
-    const r = p.entries.get(id)?.record
-    requireThat(r && (r.kind === 'wiki' || r.kind === 'handoff' ||
-      (r.kind === 'evidence' && r.source === 'check')),'INVALID_REFERENCE')
+    const saved = p.entries.get(id)?.record
+    requireThat(saved && (saved.kind === 'wiki' || saved.kind === 'handoff' ||
+      (saved.kind === 'evidence' && saved.source === 'check')),'INVALID_REFERENCE')
+    const r = safeAll(saved)
     requireThat(r.producer!=='moonmem-session','UNSAFE_CONTENT')
     requireThat(!visiting.has(id),'INVALID_REFERENCE')
     visiting.add(id)
@@ -78,7 +80,7 @@ export function prepare(p: Project, ids: string[]) {
     let value
     if (r.kind === 'handoff') {
       value = {...common,id:requestId(project,'memory_handoff',request_id),kind:r.kind,request_id,
-        input_digest:handoffDigest({...r,event:undefined,topics:undefined,request_id,refs}),progress:r.progress,next_action:r.next_action,
+        input_digest:handoffDigest({...r,event:undefined,topics:undefined,goal:undefined,plan:undefined,request_id,refs}),progress:r.progress,next_action:r.next_action,
         failed_attempts:r.failed_attempts}
     } else if (r.kind === 'wiki') {
       value = {...common,id:derived,kind:r.kind,title:r.title,body:r.body,type:r.type,

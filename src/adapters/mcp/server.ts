@@ -7,6 +7,7 @@ import { Ajv2020 } from 'ajv/dist/2020.js'
 import { catalog, Fault, requestId, requireThat } from '../../domain/records.js'
 import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
+import { safeAll } from '../../domain/screen.js'
 import { read, recall } from '../../retrieval/query.js'
 import { current, forMcp } from '../../store/bindings.js'
 import { standingRules } from '../../retrieval/standing-rules.js'
@@ -159,7 +160,9 @@ export async function serve(args: string[], observe?: Observer) {
         data = {...data,target_id:rules.target(data.target_id)}
       const input = inputs.get(params.name)
       if (input) requireThat(input(data))
-      const validate = (result: Record<string,unknown>) => {
+      const validate = (raw: Record<string,unknown>) => {
+        // Records saved before values were replaced on the way in may still hold one.
+        const result = safeAll(raw)
         trace.measure('schema', () => requireThat(outputs.get(params.name)?.(result),'STORE_ERROR',4))
         return result
       }

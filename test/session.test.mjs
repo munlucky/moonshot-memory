@@ -76,7 +76,7 @@ test('local session selects public fields, preserves branches and restores witho
   })
   const path=join(root,'wiki',wiki+'.md')
   const before=fs.readFileSync(path)
-  const hidden='SYNTHETIC_SECRET_MARKER'
+  const hidden='SYNTHETIC_SECRET_MARKER_7'
   const source=join(b.root,'host.json')
   const input=batch([
     event('로컬전용 문장 🌙',{event_id:'A'}),
@@ -95,8 +95,8 @@ test('local session selects public fields, preserves branches and restores witho
   const result=storeSession(b,JSON.parse(fs.readFileSync(source)))
   fs.unlinkSync(source)
   const id=result.session_key
-  assert.equal(result.held,4)
-  assert.equal(result.masked,1)
+  assert.equal(result.held,3)
+  assert.equal(result.masked,2)
   const out=showSession(b,id)
   const rows=out.events
   assert.deepEqual(rows.map(e=>e.seq),input.events.map((_,i)=>i))
@@ -161,10 +161,10 @@ test('tool claims cannot supply evidence and credential masks survive a moved so
   const tool=event('do not keep',{role:'tool',tool_name:'check',status:'passed'})
   assert.throws(()=>storeSession(b,batch([{...tool,evidence_id:b.project_id}])),{code:'INVALID_REFERENCE'})
   const input=batch([tool,event('코드\n~~~\nBearer example-fake-value\n~~~'),
-    event('보류',{role:'system'}),event('보류',{role:'tool',tool_name:'secret_key'})])
+    event('보류',{role:'system'}),event('보류',{role:'tool',tool_name:'sk-'+'a1B2'.repeat(5)})])
   const {session_key:id}=storeSession(b,input)
   const saved=showSession(b,id).events
-  assert.equal(saved[1].body,'코드\n~~~\n[redacted]\n~~~')
+  assert.equal(saved[1].body,'코드\n~~~\nBearer [API 키 1]\n~~~')
   assert.equal(saved[1].masks[0].type,'credential')
   assert.equal(saved[2].body,undefined)
   assert.equal(saved[3].tool_name,undefined)
@@ -235,7 +235,7 @@ test('explicit ranges join real checks across sessions, reprocess deltas and pre
   const {b,root,batch,event,sql,repair,cli}=fixture(t)
   const task='migration'
   const first=storeSession(b,batch([event('목표 자료 정리'),event('변경: 검사 순서',{role:'assistant'}),
-    event('타작업본문',{task_id:'second'}),event('secret synthetic_marker')])).session_key
+    event('타작업본문',{task_id:'second'}),event('token: synthetic_marker_7')])).session_key
   const second=storeSession(b,batch([event('남은 일: 검토',{role:'assistant'})],
     {host:'claude',session_id:'second'})).session_key
   const execute=(task,exit)=>check(b,task,[],[process.execPath,'-e','process.exit('+exit+')']).evidence_id
@@ -248,7 +248,7 @@ test('explicit ranges join real checks across sessions, reprocess deltas and pre
   assert.throws(()=>derive(b,task,{...input,ranges:[range(first,0,2)]}),/TASK_MISMATCH/)
   assert.throws(()=>derive(b,task,{...input,evidence_ids:[fail,foreign]}),/INVALID_REFERENCE/)
   assert.throws(()=>derive(b,task,{...input,evidence_ids:[pass]}),/INVALID_REFERENCE/)
-  assert.throws(()=>derive(b,task,{...input,candidate:{kind:'lesson',claim:'secret synthetic_marker'}}))
+  assert.throws(()=>derive(b,task,{...input,candidate:{kind:'lesson',claim:'token: synthetic_marker_7'}}))
   const preview=derive(b,task,input)
   assert.ok(!fs.existsSync(join(root,'episodes')))
   assert.throws(()=>derive(b,task,{...input,candidate:undefined},preview.digest),/CONFLICT/)
@@ -309,7 +309,7 @@ test('explicit ranges join real checks across sessions, reprocess deltas and pre
 test('local decision CLI needs a clear user source and cannot approve after source deletion',t=>{
   const {b,batch,event}=fixture(t)
   const session_key=storeSession(b,batch([event('옵션을 유지해 주세요'),event('주장',{role:'assistant'}),
-    event('token synthetic_marker')])).session_key
+    event('token: synthetic_marker_7')])).session_key
   const input={ranges:[{session_key,first_seq:0,last_seq:0}],candidate:{kind:'decision',claim:'선택 기능으로 유지'}}
   for (const seq of [1,2]) assert.throws(()=>derive(b,'choice',{...input,
     ranges:[{session_key,first_seq:seq,last_seq:seq}]}),/INVALID_REFERENCE/)
@@ -534,7 +534,7 @@ test('natural-language L2 episode extraction records grounded Korean/English pro
       '아직 Windows 배포 검증이 남아 있습니다.',
       'Follow-up needed: verify cross-host recall after restart.'
     ].join('\n'),{role:'assistant',observed_at:'2026-12-13T07:01:00.000Z'}),
-    event('secret synthetic_marker 수정했습니다',{role:'assistant',observed_at:'2026-12-13T07:02:00.000Z'}),
+    event('token: synthetic_marker_7 수정했습니다',{role:'assistant',observed_at:'2026-12-13T07:02:00.000Z'}),
     event('메일 leaked@example.invalid 변경했습니다',{role:'assistant',observed_at:'2026-12-13T07:02:30.000Z'}),
     event('하위 에이전트가 파일을 수정했습니다',{role:'subagent',parent_session_id:'parent-s',observed_at:'2026-12-13T07:03:00.000Z'})
   ])).session_key
@@ -798,7 +798,8 @@ test('labeled positive/negative candidate evaluation suite reports hits, misses,
     {id:'neg-quote-role',expect:null,role:'quote',body:'앞으로 JSON 출력만 유지하기로 결정한다'},
     {id:'neg-resume-role',expect:null,role:'resume',body:'앞으로 JSON 출력만 유지하기로 결정한다'},
     {id:'neg-summary-role',expect:null,role:'summary',body:'앞으로 JSON 출력만 유지하기로 결정한다'},
-    {id:'neg-held-body',expect:null,role:'user',body:'앞으로 secret token synthetic_marker 정책을 유지한다'},
+    {id:'pos-word-token',expect:'decision',role:'user',body:'앞으로 secret token 회전 정책을 유지한다'},
+    {id:'neg-value',expect:null,role:'user',body:'앞으로 token: synthetic_marker_7 값을 유지한다'},
     {id:'neg-masked-pii',expect:null,role:'user',body:'앞으로 알림은 user@example.invalid 메일로만 고정한다'}
   ]
 
@@ -857,9 +858,9 @@ test('labeled positive/negative candidate evaluation suite reports hits, misses,
   // Verify 0 auto-approved wikis across entire evaluation run.
   const autoApprovedWikis=withProject(b,p=>[...p.entries.values()].filter(e=>e.record.kind==='wiki').length)
   const metrics={positiveTotal,negativeTotal,hits,misses,falsePositives,autoApprovedWikis,misattributedSources}
-  assert.equal(metrics.positiveTotal,6)
+  assert.equal(metrics.positiveTotal,7)
   assert.equal(metrics.negativeTotal,21)
-  assert.equal(metrics.hits,6)
+  assert.equal(metrics.hits,7)
   assert.equal(metrics.misses,0)
   assert.equal(metrics.falsePositives,0)
   assert.equal(metrics.autoApprovedWikis,0)
@@ -1065,12 +1066,12 @@ test('a record ID stays readable before a separator while real numbers stay mask
   const f=fixture(t)
   const id='013b7045-e6c1-410b-9314-134064501858'
   const card='4111 1111 1111 1111'
-  const bodies=[`기록 ${id} 확인`,`${id}- 다음`,id,`${id}\n끝`,`카드 ${card} 확인`,`${id} ${card} 확인`,'134064501858 5 확인']
+  const bodies=[`기록 ${id} 확인`,`${id}- 다음`,id,`${id}\n끝`,`카드 ${card} 확인`,`${id} ${card} 확인`]
   const stored=storeSession(f.b,f.batch(bodies.map((body,i)=>f.event(body,{event_id:'e'+i}))))
   const saved=showSession(f.b,stored.session_key).events
   assert.deepEqual(saved.slice(0,4).map(e=>[e.masking,e.body]),bodies.slice(0,4).map(b=>['clear',b]))
   for (const e of saved.slice(4)) {
     assert.equal(e.masking,'masked')
-    assert.ok(!e.body.includes('4111') && !e.body.includes('134064501858 5'))
+    assert.ok(!e.body.includes('4111'))
   }
 })

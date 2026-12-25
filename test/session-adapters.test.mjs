@@ -273,8 +273,8 @@ test('batch holds conflicting copies, partial turns, foreign projects and unsafe
   file('codex/other.jsonl',lines([meta(temp)]))
   file('codex/unsupported.txt',marker)
   file('codex/long.jsonl','x'.repeat(8*1024*1024+1)+'\n')
-  truncateSync(file('codex/large.jsonl',''),64*1024*1024+1)
-  file('codex/compressed.jsonl.zst',zstdCompressSync(Buffer.from((' '.repeat(65535)+'\n').repeat(1025))))
+  truncateSync(file('codex/large.jsonl',''),1024*1024*1024+1)
+  file('codex/compressed.jsonl.zst',Buffer.concat(Array(17).fill(zstdCompressSync(Buffer.from((' '.repeat(65535)+'\n').repeat(1024))))))
   file('codex/valid.jsonl',conversation('ok','contact user@example.org','x'.repeat(100000)))
   const header=meta(root)
   header.payload.source={subagent:{}}
@@ -288,7 +288,7 @@ test('batch holds conflicting copies, partial turns, foreign projects and unsafe
   assert.equal(totals.held,2)
   assert.equal(totals.partial,1)
   assert.equal(totals.new,1)
-  assert.equal(totals.body_held,1)
+  assert.equal(totals.body_held,0)
   assert.equal(totals.masked,1)
   assert.equal(files.filter(f=>f.reason==='PROJECT_MISMATCH').length,2)
   assert.deepEqual(sessions.filter(s=>s.status==='held').map(s=>s.reason),['EVENT_CONFLICT','PARENT_UNKNOWN'])
@@ -1129,7 +1129,8 @@ test('user decision attribution across Codex structured question replies, Qwen r
   const codexEvents=showSession(binding,codexMain.session_key).events
   assert.equal(codexEvents[0].role,'user')
   assert.equal(codexEvents[0].masking,'clear')
-  assert.equal(codexEvents[2].masking,'held')
+  assert.equal(codexEvents[2].masking,'masked')
+  assert.ok(!JSON.stringify(codexEvents).includes('sk-secret123456'))
   assert.ok(!JSON.stringify(codexEvents).includes(marker))
 
   const codexSubMeta=meta(root)
@@ -1265,7 +1266,7 @@ test('reconciliation accounting enforces SOT 10.5 invariants, fail-closed agy re
   deleteSession(binding,excludedKey,deleteSession(binding,excludedKey).digest)
 
   // Domain privacy holds & masking across all 6 project domains.
-  const domainSecrets=[
+  const domainLines=[
     '미공개 원고 초안 SECRET_BLOG_1',
     '영수증 원문 SECRET_BLOG_2',
     '분석 계정 SECRET_BLOG_3',
@@ -1278,7 +1279,7 @@ test('reconciliation accounting enforces SOT 10.5 invariants, fail-closed agy re
     '리포트 원문 SECRET_SAJU_4'
   ]
   const maskedLine='연락처 user-check@example.invalid 010-2222-3333'
-  const domainBytes=conversation('domain-main','결정: 앞으로 격리 검증을 유지한다',...domainSecrets,maskedLine)
+  const domainBytes=conversation('domain-main','결정: 앞으로 격리 검증을 유지한다',...domainLines,maskedLine)
   file('codex/domain.jsonl',domainBytes)
   file('codex/partial.jsonl',conversation('partial-s','중단')+'{')
   file('codex/conflict-a.jsonl',conversation('conflict-s','원본'))
@@ -1316,21 +1317,20 @@ test('reconciliation accounting enforces SOT 10.5 invariants, fail-closed agy re
   }
   assert.equal(reconciled.totals.unique_sessions,
     reconciled.totals.existing+reconciled.totals.new+reconciled.totals.partial+reconciled.totals.held+reconciled.totals.excluded)
-  assert.equal(reconciled.sources.codex_jsonl.body_held,domainSecrets.length)
-  assert.equal(reconciled.sources.codex_jsonl.masked,1)
+  // Words about private matters stay. Only the resident number, the address and the phone number are replaced.
+  assert.equal(reconciled.sources.codex_jsonl.body_held,0)
+  assert.equal(reconciled.sources.codex_jsonl.masked,2)
   assert.equal(reconciled.sources.codex_archive_jsonl.remaining_reason,'DEDUPED_COPY')
   assert.equal(reconciled.sources.agy_cli.remaining_reason,'AGY_CLI_NO_READ_ONLY_EXPORT')
   assert.equal(reconciled.sources.agy_app.remaining_reason,'AGY_APP_NO_READ_ONLY_EXPORT')
 
-  // Verify zero domain secrets or personal data leaked into any stored file.
+  // No secret or personal value reaches a stored file, and nothing else is lost.
   const projectDir=join(home,'projects',binding.project_id)
   for (const rel of readdirSync(projectDir,{recursive:true}).map(String)) {
     const full=join(projectDir,rel)
     try {
       const bytes=readFileSync(full)
-      for (const secret of ['SECRET_BLOG_1','SECRET_BLOG_2','SECRET_BLOG_3','SECRET_ONTO_1','SECRET_EXAM_1',
-        'SECRET_EXAM_2','SECRET_SAJU_1','SECRET_SAJU_2','SECRET_SAJU_3','SECRET_SAJU_4',
-        '900101-1234567','user-check@example.invalid','010-2222-3333','AGY_RAW_SECRET']) {
+      for (const secret of ['900101-1234567','user-check@example.invalid','010-2222-3333','AGY_RAW_SECRET']) {
         assert.ok(!bytes.includes(secret),`leaked ${secret} in ${rel}`)
       }
     } catch {}

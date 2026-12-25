@@ -29,7 +29,7 @@ function input(host,cwd) {
   const done=(id,body,reply)=>[...open('u'+id,body),...close('a'+id,reply)]
   return {header:lines(header),seed:lines(done(0,'earlier','reply')),done:lines(done(1,question,answer)),
     open:lines(open('u2',pending)),close:lines(close('a2','마침')),lost:lines(done(3,lost,'gone')),
-    masked:lines(done(4,'contact '+fake,'password synthetic'))}
+    masked:lines(done(4,'contact '+fake,'password: synthetic9'))}
 }
 function cli(root,...args) {
   const r=spawnSync(process.execPath,[entry,'session',...args],{cwd:root,encoding:'utf8',timeout:15000})
@@ -141,14 +141,14 @@ for (const host of ['codex','claude']) {
     assert.deepEqual(loadSyncState(binding),before)
     assert.deepEqual(sessionStatus(binding).sessions,[])
     const saved=cli(root,'checkpoint','--host',host,'--source',path)
-    assert.equal(saved.held,1)
-    assert.equal(saved.masked,1)
+    assert.equal(saved.held,0)
+    assert.equal(saved.masked,2)
     assert.equal(saved.added,2)
     assert.doesNotMatch(JSON.stringify(saved),/example|password|PENDING_ONLY|jsonl/)
     const id=localKey(binding.project_id,host,'session')
     const {events}=cli(root,'show',id)
-    assert.deepEqual(events.map(e=>e.masking),['masked','held'])
-    assert.deepEqual(events.map(e=>e.body),['contact [redacted]',undefined])
+    assert.deepEqual(events.map(e=>e.masking),['masked','masked'])
+    assert.deepEqual(events.map(e=>e.body),['contact [email 1]','password: [password 1]'])
     assert.equal((await checkpointSource(binding,host,path)).added,0)
   })
 

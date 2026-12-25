@@ -38,13 +38,13 @@ test('event scorer distinguishes missing, extra, repeated, wrong owner, order, m
 test('four isolated synthetic hosts reproduce audit, selected events, persisted L0 and incremental replay', () => {
   const report = runParserParity()
   assert.deepEqual(runParserParity(), report)
-  assert.equal(report.metadata.goldHash, '3dcdae8ee52866fd6698901b30e12a6cd5e9f4c19618ac7f53c0810f2dff07b7')
+  assert.equal(report.metadata.goldHash, '0b4b743555b5c20de4fdc704f58a20aababb75b2beb3bb686283f92d30b263eb')
   assert.equal(report.metadata.qwenChildren, 'synthetic_unobserved')
   assert.deepEqual(report.hosts.map(({ host, files: f, sessions: s, events: e }) =>
     [host, f.discovered, f.analyzed, f.allowed, s.eligible, s.stored, e.expected, e.parserMatched, e.eligible, e.l0]), [
     ['codex', 2, 2, 1, 1, 1, 2, 2, 2, 2],
     ['claude', 4, 3, 3, 3, 3, 7, 7, 7, 7],
-    ['agy', 3, 2, 2, 2, 2, 4, 3, 4, 4],
+    ['agy', 3, 2, 2, 2, 2, 4, 4, 4, 4],
     ['qwen', 3, 3, 1, 1, 1, 3, 3, 2, 2]
   ])
   const row = id => report.cases.find(c => c.id === id)
@@ -57,7 +57,7 @@ test('four isolated synthetic hosts reproduce audit, selected events, persisted 
   assert.equal(row('CL-tail').stored, 2)
   assert.equal(row('AG-denied').reason, 'PROJECT_UNKNOWN')
   assert.equal(report.unauthorizedBytes, 0)
-  assert.equal(row('AG-cli').maskingDifference, 'masked_to_held')
+  assert.equal(row('AG-cli').maskingDifference, null)
   assert.equal(row('QW-orphan').reason, 'PARENT_UNKNOWN')
   assert.equal(row('QW-child').reason, 'INCOMPLETE_TURN')
   assert.equal(row('QW-main').duplicates, 1)

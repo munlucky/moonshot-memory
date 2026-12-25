@@ -37,13 +37,13 @@ for (const host of ['codex','claude']) {
     const {root,file,binding}=fixture(t)
     const {done,open}=sample(host,root)
     const path=file('live.jsonl',lines([...done,...open]).replace('질문','hello example@example.invalid')
-      .replace('답변','password').replace('진행 중','unfinished'))
+      .replace('답변','password: hunter22').replace('진행 중','unfinished'))
     const result=await readCompletedPrefix(binding,host,path)
-    assert.equal(result.report.masked,1)
-    assert.equal(result.report.held,1)
+    assert.equal(result.report.masked,2)
+    assert.equal(result.report.held,0)
     assert.ok(!JSON.stringify(result).includes('unfinished'))
     assert.deepEqual(selectEvents(binding.project_id,result.batch).events.map(e=>e.body),
-      ['hello [redacted]',undefined])
+      ['hello [email 1]','password: [password 1]'])
   })
 
   test(host+' restores the last LF, parser, duplicate state and append order',async t=>{
