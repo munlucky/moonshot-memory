@@ -18,7 +18,7 @@ function setup(t) {
   })
   mkdirSync(root)
   const raw = (args,input) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:input ? JSON.stringify(input) : '',
-    env:{...process.env,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:''}})
+    env:{...process.env,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:'',CLAUDE_CODE_ENTRYPOINT:'',CLAUDE_CODE_SESSION_ATTENDED:''}})
   const cli = (args,input) => {
     const r = raw([...args,'--json'],input)
     assert.equal(r.status,0,args.join(' ')+r.stdout+r.stderr)

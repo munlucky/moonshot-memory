@@ -185,10 +185,12 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
   } finally { rmSync(lock,{recursive:true,force:true}) }
 }
 
-// An unattended run must not use up what is said only once. Claude Code marks such runs. Codex does not,
-// so there an item is retired after three starts, and at once never. A Codex started by another agent is unattended.
-type Reader = 'person'|'maybe'|'nobody'
-export function reader(host:string|undefined, env:NodeJS.ProcessEnv = process.env): Reader {
+// An unattended run must not use up what is said only once. Claude Code marks such runs in its environment, and
+// byAgent is proof the hook found itself. Without proof an item is retired after three starts, so a user of a host
+// that tells nothing is still asked.
+export type Reader = 'person'|'maybe'|'nobody'
+export function reader(host:string|undefined, byAgent=false, env:NodeJS.ProcessEnv = process.env): Reader {
+  if (byAgent) return 'nobody'
   if (host==='qwen' || host==='agy') {
     return env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_CODE_SESSION_ATTENDED==='0' || env.CI ? 'nobody' : 'maybe'
   }
@@ -231,9 +233,8 @@ export function answer(b:Binding, id:string, reply:string) {
 }
 
 // Said once, at the next session start. Nothing is applied silently.
-export function autoNews(b:Binding, host?:string, room=Infinity) {
+export function autoNews(b:Binding, who:Reader, room=Infinity) {
   try {
-    const who = reader(host)
     if (who==='nobody') return ''
     const s = state(b), fresh = s.applied.filter(a=>!a.told)
     const ask = questions(b,s,who)

@@ -20,7 +20,9 @@ function fixture(t) {
     else process.env.MOONSHOT_MEMORY_HOME = old
     rmSync(user,{recursive:true,force:true,maxRetries:3})
   })
-  const env = {...process.env,HOME:user,USERPROFILE:user,CODEX_HOME:codex,MOONSHOT_MEMORY_HOME:home,
+  // The tests may run inside an agent or a CI job, whose marks say that nobody is watching.
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:CLAUDE.*|CI)$/.test(k)))
+  const env = {...clean,HOME:user,USERPROFILE:user,CODEX_HOME:codex,MOONSHOT_MEMORY_HOME:home,
     MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}
   const repo = name => {
     const root = join(user,name)

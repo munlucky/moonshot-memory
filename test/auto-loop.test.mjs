@@ -22,7 +22,7 @@ function setup(t) {
   mkdirSync(root)
   // The tests themselves may run inside an agent, whose marks must not leak in.
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/.test(k)))
-  const raw = (...args) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:args.includes('agy')?JSON.stringify({cwd:root}):'',
+  const raw = (...args) => spawnSync(process.execPath,[entry,...args],{cwd:root,encoding:'utf8',input:setup.input?JSON.stringify({cwd:root,...setup.input}):args.includes('agy')?JSON.stringify({cwd:root}):'',
     env:{...clean,...setup.extra,MOONSHOT_MEMORY_HOME:home,MOONSHOT_MEMORY_BINDING:'',MOONSHOT_MEMORY_AUTO_CHILD:'1'}})
   const cli = (...args) => {
     const r = raw(...args,'--json')
@@ -166,6 +166,36 @@ test('an unattended run does not use up a notice',async t => {
   say('b',0,'Always sort imports.')
   await run(() => [item('declared_rule','Sort imports.','Always sort imports.')])
   assert.deepEqual(['qwen','agy','codex','qwen'].map(host=>start(host,{CI:''})),[true,true,true,false])
+})
+
+test('a subagent and a session another program opened get the rules, but not what is said to the user',async t => {
+  const {raw,cli,binding,say,run} = setup(t), root = binding.root, temp = join(root,'..')
+  t.after(() => { setup.extra = {}; setup.input = undefined })
+  setup.extra = {HOME:temp,USERPROFILE:temp,CI:''}
+  say('a',0,'Always use tabs here.'); say('b',1,'Not that, use amber for the banner.')
+  await run(() => [item('declared_rule','Use tabs.','Always use tabs here.'),item('correction','Banners are amber.','Not that, use amber for the banner.')])
+  const children = join(temp,'.gemini/antigravity/brain/parent-1/.system_generated/subagents')
+  mkdirSync(children,{recursive:true})
+  writeFileSync(join(children,'child-001.json'),'{}')
+  const codex = (name,meta) => {
+    const transcript_path = join(temp,name+'.jsonl')
+    writeFileSync(transcript_path,JSON.stringify({type:'session_meta',payload:{base_instructions:'x'.repeat(200000),cli_version:'0.180.0',...meta}})+'\n{}\n')
+    return {transcript_path}
+  }
+  const start = (host,input) => { setup.input = input; return raw('hook-context','--host',host).stdout }
+  const unseen = [['agy',{conversationId:'child-001'}],['codex',codex('exec',{source:'exec',thread_source:'user'})],['codex',codex('relay',{source:'vscode'})],
+    ['codex',codex('sub',{source:{subagent:{thread_spawn:{}}},thread_source:'user'})]]
+  for (let i=0;i<3;i++) for (const [host,input] of unseen) {
+    const out = start(host,input)
+    assert.ok(out.includes('Use tabs.') && !/Newly remembered|not in effect|keeps the goal/.test(out),host)
+  }
+  const starts = () => cli('auto','report').projects[0].starts
+  assert.deepEqual(starts(),{})
+  for (const [host,input] of [['agy',{conversationId:'parent-1'}],['codex',codex('person',{source:'vscode',thread_source:'user'})],['codex',{transcript_path:join(temp,'missing.jsonl')}]]) {
+    const out = start(host,input)
+    assert.ok(/Newly remembered/.test(out) && /not in effect/.test(out) && /keeps the goal/.test(out),host)
+  }
+  assert.deepEqual(starts(),{agy:1,codex:2})
 })
 
 test('the goal of a piece of work never becomes a standing rule by itself',async t => {

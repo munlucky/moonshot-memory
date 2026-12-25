@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { agyFolder } from './agy-hook.js'
+import { agyFolder, byAgent, hookInput } from './hook-input.js'
 import { parseArgs } from 'node:util'
 import { readFileSync, accessSync, constants } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
@@ -293,8 +293,9 @@ async function main() {
     const binding = trace.measure('binding', () => bind(root, project))
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
+  const given = cmd==='hook-context' && (values.host==='agy' || values.host==='codex') ? await hookInput() : {}
   if (cmd==='hook-context' && values.host==='agy') {
-    const folder=await agyFolder()
+    const folder=agyFolder(given)
     if (!folder) return {}
     process.chdir(folder)
   }
@@ -521,10 +522,12 @@ async function main() {
   }
   if (cmd === 'hook-context') {
     const {body,side,count,lessons} = withQuery(binding,ruleBlock,trace)
+    // Every agent gets the rules. Only a session a person may read gets questions, news and the request to save goals.
+    const who = values.host ? reader(values.host,byAgent(values.host,given)) : 'nobody'
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     // Open work comes first, and rules get the room that is left.
-    const work = [values.host && KEEP_GOALS,withQuery(binding,p=>openWork(p),trace)].filter(Boolean).join('\n\n')
+    const work = [who!=='nobody' && KEEP_GOALS,withQuery(binding,p=>openWork(p),trace)].filter(Boolean).join('\n\n')
     const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
     const budget = limit === 'claude' || limit === 'codex' ? HOOK_LIMITS[limit] : Infinity
     const room = budget-Buffer.byteLength(work)
@@ -532,10 +535,10 @@ async function main() {
       room)].filter(Boolean).join('\n\n')
     // Only a real host start tells the user and starts background work. A manual look changes nothing.
     const newsRoom = values.host==='agy' || values.host==='qwen' ? budget-Buffer.byteLength(known)-2 : Infinity
-    const project = values.host ? [known, autoNews(binding,values.host,newsRoom)].filter(Boolean).join('\n\n') : known
+    const project = values.host ? [known, autoNews(binding,who,newsRoom)].filter(Boolean).join('\n\n') : known
     const text = appendPersonal(project,budget-1)
     if (values.host) {
-      if (reader(values.host)!=='nobody') logUsage(binding.project_id,{type:'start',host:values.host})
+      if (who!=='nobody') logUsage(binding.project_id,{type:'start',host:values.host})
       startAuto(binding,process.argv[1]!)
     }
     // Qwen Code 0.21 shows plain text to the user only. The JSON form reaches the model in every version.

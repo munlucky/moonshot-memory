@@ -21,6 +21,16 @@ function replyBody(body:string) {
 
 // Choose one public message stream per speaker and turn. In a rollout a response_item
 // can be a model-input copy of the same turn, including injected context.
+// `codex exec` and other programs start sessions too. Their prompt is not what the user said.
+// Codex marks a session a person opened since 0.142. Older files have no mark, so they stay the user's.
+export function startedByProgram(meta:unknown):boolean {
+  const p=object(meta)
+  if (object(p.source).subagent || p.source==='exec') return true
+  const version=/^(\d+)\.(\d+)\./.exec(text(p.cli_version)??'')
+  const marks=!!version && (Number(version[1])>0 || Number(version[2])>=142)
+  return p.thread_source===undefined ? marks : p.thread_source!=='user'
+}
+
 export class Codex {
   private readonly transcript:Transcript
   private readonly messages: {order:number,turn:number,rank:number,role:'user'|'assistant',at:unknown,
@@ -28,7 +38,6 @@ export class Codex {
   private parent?:string
   private parentKey?:string
   private child=false
-  // `codex exec` and other programs start sessions too. Their prompt is not what the user said.
   private byAgent=false
   private meta=false
   private order=0
@@ -80,10 +89,8 @@ export class Codex {
       this.parent=text(object(object(sub).thread_spawn).parent_thread_id)??text(p.parent_session_id)
       this.parentKey=this.parent?localKey(t.binding.project_id,'codex',this.parent):undefined
       this.child=!!sub || !!this.parent
-      // Codex marks a session a person opened since 0.142. Older files have no mark, so they stay the user's.
-      const version=/^(\d+)\.(\d+)\./.exec(text(p.cli_version)??'')
-      const marks=!!version && (Number(version[1])>0 || Number(version[2])>=142)
-      this.byAgent=p.source==='exec' || (p.thread_source===undefined ? marks : p.thread_source!=='user')
+      // A subagent is already known as a child, and the snapshot keeps that.
+      this.byAgent=!this.child && startedByProgram(p)
       this.meta=true
       return
     }
