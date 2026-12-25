@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { compareClaims, normalizeClaim } from '../domain/knowledge.js'
+import { codeLike } from '../domain/session-extract.js'
 import { safeText } from '../domain/screen.js'
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { home, type Binding } from './bindings.js'
@@ -29,6 +30,7 @@ export function conflicts(claim:string, other:string) {
 const rejected = (b:Binding) => loadRejectedIds(join(home(),'projects',b.project_id),b.project_id)
 const published = (p:RecallView, id:string) => !!p.db.prepare("SELECT 1 FROM refs WHERE dst=? AND relation='proposal'").get(id)
 
+// A statement about the code is outdated by the next change, and a pasted report of an agent looks like one. Only a rule may hold it.
 // Newest statement first. An older one that says the same or the opposite of a newer one or of a rule is left out.
 export function liveProvisional(b:Binding, items:Provisional[], now=Date.now()) {
   const open = items.filter(i=>Date.parse(i.until)>now).sort((x,y)=>y.said.localeCompare(x.said))
@@ -40,6 +42,7 @@ export function liveProvisional(b:Binding, items:Provisional[], now=Date.now()) 
       const note = gone.has(item.proposal_id) || published(p,item.proposal_id) ? undefined : p.lookup(item.proposal_id)?.record
       if (note?.kind!=='note') return []
       const text = safeText(normalizeClaim(note.claim))
+      if (codeLike(bare(text))) return []
       if (known.some(k=>normalizeClaim(bare(k))===normalizeClaim(bare(text)) || conflicts(text,k))) return []
       known.push(text)
       return [{...item,text}]

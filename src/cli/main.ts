@@ -22,6 +22,7 @@ import { send, receive } from '../adapters/git/remote.js'
 import { exportPacket, importPackets } from '../adapters/git/share.js'
 import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
+import { cardBlock } from '../store/work-card.js'
 import { appendPersonal, everywhere, promote, removePersonal } from '../store/everywhere.js'
 import { currentRules, ruleBlock } from '../retrieval/standing-rules.js'
 import { formatHookContext, HOOK_LIMITS } from '../domain/session-extract.js'
@@ -31,7 +32,7 @@ import {
   serializeStoredSessions,
   verifyAndApplyExtracted
 } from '../store/session-extract-bridge.js'
-import { answer, autoNews, autoProvisional, reader, startAuto, undoAuto } from '../store/auto-loop.js'
+import { answer, autoNews, autoProvisional, reader, startAuto, startCard, undoAuto } from '../store/auto-loop.js'
 import { logUsage } from '../store/usage-log.js'
 import { autoCommand, hookBinding, pauseByUser } from './auto-project.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
@@ -537,10 +538,16 @@ async function main() {
     const newsRoom = values.host==='agy' || values.host==='qwen' ? budget-Buffer.byteLength(known)-2 : Infinity
     const project = values.host ? [known, autoNews(binding,who,newsRoom)].filter(Boolean).join('\n\n') : known
     const confirmed = appendPersonal(project,budget-1)
-    const text = [confirmed, values.host ? autoProvisional(binding,who,budget-Buffer.byteLength(confirmed)-3) : ''].filter(Boolean).join('\n\n')
+    // What nobody confirmed gets the room that is left: first where the last work stands, then temporary memory.
+    let text = confirmed
+    if (values.host && who!=='nobody') {
+      const room = () => budget-Buffer.byteLength(text)-3
+      for (const add of [()=>cardBlock(binding,process.cwd(),room()).catch(()=>''),()=>autoProvisional(binding,who,room())])
+        text = [text,await add()].filter(Boolean).join('\n\n')
+    }
     if (values.host) {
       if (who!=='nobody') logUsage(binding.project_id,{type:'start',host:values.host})
-      startAuto(binding,process.argv[1]!)
+      if (!startAuto(binding,process.argv[1]!)) startCard(binding,process.argv[1]!)
     }
     // Qwen Code 0.21 shows plain text to the user only. The JSON form reaches the model in every version.
     if (values.host==='qwen') return text ? {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:text}} : undefined

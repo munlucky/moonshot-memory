@@ -10,6 +10,7 @@ import { propose } from '../../domain/knowledge.js'
 import { safeAll } from '../../domain/screen.js'
 import { read, recall } from '../../retrieval/query.js'
 import { current, forMcp } from '../../store/bindings.js'
+import { autoOn, startCard } from '../../store/auto-loop.js'
 import { standingRules } from '../../retrieval/standing-rules.js'
 import { withProject, withProjectFast, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
@@ -56,6 +57,18 @@ function startupRules(bindings: string[]) {
     if (bindings.length>1 || (id!==undefined && id!==binding.binding_id)) return
     return withQuery(binding,standingRules)
   } catch { return }
+}
+
+// This process lives as long as the host's session, so it can notice that work went quiet without a hook or a service.
+// Some hosts close the pipe at the end and some just stop the process, so both ways are used.
+const CARD_MS = 5*60_000
+function keepCards(bindings: string[]) {
+  try {
+    if (process.env.MOONSHOT_MEMORY_AUTO_CHILD || bindings.length || !autoOn()) return
+    const binding = current(true), cli = process.argv[1]!
+    setInterval(()=>startCard(binding,cli),CARD_MS).unref()
+    process.stdin.once('end',()=>startCard(binding,cli,true))
+  } catch { /* no project here */ }
 }
 
 // Only the isolated research entry supplies an observer. Never serialize its inputs.
@@ -183,4 +196,5 @@ export async function serve(args: string[], observe?: Observer) {
     }
   })
   await server.connect(new StdioServerTransport())
+  keepCards(bindings)
 }

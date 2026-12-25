@@ -95,6 +95,10 @@ export function autoCommand([sub,folder,...extra]:string[], values:{days?:string
     requireThat(folder)
     return changeExclusion(folder,sub==='exclude')
   }
+  if (sub==='card') {
+    requireThat(folder===undefined || folder==='ended')
+    return import('../adapters/sessions/make-card.js').then(({makeCard})=>makeCard(current(),{ended:folder==='ended'}))
+  }
   requireThat(folder===undefined)
   if (sub==='on' || sub==='off') return setAuto(sub==='on')
   if (sub==='run') {

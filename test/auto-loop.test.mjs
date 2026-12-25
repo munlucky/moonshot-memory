@@ -271,7 +271,7 @@ test('the report counts what was applied, undone and answered in every project, 
   await runAuto(binding,() => ({ok:false,limit:true,text:'',cost_usd:0,reason:'limit'}))
   assert.equal(cli('auto','note','It forgot my port.').project_id,binding.project_id)
   const {totals,projects,notes} = cli('auto','report')
-  assert.deepEqual(totals,{said:4,readable:4,by_agents:0,applied:2,undone:1,provisional:0,asked:1,yes:1,no:0,runs:2,failed:1,sessions_read:3,active_days:1})
+  assert.deepEqual(totals,{said:4,readable:4,by_agents:0,applied:2,undone:1,provisional:0,cards:0,asked:1,yes:1,no:0,runs:2,failed:1,sessions_read:3,active_days:1})
   assert.deepEqual([projects.length,projects[0].starts,projects[0].rules,notes[0].text],[1,{claude:1},2,'It forgot my port.'])
   assert.equal(projects[0].signals.length,2)
   const plain = raw('auto','report').stdout
@@ -355,6 +355,15 @@ test('temporary memory has its own section after the rules, five items at most, 
   await run(transcript => { known = transcript; return [item('correction','Make purple links.','Not that, I want purple links.')] })
   assert.ok(!known.split('[/ALREADY KNOWN]')[0].includes('purple') && known.split('[/ALREADY KNOWN]')[0].includes('amber'))
   assert.deepEqual(lines(hook()).map(([,l]) => l.split(' (')[0]),['Make purple links.'])
+})
+
+test('what is said about the code never becomes temporary memory, also when it is new',async t => {
+  const {raw,cli,say,run} = setup(t)
+  say('a',1,'Resume now goes through `ensureWorkerPhase` and restores the slice.'); say('b',1,'Not that, answer in one paragraph.')
+  await run(() => [item('choice','Resume goes through `ensureWorkerPhase`.','Resume now goes through `ensureWorkerPhase` and restores the slice.'),
+    item('correction','Answer in one paragraph.','Not that, answer in one paragraph.')])
+  assert.deepEqual(cli('auto','status').provisional.map(i => i.text.split(' (')[0]),['Answer in one paragraph.'])
+  assert.ok(!/ensureWorker|not in effect/.test(raw('hook-context','--host','claude').stdout))
 })
 
 test('old sessions teach only how the user works, the latest statement wins, and they are read once',async t => {

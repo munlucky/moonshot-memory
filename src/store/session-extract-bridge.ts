@@ -48,7 +48,7 @@ export type HostExecResult = {
   reason?: string
 }
 
-export type HostExtractorFn = (host: ExtractHost, systemPrompt: string, transcript: string, cwd: string) => HostExecResult
+export type HostExtractorFn = (host: ExtractHost, systemPrompt: string, transcript: string, cwd: string, task?: string) => HostExecResult
 
 // PowerShell/cmd/bash-safe SessionStart hook config (never starts with a quoted executable path).
 // Codex trusts the exact command of a hook. A release path in it would need a new approval at every
@@ -222,7 +222,8 @@ function parseJsonArray(text: string): unknown[] {
   }
 }
 
-export function defaultExecHost(host: ExtractHost, systemPrompt: string, transcript: string, cwd: string): HostExecResult {
+export function defaultExecHost(host: ExtractHost, systemPrompt: string, transcript: string, cwd: string,
+  task = 'Extract durable project knowledge from the sessions provided on stdin.'): HostExecResult {
   const env = { ...process.env }
   delete env.CLAUDECODE
   delete env.CLAUDE_CODE_ENTRYPOINT
@@ -230,7 +231,7 @@ export function defaultExecHost(host: ExtractHost, systemPrompt: string, transcr
   if (host === 'claude') {
     env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
     const r = spawnSync('claude', [
-      '-p', 'Extract durable project knowledge from the sessions provided on stdin.',
+      '-p', task,
       '--no-session-persistence',
       '--tools', '',
       '--setting-sources', 'project',
@@ -274,7 +275,7 @@ export function defaultExecHost(host: ExtractHost, systemPrompt: string, transcr
   ]
   const r = spawnSync(cmd, args, {
     cwd, env, encoding: 'utf8',
-    input: 'Extract durable project knowledge from these sessions:\n\n' + transcript,
+    input: task + '\n\n' + transcript,
     timeout: 300000
   })
   const out = (r.stdout ?? '') + '\n' + (r.stderr ?? '')

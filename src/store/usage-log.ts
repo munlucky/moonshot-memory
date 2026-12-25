@@ -6,6 +6,7 @@ export type HostRun = {host:string, ok:boolean, limit?:boolean, sessions?:number
 export type Usage = {at:string} & (
   {type:'start', host:string} |
   {type:'run', stored?:number, hosts:HostRun[], error?:string} |
+  {type:'card', host:string, ok:boolean, limit?:boolean, cost_usd?:number} |
   {type:'undo'|'yes'|'no', proposal_id:string})
 export type FieldNote = {at:string, project_id?:string, text:string}
 type Entry<T> = T extends unknown ? Omit<T,'at'> : never

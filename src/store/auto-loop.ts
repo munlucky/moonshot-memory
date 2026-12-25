@@ -83,6 +83,16 @@ export function startAuto(b:Binding, cli:string) {
   } catch { return false }
 }
 
+// The work card of a session is made soon after it goes quiet, by a process of its own.
+export function startCard(b:Binding, cli:string, ended=false) {
+  try {
+    if (process.env.NODE_TEST_CONTEXT || process.env.MOONSHOT_MEMORY_AUTO_CHILD || !autoOn() || excludedFolder(b.root)) return false
+    spawn(process.execPath,[cli,'auto','card',...(ended ? ['ended'] : []),'--json'],{cwd:b.root,detached:true,stdio:'ignore',windowsHide:true,
+      env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1'}}).unref()
+    return true
+  } catch { return false }
+}
+
 // Applied without asking only when the user plainly said it, recently. A plain change of a rule counts too:
 // the old text is named in the notice, and undo brings it back.
 // A goal or plan belongs to one piece of work and goes stale with it. It must not become a standing rule.

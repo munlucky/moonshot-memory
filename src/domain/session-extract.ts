@@ -95,7 +95,8 @@ THESE SESSIONS ARE OLD, AND THE CODE HAS CHANGED SINCE. These limits come before
 const CODE_LIKE = /`|\w\(\)|\b[a-z]+[A-Z]\w*|\b\w+_\w+\b|\bv?\d+\.\d+|\.(?:[cm]?[jt]sx?|py|java|kt|go|rs|sql|json|ya?ml|toml|md|html|css|sh|ps1)\b|[\w.-]+[\\/][\w.-]+[\\/]/
 // On real old sessions most single requests came back as rules. Without one of these words only a repeat counts.
 const LASTING = /앞으로|항상|언제나|매번|절대|무조건|반드시|다음부터|이제부터|할\s*때마다|\balways\b|\bnever\b|\bfrom now on\b|\bevery time\b|\bwhenever\b/i
-export const aboutWork = (item: VerifiedKnowledge) => !item.replaces && !CODE_LIKE.test(item.claim) &&
+export const codeLike = (claim: string) => CODE_LIKE.test(claim)
+export const aboutWork = (item: VerifiedKnowledge) => !item.replaces && !codeLike(item.claim) &&
   // A link names one session, file or skill of that time.
   !item.evidence_quotes.some(q => /:\/\/|\]\(/.test(q)) && (item.type === 'repeated_preference' ||
     ['declared_rule', 'correction'].includes(item.type) && item.evidence_quotes.some(q => LASTING.test(q)))
