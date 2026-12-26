@@ -36,7 +36,7 @@ test('dependency and setting edits change stored comparisons across CLI processe
   const first = run(plain)
   const second = run(full)
   assert.equal(first.comparison,'matched')
-  assert.equal(second.comparison,'matched')
+  assert.equal(second.comparison,'matched',JSON.stringify(second.watch_imports))
   assert.deepEqual(second.watch_imports.stored,Object.keys(files))
   const ids = [first.evidence_id,second.evidence_id]
   assert.deepEqual(record(data,ids[0]).watched.map(w=>w.path),['main.py'])
