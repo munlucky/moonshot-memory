@@ -15,9 +15,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
         # Unit tests are split over machines. The flow tests share dist and are sensitive to load, so they run in turn.
         part: [unit 1/3, unit 2/3, unit 3/3, flow]
+        include:
+          # GitHub often has no Mac to give, and each job that asks for one can fail for that alone. So there is one.
+          - os: macos-latest
+            part: all
     env:
       PART: ${{ matrix.part }}
     steps:
@@ -40,4 +44,5 @@ jobs:
           case "$PART" in
             unit*) node --test --test-shard="${PART#unit }" test/*.test.mjs ;;
             flow) npm run test:timing && npm run test:stdio && npm run test:package ;;
+            all) node --test test/*.test.mjs && npm run test:timing && npm run test:stdio && npm run test:package ;;
           esac
