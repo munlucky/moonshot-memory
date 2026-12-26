@@ -5,7 +5,7 @@ import { enableSync, loadSyncState, pauseSync, saveSyncState } from '../adapters
 import { Fault, requireThat } from '../domain/records.js'
 import { addNote } from '../store/usage-log.js'
 import { autoReport } from './auto-report.js'
-import { autoSettings, autoStatus, excludedFolder, runAuto, setAuto } from '../store/auto-loop.js'
+import { autoSettings, autoStatus, excludedFolder, learnNew, runAuto, setAuto } from '../store/auto-loop.js'
 import { bind, boundRoots, current, forServer, normalizeAttributionPath, type Binding } from '../store/bindings.js'
 
 export function checkout() {
@@ -97,7 +97,11 @@ export function autoCommand([sub,folder,...extra]:string[], values:{days?:string
   }
   if (sub==='card') {
     requireThat(folder===undefined || folder==='ended')
-    return import('../adapters/sessions/make-card.js').then(({makeCard})=>makeCard(current(),{ended:folder==='ended'}))
+    return import('../adapters/sessions/make-card.js').then(async ({makeCard})=>{
+      const card=await makeCard(current(),{ended:folder==='ended'})
+      // The card stored the session. A host that just refused a call is not asked again.
+      return ['limit','failed','already running','disabled'].includes(card.reason ?? '') ? card : {...card,learned:learnNew(current())}
+    })
   }
   requireThat(folder===undefined)
   if (sub==='on' || sub==='off') return setAuto(sub==='on')

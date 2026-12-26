@@ -26,7 +26,7 @@ export const AUTO_TASK = 'auto'
 
 // Review groups exact repeats by verified source. Here equal text in one task counts once,
 // decided from the index and the notes alone, so connecting never scans the store.
-function pendingCount(p: RecallView) {
+export function pendingCount(p: RecallView) {
   const {project_id} = p.binding
   const rejected = loadRejectedIds(join(home(),'projects',project_id),project_id)
   const open = new Map<string,boolean>()
@@ -118,7 +118,8 @@ export function ruleBlock(p: RecallView): {count:number, lessons:number, body:st
   return {...base,body,side:full}
 }
 
-export function standingRules(p: RecallView): StandingRules|undefined {
+// With automatic learning on, a review is no chore of every session. The report still counts what waits.
+export function standingRules(p: RecallView, askReview = true): StandingRules|undefined {
   const {rules,short,line:ruleLine} = currentRules(p)
   // A host that cannot see the block gets the lessons after the rules (H88 2/8, H94).
   const lessons = approvedLessons(p).map(text=>({id:'',text,lesson:true as const}))
@@ -128,7 +129,7 @@ export function standingRules(p: RecallView): StandingRules|undefined {
   const files = [ruleFile(p.binding.root,'claude',body,side),ruleFile(p.binding.root,'codex',body,side)]
   const shown = files.filter(f=>f.state==='current' && f.whole)
   const old = files.filter(f=>f.state==='stale' || f.state==='conflict').map(f=>f.name)
-  const pending = pendingCount(p)
+  const pending = askReview ? pendingCount(p) : 0
   const notice = [old.length ? 'The moonmem rule block in '+old.join(' and ')+' is out of date. '+
     (rules.length ? 'Follow this list instead.' : 'Ignore it.') : '',pending ? waiting(pending) : ''].filter(Boolean).join('\n')
   const personal=everywhere()

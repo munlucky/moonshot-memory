@@ -52,7 +52,7 @@ setup의 capabilities는 해당 서버 설정이 제공하는 입력 형식이�
 
 1. 연결할 checkout에서 moonmem bind --root .을 처음 한 번 실행하고 moonmem doctor로 Node, FTS5, 색인 접근을 확인한다.
 2. 위 표의 등록 방법으로 절대 경로 ENTRY를 등록한다. 각 호스트에서 codex mcp list, claude mcp list, agy mcp list, qwen.cmd mcp list로 moonmem을 확인한다. 목록 조회는 도구 호출 성공을 뜻하지 않는다.
-3. 같은 checkout에서 moonmem launch <codex|claude|agy|qwen>으로 새 세션을 연다. moonmem의 v1 도구 5개와 버전이 명시된 `memory_episode_v1`(구버전 5도구 고정은 `--v1-only`)이 보이는지, memory_resume 빈 입력에서 다음 작업 또는 none을 반환하는지 확인한다. UNBOUND면 해당 호스트의 기존 프로젝트 루트와 환경 전달을 먼저 확인한다. Codex env_vars는 [README](../../README.md)의 기존 항목에 병합한다.
+3. 같은 checkout에서 moonmem launch <codex|claude|agy|qwen>으로 새 세션을 연다. moonmem의 v1 도구 5개와 버전이 명시된 `memory_episode_v1`(구버전 5도구 고정은 `--v1-only`)이 보이는지, memory_resume 빈 입력에서 다음 작업 또는 none을 반환하는지 확인한다. UNBOUND면 해당 호스트의 기존 프로젝트 루트와 환경 전달을 먼저 확인한다. Codex env_vars는 [README](../COMMANDS.ko.md)의 기존 항목에 병합한다.
 4. 느린 요청을 재현할 때만 시작하는 PowerShell이나 프로젝트 전용 MCP 환경에 MOONSHOT_MEMORY_TRACE=1을 준다. Codex의 경우 전달 목록에 이 변수 이름도 추가한다. 프로젝트 전용 MCP 실행 환경을 지원하는 다른 호스트에서는 서버 환경에 추가한다. 항상 새 세션을 열어 확인한다.
 5. 호스트가 서버 stderr를 노출하면 그곳에서 moonmem.trace를 확인한다. 노출하지 않는 호스트를 확인할 때는 동일 checkout에서 npm run test:stdio로 SDK 왕복을 재현하고, 일반 CLI 동작은 README의 PowerShell 예시로 따로 비교한다. 환경 변수를 제거하고 호스트를 다시 시작하면 진단이 꺼진다.
 
@@ -65,7 +65,7 @@ setup의 capabilities는 해당 서버 설정이 제공하는 입력 형식이�
 | Antigravity | moonmem launch agy로 새 프로젝트 세션을 연다. 세션 전용 ACP 구성은 해당 checkout에 한해 명시적 serve 바인딩도 사용 가능 | 기존 세션 인증 또는 승인 요청이 뜨면 건별로 확인한다. 임시 홈 실증을 전역 등록 성공으로 보지 않는다 |
 | Qwen Code | Windows에서 qwen.cmd mcp list로 설정을 확인하고 moonmem launch qwen으로 새 세션을 연다. 승인 위키의 주제를 자연어로 묻고 recall에 query만, read에 검색된 ids만 전달하는지 확인한다 | 선택 필드가 보이면 settings.json의 moonmem.args와 실행 중인 설치 경로를 [전환 절차](ROLLOUT.md)와 대조한다. 설치가 없으면 CLIENT_UNAVAILABLE로 판단한다. 쓰기 승인이 필요한 세션에서 일괄 trust를 켜지 않는다 |
 
-모든 호스트에서 stderr를 볼 수 없으면 [파일 모드](../../README.md)를 사용한다. 프로젝트/런처 환경이 서버로 전달되지 않으면 해당 프로젝트의 MCP 서버 환경에 MOONSHOT_MEMORY_TRACE=file을 명시하고 다시 연결한다. 프로세스가 시작된 다음 기존 환경 변수를 바꿔도 그 세션에는 적용되지 않는다.
+모든 호스트에서 stderr를 볼 수 없으면 [파일 모드](../COMMANDS.ko.md)를 사용한다. 프로젝트/런처 환경이 서버로 전달되지 않으면 해당 프로젝트의 MCP 서버 환경에 MOONSHOT_MEMORY_TRACE=file을 명시하고 다시 연결한다. 프로세스가 시작된 다음 기존 환경 변수를 바꿔도 그 세션에는 적용되지 않는다.
 
 계측은 기본으로 꺼져 있다. 활성화하면 MCP 실패의 failure에 다음 분류만 추가한다. 도구 응답과 바인딩 검증 조건은 유지한다.
 

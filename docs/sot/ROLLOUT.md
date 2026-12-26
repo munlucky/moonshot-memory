@@ -65,7 +65,7 @@ PATH에는 메모리 홈의 `bin` 하나만 넣는다. 그 안의 `moonmem`은 `
 & ./scripts/moonmem-path.ps1 -VersionRoot $version -Restore $pathPlan.digest
 ~~~
 
-위의 꺾쇠 부분은 실제 값으로 교체한다. 이후 변경한 설정 또는 PATH는 충돌로 보호한다. 이전 버전과 기억 데이터는 삭제하지 않는다. 개인 원격은 선택 사항이다. [공유 절차](../../README.md)에 따라 별도 checkout과 원격을 선택하며 자동 push는 없다.
+위의 꺾쇠 부분은 실제 값으로 교체한다. 이후 변경한 설정 또는 PATH는 충돌로 보호한다. 이전 버전과 기억 데이터는 삭제하지 않는다. 개인 원격은 선택 사항이다. [공유 절차](../COMMANDS.ko.md)에 따라 별도 checkout과 원격을 선택하며 자동 push는 없다.
 
 ### Qwen Code 설치 경로 전환
 

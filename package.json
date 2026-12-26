@@ -1,6 +1,25 @@
 {
   "name": "moonshot-memory",
   "version": "0.1.0",
+  "description": "Long-term memory for coding agents. Say it once, and Claude Code, Codex, Qwen Code and Antigravity know it in the next session. Local, automatic, nothing in your repository.",
+  "keywords": [
+    "memory",
+    "long-term-memory",
+    "agent-memory",
+    "claude-code",
+    "codex",
+    "qwen-code",
+    "antigravity",
+    "mcp",
+    "coding-agent",
+    "local-first"
+  ],
+  "homepage": "https://github.com/munlucky/moonshot-memory#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/munlucky/moonshot-memory.git"
+  },
+  "bugs": "https://github.com/munlucky/moonshot-memory/issues",
   "license": "MIT",
   "type": "module",
   "bin": { "moonmem": "dist/cli/main.js" },

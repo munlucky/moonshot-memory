@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { approve, pendingReviews, reject, review } from '../domain/knowledge.js'
 import { Fault, requireThat } from '../domain/records.js'
-import type { VerifiedKnowledge } from '../domain/session-extract.js'
+import { saysTheSame, type VerifiedKnowledge } from '../domain/session-extract.js'
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { home, inside, type Binding } from './bindings.js'
 import { withQuery } from './recall-index.js'
@@ -22,7 +22,8 @@ const FRESH_MS = 3 * 86400_000
 const ASK_MS = 14 * 86400_000
 type Applied = {wiki_id:string, proposal_id:string, text:string, before?:string, at:string, told:boolean, shown?:number}
 type Question = {proposal_id:string, asked:boolean, shown?:number}
-type State = {seen:Record<string,number>, applied:Applied[], questions?:Question[], provisional?:Provisional[], past?:Record<string,boolean>}
+type State = {seen:Record<string,number>, applied:Applied[], questions?:Question[], provisional?:Provisional[], past?:Record<string,boolean>,
+  quick?:string[], quick_wait?:string}
 
 const settings = () => join(home(),'auto.json')
 const folder = (b:Binding) => join(home(),'projects',b.project_id)
@@ -57,7 +58,7 @@ export function setAuto(on:boolean,changes:Partial<ReturnType<typeof autoSetting
   const next={...current,...changes,on}
   if (JSON.stringify(current)!==JSON.stringify(next)) save(settings(),next)
   return {auto:on,all_projects:next.all_projects,excluded:next.excluded,
-    applies_to:next.all_projects?'all projects':'all bound projects',sends:'each host sends its own new sessions to its own model, about once a day'}
+    applies_to:next.all_projects?'all projects':'all bound projects',sends:'each host sends its own new sessions to its own model, soon after they go quiet'}
 }
 function due(b:Binding) {
   if (!autoOn() || excludedFolder(b.root)) return false
@@ -83,7 +84,7 @@ export function startAuto(b:Binding, cli:string) {
   } catch { return false }
 }
 
-// The work card of a session is made soon after it goes quiet, by a process of its own.
+// The work card of a session is made soon after it goes quiet, by a process of its own. The same process learns from it.
 export function startCard(b:Binding, cli:string, ended=false) {
   try {
     if (process.env.NODE_TEST_CONTEXT || process.env.MOONSHOT_MEMORY_AUTO_CHILD || !autoOn() || excludedFolder(b.root)) return false
@@ -96,20 +97,14 @@ export function startCard(b:Binding, cli:string, ended=false) {
 // Applied without asking only when the user plainly said it, recently. A plain change of a rule counts too:
 // the old text is named in the notice, and undo brings it back.
 // A goal or plan belongs to one piece of work and goes stale with it. It must not become a standing rule.
-const WORK_GOAL = /목표|작업\s*계획|이번\s*작업|\bgoals?\b|\bobjective\b|\bthis (?:task|sprint|milestone)\b/i
+const WORK_GOAL = /목표|이번\s*작업|\bgoals?\b|\bobjective\b|\bthis (?:task|sprint|milestone)\b/i
+const WORK_PLAN = /작업\s*계획/
 
-// A real quote does not prove that the rule says the same. On 124 real extractions 92% share this much
-// with their quote, and one in 3,000 unrelated pairs does. The rest is asked, not dropped.
-const stems = (text:string) => new Set((text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
-  .flatMap(w=>/[가-힣]/.test(w) ? (w.length>1 ? [w.slice(0,2)] : []) : w.length>3 ? [w.slice(0,5)] : []))
-function saysTheSame({claim,evidence_quotes}:Pick<VerifiedKnowledge,'claim'|'evidence_quotes'>) {
-  const rule = [...stems(claim)], said = stems(evidence_quotes.join('\n'))
-  return rule.length>0 && rule.filter(w=>said.has(w)).length>=rule.length*0.4
-}
+const ofOneTask = (item:VerifiedKnowledge) => WORK_GOAL.test([item.claim,...item.evidence_quotes].join('\n'))
 
 export function certain(item:VerifiedKnowledge, now=Date.now()) {
   const age = now-Date.parse(item.source.at ?? '')
-  if (WORK_GOAL.test([item.claim,...item.evidence_quotes].join('\n')) || !saysTheSame(item)) return false
+  if (ofOneTask(item) || WORK_PLAN.test(item.claim+'\n'+item.evidence_quotes.join('\n')) || !saysTheSame(item)) return false
   return (item.type==='declared_rule' || (item.type==='correction' && !!item.replaces)) && age>=-3600_000 && age<=FRESH_MS
 }
 
@@ -121,9 +116,13 @@ function opposes(b:Binding, claim:string, replaces?:string) {
 // What cannot be taken back needs a rule the user confirmed. Temporary memory never gives permission.
 const PERMISSION = /push|푸시|deploy|배포|publish|게시|\bdelet|\bremov|삭제|제거|지운|지우|merge|머지|병합|결제|\bpay|without (?:asking|approval)|(?:묻지|승인|확인)\s*(?:없이|말|않)/i
 
-// A goal, a permission, a change of a rule and a wording the user did not say need an answer. Anything else may be used as temporary memory.
-const unclear = (b:Binding, item:VerifiedKnowledge) => !!item.replaces || !saysTheSame(item) || PERMISSION.test(item.claim) ||
-  WORK_GOAL.test([item.claim,...item.evidence_quotes].join('\n')) || opposes(b,item.claim)
+// In real use none of the first ten questions got an answer, so a question is only for what the user alone can settle: a change
+// of an approved rule and a permission. A goal reaches the next session in the work card, and a wording the user did not say
+// is not worth a question. Both are left out. Anything else is used as temporary memory.
+function unsure(b:Binding, item:VerifiedKnowledge): 'ask'|'use'|'leave' {
+  if (ofOneTask(item) || !saysTheSame(item)) return 'leave'
+  return item.replaces || PERMISSION.test(item.claim) || opposes(b,item.claim) ? 'ask' : 'use'
+}
 const until = () => new Date(Date.now()+PROVISIONAL_MS).toISOString()
 const forget = (b:Binding, s=state(b)) => idleProposals(b,new Set([...(s.questions ?? []).map(q=>q.proposal_id),
   ...(s.provisional ?? []).filter(i=>Date.parse(i.until)>Date.now()).map(i=>i.proposal_id)]))
@@ -168,7 +167,7 @@ function learnPast(b:Binding, host:ExtractHost, old:Set<string>, execHost?:HostE
   for (const pick of batches) {
     const res = runHostExtraction(b,{host,only:host,pick,past:true,forget:forget(b),maxSessions:pick.size,userOnly:true,taskId:AUTO_TASK,execHost})
     if (!res.ok) return [...runs,{host,ok:false,limit:res.limit,past:true}]
-    const kept = res.proposals.filter(({item})=>!unclear(b,item))
+    const kept = res.proposals.filter(({item})=>unsure(b,item)==='use')
       .map(({proposal_id,item})=>({proposal_id,said:item.source.at ?? new Date().toISOString(),until:until()}))
     const latest = state(b)
     save(file(b),{...latest,provisional:[...(latest.provisional ?? []),...kept].slice(-50)})
@@ -196,18 +195,87 @@ function relearn(b:Binding, ids:string[]) {
   for (const id of ids) {
     const n = events.get(id)
     if (!n) continue
-    const at = showSession(b,id,n-1,1).events[0]?.observed_at
+    const at = lastWord(b,id,n)
     if (at && Date.now()-Date.parse(at)<=ASK_MS) delete seen[id]
     else seen[id] = n
   }
   save(file(b),{...latest,seen})
 }
 
-async function loop(b:Binding, execHost?:HostExtractorFn) {
+function lockAuto(b:Binding) {
   const lock = join(folder(b),'auto-running')
   mkdirSync(folder(b),{recursive:true,mode:0o700})
   try { if (Date.now()-statSync(lock).mtimeMs>30*60_000) rmSync(lock,{recursive:true,force:true}) } catch { /* no lock */ }
-  try { mkdirSync(lock) } catch { return {ran:false,reason:'already running'} }
+  try { mkdirSync(lock); return () => rmSync(lock,{recursive:true,force:true}) } catch { return }
+}
+
+const lastWord = (b:Binding, id:string, events:number) => showSession(b,id,events-1,1).events[0]?.observed_at
+
+function learn(b:Binding, host:ExtractHost, pick:Set<string>, execHost?:HostExtractorFn): HostRun {
+  const handled: Record<string,number> = {}
+  const res = runHostExtraction(b,{host,only:host,seen:state(b).seen,handled,pick,forget:forget(b),maxSessions:20,userOnly:true,taskId:AUTO_TASK,execHost})
+  if (!res.ok) return {host,ok:false,limit:res.limit}
+  const applied: Applied[] = [], questions: Question[] = [], provisional: Provisional[] = []
+  let left = 0
+  for (const {proposal_id,item} of res.proposals) {
+    if (!certain(item) || opposes(b,item.claim,item.replaces)) {
+      const next = unsure(b,item)
+      if (next==='use') provisional.push({proposal_id,said:item.source.at ?? new Date().toISOString(),until:until()})
+      else if (next==='ask' && Date.now()-Date.parse(item.source.at ?? '')<=ASK_MS) questions.push({proposal_id,asked:false})
+      else left++
+      continue
+    }
+    withProject(b,p=>{
+      const r = review(p,proposal_id)
+      if (r.missing.length) return
+      const {wiki_id} = approve(p,proposal_id,r.digest)
+      applied.push({wiki_id,proposal_id,text:r.diff.after,...(r.diff.before && {before:r.diff.before}),at:new Date().toISOString(),told:false})
+    })
+  }
+  const latest = state(b)
+  save(file(b),{...latest,seen:{...latest.seen,...handled},applied:[...latest.applied,...applied].slice(-200),
+    questions:[...(latest.questions ?? []),...questions].slice(-50),
+    provisional:[...(latest.provisional ?? []),...provisional].slice(-50)})
+  return {host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,provisional:provisional.length,asked:questions.length,left,cost_usd:res.cost_usd}
+}
+
+// What the user said once must hold in the next session, not a day later. This reads only what is already stored and
+// recent enough to become a rule. The daily run collects and reads everything else.
+const QUICK_PER_DAY = 12
+export function learnNew(b:Binding, execHost?:HostExtractorFn) {
+  if (!autoOn() || excludedFolder(b.root)) return {ran:false,reason:'disabled'}
+  const now = Date.now(), before = state(b), quick = (before.quick ?? []).filter(at=>now-Date.parse(at)<86400_000)
+  if (quick.length>=QUICK_PER_DAY || (before.quick_wait && Date.parse(before.quick_wait)>now)) return {ran:false,reason:'enough for now'}
+  const unlock = lockAuto(b)
+  if (!unlock) return {ran:false,reason:'already running'}
+  const rest = (hours:number) => save(file(b),{...state(b),quick:[...quick,new Date(now).toISOString()],
+    quick_wait:hours ? new Date(now+hours*3600_000).toISOString() : undefined})
+  try {
+    const hosts: HostRun[] = []
+    for (const host of HOSTS) {
+      const {seen} = state(b)
+      const pick = new Set(sessionStatus(b).sessions.filter(r=>r.host===host && Number(r.events)>(seen[String(r.session_key)] ?? 0))
+        .filter(r=>now-Date.parse(lastWord(b,String(r.session_key),Number(r.events)) ?? '')<=FRESH_MS).map(r=>String(r.session_key)))
+      if (!pick.size) continue
+      const run = learn(b,host,pick,execHost)
+      if (!run.ok || run.sessions) hosts.push(run)
+    }
+    if (!hosts.length) return {ran:false,reason:'nothing new'}
+    const failed = hosts.find(h=>!h.ok)
+    rest(failed ? failed.limit ? 6 : 1 : 0)
+    logUsage(b.project_id,{type:'run',quick:true,hosts})
+    return {ran:true,hosts}
+  } catch (error) {
+    // The host may already have been paid for its answer, so the same error must not come back every five minutes.
+    rest(1)
+    logUsage(b.project_id,{type:'run',quick:true,hosts:[],error:error instanceof Fault ? error.code : 'STORE_ERROR'})
+    throw error
+  } finally { unlock() }
+}
+
+async function loop(b:Binding, execHost?:HostExtractorFn) {
+  const unlock = lockAuto(b)
+  if (!unlock) return {ran:false,reason:'already running'}
   try {
     // Collection has its own consent. Without it only stored sessions are used.
     let collected = false, stored:number|undefined, unread:string|undefined
@@ -228,7 +296,7 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
       const rows = sessionStatus(b).sessions.filter(r=>r.host===host)
       const unread = rows.filter(r=>Number(r.events)>(seen[String(r.session_key)] ?? 0))
       const old = new Set((past?.[host] ? unread : rows).map(r=>String(r.session_key)).filter(id=>{
-        const at = showSession(b,id,Number(rows.find(r=>r.session_key===id)!.events)-1,1).events[0]?.observed_at
+        const at = lastWord(b,id,Number(rows.find(r=>r.session_key===id)!.events))
         return !!at && Date.now()-Date.parse(at)>ASK_MS
       }))
       const pick = new Set(unread.map(r=>String(r.session_key)).filter(id=>!old.has(id)))
@@ -238,32 +306,11 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
         if (runs.some(r=>!r.ok)) continue
       }
       if (!pick.size) continue
-      const handled: Record<string,number> = {}
-      const res = runHostExtraction(b,{host,only:host,seen,handled,pick,forget:forget(b),maxSessions:20,userOnly:true,taskId:AUTO_TASK,execHost})
-      if (!res.ok) { hosts.push({host,ok:false,limit:res.limit}); continue }
-      const applied: Applied[] = [], questions: Question[] = [], provisional: Provisional[] = []
-      for (const {proposal_id,item} of res.proposals) {
-        if (!certain(item) || opposes(b,item.claim,item.replaces)) {
-          if (!unclear(b,item)) provisional.push({proposal_id,said:item.source.at ?? new Date().toISOString(),until:until()})
-          else if (Date.now()-Date.parse(item.source.at ?? '')<=ASK_MS) questions.push({proposal_id,asked:false})
-          continue
-        }
-        withProject(b,p=>{
-          const r = review(p,proposal_id)
-          if (r.missing.length) return
-          const {wiki_id} = approve(p,proposal_id,r.digest)
-          applied.push({wiki_id,proposal_id,text:r.diff.after,...(r.diff.before && {before:r.diff.before}),at:new Date().toISOString(),told:false})
-        })
-      }
-      const latest = state(b)
-      save(file(b),{...latest,seen:{...latest.seen,...handled},applied:[...latest.applied,...applied].slice(-200),
-        questions:[...(latest.questions ?? []),...questions].slice(-50),
-        provisional:[...(latest.provisional ?? []),...provisional].slice(-50)})
-      hosts.push({host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,provisional:provisional.length,asked:questions.length,cost_usd:res.cost_usd})
+      hosts.push(learn(b,host,pick,execHost))
     }
     logUsage(b.project_id,{type:'run',stored,hosts,...(unread && {error:unread})})
     return {ran:true,collected,hosts}
-  } finally { rmSync(lock,{recursive:true,force:true}) }
+  } finally { unlock() }
 }
 
 // An unattended run must not use up what is said only once. Claude Code marks such runs in its environment, and

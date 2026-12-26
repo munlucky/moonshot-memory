@@ -70,7 +70,7 @@ Output schema (JSON array):
 [
   {
     "type": "declared_rule" | "correction" | "choice" | "failure_fix" | "repeated_preference",
-    "claim": "Concise, self-contained project-wide rule/lesson preserving exact identifiers/symbols/values. Scope it to the domain/task type (e.g., 'CSV exports', 'TOML configs', 'phone formatters', 'project IDs'), NEVER to a specific temporary/example filename like tmp-*.js where it first appeared.",
+    "claim": "In the language of the quote (a Korean quote needs a Korean claim). Concise, self-contained project-wide rule/lesson preserving exact identifiers/symbols/values. Scope it to the domain/task type (e.g., 'CSV exports', 'TOML configs', 'phone formatters', 'project IDs'), NEVER to a specific temporary/example filename like tmp-*.js where it first appeared.",
     "reason": "Short reason from the user",
     "evidence_quotes": ["verbatim substring of the relevant sentence(s) from a [USER] turn, excluding any one-off sentence in the same turn (for repeated_preference, include >=2 quotes from >=2 different sessions)"],
     "session_ids": ["s1"],
@@ -100,6 +100,23 @@ export const aboutWork = (item: VerifiedKnowledge) => !item.replaces && !codeLik
   // A link names one session, file or skill of that time.
   !item.evidence_quotes.some(q => /:\/\/|\]\(/.test(q)) && (item.type === 'repeated_preference' ||
     ['declared_rule', 'correction'].includes(item.type) && item.evidence_quotes.some(q => LASTING.test(q)))
+
+// A real quote does not prove that the rule says the same. On 124 short extractions 92% share this much with their
+// quote, and one in 3,000 unrelated pairs does.
+const stems = (text: string) => new Set((text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+  .flatMap(w => /[가-힣]/.test(w) ? (w.length > 1 ? [w.slice(0, 2)] : []) : w.length > 3 ? [w.slice(0, 5)] : []))
+export function saysTheSame({ claim, evidence_quotes }: Pick<VerifiedKnowledge, 'claim' | 'evidence_quotes'>) {
+  const rule = [...stems(claim)], said = stems(evidence_quotes.join('\n'))
+  return rule.length > 0 && rule.filter(w => said.has(w)).length >= rule.length * 0.4
+}
+
+// The model may translate a rule or say more than the user did. Of 26 real proposals 14 shared too little with their quote
+// to be used. When the quote itself says that it holds from then on, it is the rule: nothing is closer to the user.
+export function inOwnWords(item: VerifiedKnowledge): VerifiedKnowledge {
+  if (saysTheSame(item)) return item
+  const said = item.evidence_quotes.join(' ').replace(/\s+/g, ' ').trim()
+  return said.length <= 300 && item.evidence_quotes.every(q => LASTING.test(q)) ? { ...item, claim: said } : item
+}
 
 export function serializeSessionsForExtraction(sessions: RawSession[], known: KnownKnowledge[] = []): string {
   const head = known.length

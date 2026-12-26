@@ -35,12 +35,17 @@ import {
 import { answer, autoNews, autoProvisional, reader, startAuto, startCard, undoAuto } from '../store/auto-loop.js'
 import { logUsage } from '../store/usage-log.js'
 import { autoCommand, hookBinding, pauseByUser } from './auto-project.js'
+import { commandHint, HELP, version } from './help.js'
 import { exportRules, refreshRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
 
 const isRecallMode = (arg:string) => ['--korean','--literal'].includes(arg.split('=',1)[0]!)
 const [cmd, ...args] = process.argv.slice(2)
+if (cmd===undefined || ['help','--help','-h','--version','-v','version'].includes(cmd)) {
+  console.log(cmd?.includes('v') ? version() : HELP)
+  process.exit(0)
+}
 const allowed: Record<string, string[]> = {
     install:['yes','dry-run'], uninstall:['yes','dry-run'],
     session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','target','root','dry-run','diagnose','summary','quiet'],
@@ -528,7 +533,7 @@ async function main() {
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     // Open work comes first, and rules get the room that is left.
-    const work = [who!=='nobody' && KEEP_GOALS,withQuery(binding,p=>openWork(p),trace)].filter(Boolean).join('\n\n')
+    const work = [who!=='nobody' && KEEP_GOALS,who!=='nobody' && commandHint(process.argv[1]!),withQuery(binding,p=>openWork(p),trace)].filter(Boolean).join('\n\n')
     const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
     const budget = limit === 'claude' || limit === 'codex' ? HOOK_LIMITS[limit] : Infinity
     const room = budget-Buffer.byteLength(work)

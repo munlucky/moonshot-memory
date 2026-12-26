@@ -7,6 +7,7 @@ import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { withQuery } from './recall-index.js'
 import {
   aboutWork,
+  inOwnWords,
   EXTRACT_SYSTEM_PROMPT,
   PAST_SYSTEM_PROMPT,
   serializeSessionsForExtraction,
@@ -183,7 +184,7 @@ export function verifyAndApplyExtracted(
   const sessions = loadStoredSessionsForExtraction(binding, opts)
   const known = knownKnowledge(binding, false, opts.forget)
   const said = new Set(known.map(k => normalizeClaim(k.text)))
-  const verified = verifyExtractedKnowledge(candidates, sessions, known).filter(item => !said.has(normalizeClaim(claimText(item))) && (!opts.past || aboutWork(item)))
+  const verified = verifyExtractedKnowledge(candidates, sessions, known).map(item => opts.userOnly ? inOwnWords(item) : item).filter(item => !said.has(normalizeClaim(claimText(item))) && (!opts.past || aboutWork(item)))
   const proposals: Array<{ proposal_id: string; claim: string; type: string; item: VerifiedKnowledge }> = []
 
   if (opts.apply && verified.length) {

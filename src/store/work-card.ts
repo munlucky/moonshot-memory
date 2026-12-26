@@ -45,6 +45,7 @@ Return ONLY one JSON object, no markdown fences:
 - Only what the transcript says. Never add your own ideas or advice, and never list something as open that was finished later.
 - A dead end needs a reason from the transcript. It is the most useful part: it keeps the next agent from repeating it.
 - When the user changed the goal, use the last one.
+- The agent also runs a memory tool that asks the user whether a rule is right, lists proposed memories for review and tells what it remembered. That is not part of the work: never put a rule that waits for an answer, a review of proposals or a "moonmem" command for them into any field.
 - Return {} when there is nothing to go on from: a question that was answered, a test, small talk.`
 
 const norm = (s:string) => s.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase()
@@ -56,6 +57,9 @@ const line = (v:unknown) => {
 }
 const list = (v:unknown, max:number) => (Array.isArray(v) ? v : []).map(line).filter(Boolean).slice(0,max)
 
+// A question of the memory that comes back as work would be asked for ever.
+const MEMORY_CHORE = /\bmoonmem (?:review|answer|undo)\b|memory_propose/
+
 // The goal and the decisions must be the user's own words. Everything else stays a report of the agent.
 export function readCard(text:string, said:string[]) {
   let raw
@@ -65,7 +69,8 @@ export function readCard(text:string, said:string[]) {
   const goal = line(raw?.goal)
   if (!goal || !grounded(raw.goal_quote)) return
   const each = (v:unknown):Record<string,unknown>[] => (Array.isArray(v) ? v : []).filter(x=>x && typeof x==='object')
-  const card = {goal,done:list(raw.done,3),next:list(raw.next,3),
+  const next = list(raw.next,9).filter(t=>!MEMORY_CHORE.test(t)).slice(0,3)
+  const card = {goal,done:list(raw.done,3),next,
     dead_ends:each(raw.dead_ends).map(d=>({what:line(d.what),why:line(d.why)})).filter(d=>d.what && d.why).slice(0,4),
     decided:each(raw.decided).filter(d=>grounded(d.quote)).map(d=>line(d.what)).filter(Boolean).slice(0,3)}
   return card.next.length || card.dead_ends.length || card.decided.length || card.done.length ? card : undefined

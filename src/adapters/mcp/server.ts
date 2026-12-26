@@ -47,6 +47,8 @@ function advertised(t: Tool): Tool {
   return {...t,inputSchema:{...plain,properties}}
 }
 
+const learning = () => { try { return autoOn() } catch { return false } }
+
 // Host roots arrive after initialize, so rules are stated only when this process was
 // started inside the bound folder. A binding ID kept in global settings must name that
 // same folder. Any doubt means no rules, never a failed start.
@@ -55,7 +57,7 @@ function startupRules(bindings: string[]) {
     const id = bindings[0] ?? (process.env.MOONSHOT_MEMORY_BINDING || undefined)
     const binding = current(!bindings.length && id===undefined)
     if (bindings.length>1 || (id!==undefined && id!==binding.binding_id)) return
-    return withQuery(binding,standingRules)
+    return withQuery(binding,p=>standingRules(p,!learning()))
   } catch { return }
 }
 

@@ -14,6 +14,7 @@ import {
 import { loadSyncState } from '../adapters/sessions/sync-state.js'
 import type { startSync as startSyncType } from '../adapters/sessions/sync.js'
 import type { scheduleSync as scheduleSyncType } from '../adapters/sessions/schedule.js'
+import { tr } from './language.js'
 
 // Exact 0616f38 output. Also used to restore upgrades without storing user text.
 const previous0616f38 = [
@@ -343,7 +344,8 @@ export function commit(changes:Change[]) {
   }
 }
 
-export const CODEX_APPROVAL = 'Codex는 승인한 훅만 실행합니다. Codex에서 /hooks를 열어 SessionStart 훅을 한 번 승인하세요.'
+export const CODEX_APPROVAL = tr('Codex는 승인한 훅만 실행합니다. Codex에서 /hooks를 열어 SessionStart 훅을 한 번 승인하세요.',
+  'Codex runs only hooks you approved. Open /hooks in Codex and approve the SessionStart hook once.')
 
 type SetupOptions={apply?:string,restore?:string,diagnose?:boolean,'dry-run'?:boolean}
 

@@ -2,10 +2,10 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { home } from './bindings.js'
 
-export type HostRun = {host:string, ok:boolean, limit?:boolean, sessions?:number, proposed?:number, applied?:number, provisional?:number, past?:boolean, asked?:number, cost_usd?:number}
+export type HostRun = {host:string, ok:boolean, limit?:boolean, sessions?:number, proposed?:number, applied?:number, provisional?:number, past?:boolean, asked?:number, left?:number, cost_usd?:number}
 export type Usage = {at:string} & (
   {type:'start', host:string} |
-  {type:'run', stored?:number, hosts:HostRun[], error?:string} |
+  {type:'run', stored?:number, quick?:true, hosts:HostRun[], error?:string} |
   {type:'card', host:string, ok:boolean, limit?:boolean, cost_usd?:number} |
   {type:'undo'|'yes'|'no', proposal_id:string})
 export type FieldNote = {at:string, project_id?:string, text:string}
