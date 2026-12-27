@@ -14,12 +14,13 @@ function closed(p: Project) {
   const ids = new Set<string>()
   for (const {record} of p.entries.values()) {
     if (record.kind !== 'closure') continue
-    let id: string | undefined = record.refs[0]!.dst
-    while (id && !ids.has(id)) {
-      const h: RecordV1 | undefined = p.lookup(id)?.record
-      if (h?.kind !== 'handoff' || h.task_id !== record.task_id) break
-      ids.add(id)
-      id = h.refs.find(r => r.relation === 'previous')?.dst
+    let ref:Handoff['refs'][number]|undefined = record.refs[0]
+    while (ref && !ids.has(ref.dst)) {
+      const entry = p.lookup(ref.dst)
+      const h:RecordV1|undefined = entry?.record
+      if (!ref.expected_digest || entry?.digest!==ref.expected_digest || h?.kind!=='handoff' || h.task_id!==record.task_id) break
+      ids.add(h.id)
+      ref = h.refs.find(r=>r.relation==='previous')
     }
   }
   return ids
@@ -29,7 +30,7 @@ export function heads(p: RecallView, task_id?: string, handoff_id?: string) {
   return p.db.prepare(`SELECT h.id FROM docs h
     WHERE h.kind='handoff' AND (? IS NULL OR h.task_id=?) AND (? IS NULL OR h.id=?)
     AND NOT EXISTS (SELECT 1 FROM refs r JOIN docs d ON d.id=r.src
-      WHERE r.dst=h.id AND (r.relation='previous' OR (r.relation='closes' AND d.task_id=h.task_id)))
+      WHERE r.dst=h.id AND d.task_id=h.task_id AND r.expected_digest=h.digest AND r.relation IN ('previous','closes'))
     ORDER BY h.recorded_at DESC,h.id`).all(task_id??null,task_id??null,handoff_id??null,handoff_id??null)
     .map(row=>p.lookup(String(row.id))?.record).filter((r):r is Handoff=>r?.kind==='handoff')
 }
@@ -114,9 +115,11 @@ function snapshotResult(p: RecallView, r: Snapshot) {
 function aim(p: RecallView, head: Handoff) {
   let goal = head.goal, plan = head.plan, at: Handoff|undefined = head
   for (let hops=0; at && (goal===undefined || plan===undefined) && hops<200; hops++) {
-    const previous: string|undefined = at.refs.find(r=>r.relation==='previous')?.dst
-    const record: RecordV1|undefined = previous===undefined ? undefined : p.lookup(previous)?.record
-    at = record?.kind==='handoff' ? record : undefined
+    const previous:Handoff['refs'][number]|undefined = at.refs.find(r=>r.relation==='previous')
+    if (!previous) break
+    const parent = p.lookup(previous.dst)
+    if (!parent || !previous.expected_digest || parent.digest!==previous.expected_digest || parent.record.kind!=='handoff' || parent.record.task_id!==head.task_id) break
+    at = parent.record
     goal ??= at?.goal
     plan ??= at?.plan
   }
