@@ -29,6 +29,7 @@ export function shared(r: RecordV1): asserts r is Shared {
     requireThat(r.source === 'check' && !r.watched.length && !r.environment_digest,'INVALID_PACKET')
     checkText(r.label)
   } else if (r.kind === 'handoff') {
+    requireThat(!('goal' in r) && !('plan' in r),'INVALID_PACKET')
     requireThat(/^share-[a-f0-9]{64}$/.test(r.request_id),'INVALID_PACKET')
     for (const text of [r.progress,r.next_action,...r.failed_attempts]) checkText(text)
   } else {
