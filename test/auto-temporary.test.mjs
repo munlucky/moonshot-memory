@@ -42,7 +42,7 @@ test('temporary memory has its own section after the rules, five items at most, 
   say('later',0,'Not that, I want purple links.')
   let known
   await run(transcript => { known = transcript; return [item('correction','Make purple links.','Not that, I want purple links.')] })
-  assert.ok(!known.split('[/ALREADY KNOWN]')[0].includes('purple') && known.split('[/ALREADY KNOWN]')[0].includes('amber'))
+  assert.ok(!known.split('[/ALREADY KNOWN]')[0].includes('purple') && !known.includes('amber'),'what the user took back is not sent again')
   assert.deepEqual(lines(hook()).map(([,l]) => l.split(' (')[0]),['Make purple links.'])
 })
 

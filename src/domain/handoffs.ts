@@ -110,6 +110,19 @@ function snapshotResult(p: RecallView, r: Snapshot) {
     checks:checks.slice(-12),truncated:checks.length>12}
 }
 
+// An update that repeats neither goal nor plan keeps the latest ones of the same task.
+function aim(p: RecallView, head: Handoff) {
+  let goal = head.goal, plan = head.plan, at: Handoff|undefined = head
+  for (let hops=0; at && (goal===undefined || plan===undefined) && hops<200; hops++) {
+    const previous: string|undefined = at.refs.find(r=>r.relation==='previous')?.dst
+    const record: RecordV1|undefined = previous===undefined ? undefined : p.lookup(previous)?.record
+    at = record?.kind==='handoff' ? record : undefined
+    goal ??= at?.goal
+    plan ??= at?.plan
+  }
+  return {goal,plan}
+}
+
 export function resume(p: RecallView, data: unknown, environment?: string) {
   const {task_id, handoff_id, run_id} = selection(data)
   const candidates = run_id ? [] : heads(p,task_id,handoff_id)
@@ -127,6 +140,8 @@ export function resume(p: RecallView, data: unknown, environment?: string) {
   const shown = tasks.length === 1 ? candidates.slice(0,12) : []
   const handoffs = shown.map(h => ({
     id:h.id, kind:h.kind, summary:h.summary, task_id:h.task_id, next_action:h.next_action,
+    // In full, however long: the start of a session shows only what fits.
+    ...(status === 'ready' && safeAll(aim(p,h))),
     failed_attempts:h.failed_attempts, recorded_at:h.recorded_at, review:'not_applicable',
     comparison:'not_applicable', reason:'작업 기록',
     source_ids:h.refs.filter(r => r.relation === 'evidence').map(r => r.dst)
@@ -165,34 +180,30 @@ const OPEN_WORK = 'Open work in this project, one block per task. When the user\
   'always comes first. Only the user changes a goal: when they do, save it with memory_handoff under the same task_id.'
 const RECENT_MS = 14*86400_000
 
-// Goals belong to a task, not to the project. An update that repeats neither goal nor plan keeps the
-// latest ones of the same task, and closing the task removes the block.
-export function openWork(p: RecallView, limit = 2500, now = Date.now()) {
+// Goals belong to a task, not to the project. Closing the task removes the block.
+// Qwen's memory_resume takes no arguments, so there the command reads one task.
+export function openWork(p: RecallView, limit = 2500, now = Date.now(), byCommand = false) {
+  const how = byCommand ? 'moonmem resume --task and the name after ##' : 'memory_resume and this task_id'
   const blocks: string[] = []
   const shown = new Set<string>()
+  let hidden = false
   let left = limit-Buffer.byteLength(OPEN_WORK)
   for (const head of heads(p)) {
     // Two unlinked updates of one task leave two heads. The newer one speaks for it.
     if (shown.has(head.task_id) || now-Date.parse(head.recorded_at)>RECENT_MS) continue
     shown.add(head.task_id)
-    let goal = head.goal, plan = head.plan, at: Handoff|undefined = head
-    for (let hops=0; at && (goal===undefined || plan===undefined) && hops<200; hops++) {
-      const previous: string|undefined = at.refs.find(r=>r.relation==='previous')?.dst
-      const record: RecordV1|undefined = previous===undefined ? undefined : p.lookup(previous)?.record
-      at = record?.kind==='handoff' ? record : undefined
-      goal ??= at?.goal
-      plan ??= at?.plan
-    }
+    const {goal,plan} = aim(p,head)
     if (goal===undefined) continue
-    const block = safeText([`## ${head.task_id} (${head.recorded_at.slice(0,10)})`,'Goal: '+goal,...(plan ?? []).map((step,i)=>`${i+1}. ${step}`),
-      'Next: '+head.next_action].join('\n'))
-    const size = Buffer.byteLength(block)+2
-    if (size>left || blocks.length===3) {
-      blocks.push('More open tasks are not shown. Find them with memory_resume.')
-      break
-    }
-    left -= size
+    if (blocks.length===3) { hidden = true; break }
+    const write = (steps:string[]) => safeText([`## ${head.task_id} (${head.recorded_at.slice(0,10)})`,'Goal: '+goal,...steps,'Next: '+head.next_action].join('\n'))
+    // A plan that does not fit is named, not cut: half a plan looks like a whole one. A long task must not hide the others.
+    const block = [write((plan ?? []).map((step,i)=>`${i+1}. ${step}`)),
+      ...(plan?.length ? [write([`Plan: ${plan.length} steps, not shown. Read them with ${how}.`])] : [])]
+      .find(text=>Buffer.byteLength(text)+2<=left)
+    if (!block) { hidden = true; continue }
+    left -= Buffer.byteLength(block)+2
     blocks.push(block)
   }
+  if (hidden) blocks.push('More open tasks are not shown. Find them with memory_resume.'+(byCommand ? ' Read one with: moonmem resume --task ID' : ''))
   return blocks.length ? [OPEN_WORK,...blocks].join('\n\n') : ''
 }

@@ -1,9 +1,9 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, type Binding } from '../../store/bindings.js'
-import { stage } from '../../store/files.js'
+import { replaceFile, stage } from '../../store/files.js'
 import type { IndexHealth } from '../../store/project.js'
 import {
   HISTORICAL_QUARANTINE_REASONS,
@@ -133,7 +133,7 @@ export function saveAlertWatermark(watermark: AlertWatermarkFile): AlertWatermar
   const stat = lstatSync(path, { throwIfNoEntry: false })
   requireThat(!stat || (stat.isFile() && stat.nlink === 1), 'INVALID_STORE', 4)
   const payload = JSON.stringify(validated) + '\n'
-  renameSync(stage(path, payload), path)
+  replaceFile(stage(path, payload), path)
   return validated
 }
 

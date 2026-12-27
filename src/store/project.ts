@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
 import { join, posix } from 'node:path'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
 import { type Context, sessionKey, Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
-import { stage } from './files.js'
+import { replaceFile, stage } from './files.js'
 import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, changedFolders, RecallDrift } from './recall-catalog.js'
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
@@ -411,7 +411,7 @@ export class Project {
     const path = join(this.root, pathOf(record))
     requireThat(!existsSync(path), 'CONFLICT', 3)
     const data = encode(record)
-    renameSync(stage(path, data), path)
+    replaceFile(stage(path, data), path)
     this.published = record.id
     const folder = folders[record.kind]
     this.marks?.set(folder,directoryMark(this.root,folder))

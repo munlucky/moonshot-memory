@@ -12,7 +12,7 @@ import { withQuery } from '../store/recall-index.js'
 import { readNotes, readUsage, type HostRun, type Usage } from '../store/usage-log.js'
 
 const DAY = 86400_000
-const sum = (runs:HostRun[], key:'sessions'|'applied'|'asked'|'cost_usd') => runs.reduce((n,r)=>n+(r[key] ?? 0),0)
+const sum = (runs:HostRun[], key:'sessions'|'applied'|'asked'|'left'|'cost_usd') => runs.reduce((n,r)=>n+(r[key] ?? 0),0)
 const attempt = <T>(read:()=>T) => { try { return read() } catch { return undefined } }
 
 const REASONS:Record<string,string> = {protected:tr('호스트가 가린 입력','hidden by the agent'),private:tr('비공개로 표시된 입력','marked private'),unclassified:tr('글이 없는 입력','without text'),
@@ -51,7 +51,7 @@ function project(binding:Binding, since:number, text:boolean) {
   return {project_id:binding.project_id,name:basename(binding.root),root:binding.root,excluded:excludedFolder(binding.root),
     said:words?.said ?? 0,readable:words?.readable ?? 0,by_agents:words?.by_agents ?? 0,unread,unread_items:words?.missing ?? [],uncollected,
     starts,runs:runs.length,failed,last_run:last,sessions_read:sum(hosts,'sessions'),applied:sum(hosts,'applied'),undone:undone.length,
-    provisional:status?.provisional.length ?? 0,cards:of('card').filter(c=>c.ok).length,asked:sum(hosts,'asked'),yes:of('yes').length,no:of('no').length,cost_usd:Number(sum(hosts,'cost_usd').toFixed(2)),
+    provisional:status?.provisional.length ?? 0,cards:of('card').filter(c=>c.ok).length,asked:sum(hosts,'asked'),left:sum(hosts,'left'),yes:of('yes').length,no:of('no').length,cost_usd:Number(sum(hosts,'cost_usd').toFixed(2)),
     rules:attempt(()=>withQuery(binding,p=>currentRules(p).rules.length)) ?? null,waiting:attempt(()=>withQuery(binding,pendingCount)) ?? 0,signals,
     ...(text && {provisional_text:status?.provisional.map(i=>`[${i.proposal_id.slice(0,8)}] ${i.text} (~${i.until.slice(0,10)})`) ?? [],applied_text:status?.applied.filter(a=>Date.parse(a.at)>=since).map(a=>a.text) ?? [],
       undone_text:attempt(()=>withProject(binding,p=>undone.flatMap(({proposal_id})=>{
@@ -72,8 +72,8 @@ export function autoReport({days,text}:{days?:string,text?:boolean}, json?:boole
   }
   const notes = readNotes().filter(n=>Date.parse(n.at)>=since)
     .map(n=>({...n,name:projects.find(p=>p.project_id===n.project_id)?.name}))
-  const total = (key:'said'|'readable'|'by_agents'|'applied'|'undone'|'provisional'|'cards'|'asked'|'yes'|'no'|'runs'|'failed'|'sessions_read') => projects.reduce((n,p)=>n+p[key],0)
-  const totals = {said:total('said'),readable:total('readable'),by_agents:total('by_agents'),applied:total('applied'),undone:total('undone'),provisional:total('provisional'),cards:total('cards'),asked:total('asked'),yes:total('yes'),no:total('no'),
+  const total = (key:'said'|'readable'|'by_agents'|'applied'|'undone'|'provisional'|'cards'|'asked'|'left'|'yes'|'no'|'runs'|'failed'|'sessions_read') => projects.reduce((n,p)=>n+p[key],0)
+  const totals = {said:total('said'),readable:total('readable'),by_agents:total('by_agents'),applied:total('applied'),undone:total('undone'),provisional:total('provisional'),cards:total('cards'),asked:total('asked'),left:total('left'),yes:total('yes'),no:total('no'),
     runs:total('runs'),failed:total('failed'),sessions_read:total('sessions_read'),
     active_days:new Set([...seen].flatMap(id=>readUsage(id).filter(e=>e.type==='start' && Date.parse(e.at)>=since).map(e=>e.at.slice(0,10)))).size}
   if (json) return {days:span,auto:on,all_projects,excluded,totals,notes,projects}
@@ -81,12 +81,12 @@ export function autoReport({days,text}:{days?:string,text?:boolean}, json?:boole
   const day = (at:string|null) => at ? new Date(at).toLocaleString('sv').slice(0,16) : ko ? '없음' : 'never'
   const head = ko ? [
     `최근 ${span}일 · 자동 학습 ${on ? '켜짐' : '꺼짐'} · ${all_projects ? '모든 프로젝트' : '직접 등록한 프로젝트'}${excluded.length ? ` · 제외 ${excluded.length}곳` : ''}`,
-    `자동 적용 ${totals.applied}건 중 되돌림 ${totals.undone}건 · 임시 기억 ${totals.provisional}건 · 작업 카드 ${totals.cards}번 · 질문 ${totals.asked}건 (예 ${totals.yes}, 아니오 ${totals.no}) · 사용한 날 ${totals.active_days}일`,
+    `자동 적용 ${totals.applied}건 중 되돌림 ${totals.undone}건 · 임시 기억 ${totals.provisional}건 · 작업 카드 ${totals.cards}번 · 질문 ${totals.asked}건 (예 ${totals.yes}, 아니오 ${totals.no}) · 쓰지 않은 후보 ${totals.left}건 · 사용한 날 ${totals.active_days}일`,
     `읽을 수 있는 내 말 ${percent(totals.readable,totals.said)}% (${totals.said}개 중 ${totals.readable}개) · 에이전트가 쓴 입력 ${totals.by_agents}개는 배우지 않음`,
     `자동 실행 ${totals.runs}번, 실패 ${totals.failed}건 · 읽은 세션 ${totals.sessions_read}개`
   ] : [
     `Last ${span} days · learning ${on ? 'on' : 'off'} · ${all_projects ? 'all projects' : 'registered projects'}${excluded.length ? ` · ${excluded.length} left out` : ''}`,
-    `Rules learned ${totals.applied}, undone ${totals.undone} · temporary ${totals.provisional} · work cards ${totals.cards} · questions ${totals.asked} (yes ${totals.yes}, no ${totals.no}) · days in use ${totals.active_days}`,
+    `Rules learned ${totals.applied}, undone ${totals.undone} · temporary ${totals.provisional} · work cards ${totals.cards} · questions ${totals.asked} (yes ${totals.yes}, no ${totals.no}) · left out ${totals.left} · days in use ${totals.active_days}`,
     `Your words that can be read ${percent(totals.readable,totals.said)}% (${totals.readable} of ${totals.said}) · ${totals.by_agents} prompts written by agents are not learned from`,
     `Runs ${totals.runs}, failed ${totals.failed} · sessions read ${totals.sessions_read}`
   ]
@@ -94,8 +94,8 @@ export function autoReport({days,text}:{days?:string,text?:boolean}, json?:boole
   return [
     ...head,
     ...active.flatMap(p=>['',ko ? `${p.name} · 규칙 ${p.rules ?? '확인 불가'}개 · 세션 시작 ${where(p)}` : `${p.name} · rules ${p.rules ?? 'unknown'} · session starts ${where(p)}`,
-      ko ? `  적용 ${p.applied}, 되돌림 ${p.undone}, 임시 ${p.provisional}, 카드 ${p.cards}, 질문 ${p.asked} · 하루 한 번 실행 ${day(p.last_run)}`
-        : `  learned ${p.applied}, undone ${p.undone}, temporary ${p.provisional}, cards ${p.cards}, questions ${p.asked} · last daily run ${day(p.last_run)}`,
+      ko ? `  적용 ${p.applied}, 되돌림 ${p.undone}, 임시 ${p.provisional}, 카드 ${p.cards}, 질문 ${p.asked}, 쓰지 않음 ${p.left} · 하루 한 번 실행 ${day(p.last_run)}`
+        : `  learned ${p.applied}, undone ${p.undone}, temporary ${p.provisional}, cards ${p.cards}, questions ${p.asked}, left out ${p.left} · last daily run ${day(p.last_run)}`,
       ...(p.said ? [ko ? `  읽을 수 있는 내 말 ${percent(p.readable,p.said)}% (${p.said}개 중 ${p.readable}개)` : `  your words that can be read ${percent(p.readable,p.said)}% (${p.readable} of ${p.said})`] : []),
       ...(text ? Object.entries(p.uncollected).map(([reason,n])=>(ko ? `  저장하지 못한 대화 파일 ${n}개: ` : `  conversation files not stored, ${n}: `)+(LEFT_OUT[reason] ?? reason)) : []),
       ...(text ? p.unread_items.map(m=>`  ${ko ? '못 읽음' : 'not readable'}: ${m.at.slice(0,10)} ${m.host} ${REASONS[m.reason] ?? m.reason} · moonmem session show ${m.session_key} --from ${m.seq}`) : []),

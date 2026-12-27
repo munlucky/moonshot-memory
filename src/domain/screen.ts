@@ -17,12 +17,42 @@ const CARD = /(?<![\w.-])(?:\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}|[3-6]\d{14,15})(?![
 const HOME = /(?<=(?:\b[A-Z]:[\\/]{1,2}|(?<![\w.])\/(?:[a-z]\/)?)(?:users|home)[\\/]{1,2})(?!public\b|default\b|runner\b|name\b|you\b|user\b)[^\\/\s"'`<>|:*?()[\]]+/gi
 const BEARER = /(?<=\bBearer\s+)[\w.~+/=-]{12,}/gi
 const URL_LOGIN = /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(?=@)/gi
-const PASSWORD = /(?:password|passwd|passphrase|\bpwd|비밀번호|패스워드|비번|암호)["'`]?(?:\s*[:=]\s*|\s*(?:는|은|가|이|is)\s+)["'`]?([^\s"'`,;]{4,})/gi
+const PASSWORD_WORD = /(?:password|passwd|passphrase|\bpwd|비밀번호|패스워드|비번|암호)["'`]?/.source
+const PASSWORD_NAME = PASSWORD_WORD+/(?:\s*[:=]\s*|\s*(?:는|은|가|이|is)\s+)/.source
+// Quotes say where a value ends, so all of it goes, spaces and Korean included. An open quote ends with its line.
+const QUOTED_PASSWORD = new RegExp(PASSWORD_NAME+/(["'`])((?:\\[^\n]|(?!\1)[^\\\n])+)/.source,'gi')
+const PASSWORD = new RegExp(PASSWORD_NAME+/([^\s"'`,;]{4,})/.source,'gi')
 const TOKEN = /(?:secret|token|api[ _-]?key|access[ _-]?key|credential|토큰|인증키|시크릿)[\w-]*["'`]?\s*(?:[:=]|는|은|is)\s*["'`]?([\w.~+/=-]{12,})/gi
 const RUN = /(?<![\w+/=-])[A-Za-z0-9+/_=-]{32,}(?![\w+/=-])/g
 
 // A reference, type or placeholder in code is not the value itself.
 const CODE = /^(?:process\.|import\.|os\.|env[.[]|\$|<|\{|\[|\*+$|x{4,}$|\.{3}|(?:string|number|boolean|null|undefined|none|true|false|required|optional|text|varchar)\b)|[(){}]|=>/i
+// A password may hold and even begin with brackets, so the whole of it must have the shape of code: something in brackets
+// with nothing, a method or an arrow behind it, a variable, a type or a call. A space may have cut its end off.
+const BRACKETS = /^\$?[<{[(][^>})\]]*(?:[>})\]]+(?:;|=>.*|\.[a-z]\w*\(.*)?)?$/
+const REFERENCE = /^(?:(?:process|import|os)\.[\w.[\]]*|env[.[][\w.[\]]*|\$\w[\w.:]*|[>=].*|\*+|x{4,}|\.{3}[\w.]*|(?:string|number|boolean|null|undefined|none|true|false|required|optional|text|varchar)(?:[|?<([{].*|\.)?)[)};\]]*$/i
+const CALL = /^[A-Za-z_$][\w$.]*\((?:[^)]*|.*[)\]};]+)$/
+const code = (v:string) => BRACKETS.test(v) || !/[가-힣]/.test(v) && (REFERENCE.test(v) || CALL.test(v))
+// Inside quotes only the whole text can be a reference or a placeholder. A password may hold any sign.
+const PLACEHOLDER = /^\s*(?:(?:process\.env|import\.meta\.env|os\.environ|env)[.[][\w.'"\]]+|\$\w+|\$?\{[^}]*\}|\$?\{\{[^}]*\}\}|\$\([^)]*\)|<[^>]*>|\[[^\]]*\]|[*•]+|\.{3}|x{4,}|string|number|boolean|null|undefined|none|true|false|required|optional|text|varchar)?\s*$/i
+const LENGTH_RULE = /^(?:[가-힣]+|\d{1,3}[~-])?\d{1,3}(?:자|글자|자리|개|번|회|일|분|시간)(?:이상|이하|이내|넘게|까지|마다|씩|으로|로|는|은|가|이|의|만|야|여야|해야|입니다|이에요|예요)*$/
+// What follows "비밀번호는" is mostly a sentence about passwords. The next word is the value when the sentence says that it is,
+// or when nothing follows it. Take the whole word first, whatever signs it mixes, and then take the ending off.
+const NAMED = new RegExp(PASSWORD_WORD+/(\s*[:=]\s*|\s*(?:는|은|가|이|is)\s+)([^\s"'`,;]+)/.source,'gi')
+const IS = '(?:입니다|이에요|예요|에요|이야|야|이다|임|이고)', SET = '(?:해|하자|설정|바꿔|변경|지정|써|쓰)'
+const ENDING = new RegExp(`(?:${IS}|으?로${SET}\\S*)$`), LEADS_ON = new RegExp(`^[^\\S\\n]?${IS}(?=[\\s.,!?~]|$)`), SETS = new RegExp(`^[^\\S\\n]+${SET}`)
+// "비밀번호가 틀렸어." tells what happened.
+const PREDICATE = /(?:[다어아요해줘네지래까음됨함돼마자고면서게죠]|\))$/
+function named(text:string, m:RegExpExecArray|RegExpMatchArray) {
+  const word = m[2]!.replace(/[.)\]}!?~]+$/,''), rest = text.slice(m.index!+m[0].length), given = /[:=]/.exec(m[1]!)?.[0]
+  const korean = /[가-힣]/, last = /^[^\S\n]*(?:[^\s가-힣]|\n|$)/.test(rest)
+  if (given) return korean.test(word) && (given==='=' || last) ? m[2]! : ''
+  if (ENDING.test(word)) return word.replace(ENDING,'')
+  if (LEADS_ON.test(rest)) return m[2]!
+  if (/로$/.test(word) && SETS.test(rest)) return word.replace(/으?로$/,'')
+  return korean.test(word) && last && !PREDICATE.test(word) ? word : ''
+}
+const POLICY = /^(?:bcrypt|scrypt|argon2\w*|sha-?\d*|md5|hash\w*|env|\.env|required|optional|null|절대|항상|반드시|꼭|아직|매번|모두|따로|다시|바로|그냥|지금|나중에|필수|선택|암호|해시|평문|공개|보안|기밀|민감|중요|동일|다르|다른|최소|최대|영문|한글|숫자|문자|길이|글자|자리|이상|이하|없|있|변경|입력|저장|금지|표시|가림|가려|마스킹|환경|변수|설정|기본|임시|랜덤|무작위|난수|자동|생성|관리|별도|직접|필요|문제|오류|에러|버그|틀|맞|실패|만료|노출|확인|사용|제외|삭제|로그|서버|파일|토큰|시크릿|규칙|정책|항목|필드|칸|대상|그대로|예시|빈\s*값|비워|이유|원인|핵심|전부|값|용|된|한|할|하|되|적|형|화|만|이|그|의|은|는|을|를|시|후|전|때|중|해|서|지|음|다|고)+$/i
 const mixed = (v:string) => /[A-Za-z]/.test(v) && /\d/.test(v)
 const luhn = (v:string) => [...v.replace(/\D/g,'')].reverse()
   .reduce((n,d,i)=>{ const x = Number(d)*(i%2 ? 2 : 1); return n+(x>9 ? x-9 : x) },0)%10===0
@@ -53,7 +83,17 @@ function find(text:string) {
   all(KEY,'key','credential')
   all(BEARER,'key','credential',v=>!CODE.test(v))
   all(URL_LOGIN,'password','credential',v=>!CODE.test(v))
-  labelled(PASSWORD,'password',(v,whole)=>/^[\x21-\x7e]+$/.test(v) && (/[:=]/.test(whole.slice(0,-v.length)) || /\d/.test(v)))
+  for (const m of text.matchAll(QUOTED_PASSWORD)) if (!PLACEHOLDER.test(m[2]!)) add('password','credential',m.index+m[0].length-m[2]!.length,m[2]!)
+  // Without quotes a Korean ending cannot be told from the value, so it goes too.
+  for (const m of text.matchAll(PASSWORD)) {
+    const value = m[1]!.replace(/[.)\]}?]+$/,''), given = /[:=]/.test(m[0].slice(0,-m[1]!.length))
+    if (value.length>=4 && !code(m[1]!) && (given || /\d/.test(value)) && !LENGTH_RULE.test(value))
+      add('password','credential',m.index+m[0].length-m[1]!.length,value)
+  }
+  for (const m of text.matchAll(NAMED)) {
+    const value = named(text,m)
+    if (value.length>=2 && !code(value) && !POLICY.test(value) && !LENGTH_RULE.test(value)) add('password','credential',m.index+m[0].length-m[2]!.length,value)
+  }
   labelled(TOKEN,'key',v=>mixed(v) && !/^[\w-]+(?:[./][\w-]+)+$/.test(v))
   all(RUN,'key','credential',random)
   all(EMAIL,'email','personal')
@@ -94,3 +134,8 @@ export function screen(input:string):{body:string, masks:Mask[]} {
   }
   return {body:body+text.slice(end),masks:hits.map(({type,start,end})=>({type,start,end}))}
 }
+
+// A text screened by an earlier release and the same text screened now differ only in how much of a password is gone.
+const PASSWORD_MARK = /\[(?:비밀번호|password) \d+\][^\s"'`,;]*/g
+export const sameButPasswords = (stored:string, now:string) =>
+  safeText(stored).replace(PASSWORD_MARK,'[*]')===now.replace(PASSWORD_MARK,'[*]')

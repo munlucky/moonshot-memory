@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inputDigest } from '../domain/records.js'
-import { normalizeClaim, propose } from '../domain/knowledge.js'
+import { claimTokens, normalizeClaim, propose } from '../domain/knowledge.js'
+import { flips } from '../domain/polarity.js'
+import { safeText } from '../domain/screen.js'
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { withQuery } from './recall-index.js'
 import {
@@ -17,9 +19,10 @@ import {
   type VerifiedKnowledge
 } from '../domain/session-extract.js'
 import { home, type Binding } from './bindings.js'
-import { stage } from './files.js'
+import { replaceFile, stage } from './files.js'
 import type { Note } from '../domain/records.js'
 import { withProject } from './project.js'
+import { loadRejectedIds } from './rejected.js'
 import { sessionStatus, showSession } from './sessions.js'
 
 export type ExtractHost = 'claude' | 'codex'
@@ -79,7 +82,7 @@ export function installLauncher(cliPath: string): void {
   for (const [path, text] of [...Object.entries(COMMANDS).map(([name, text]) => [join(bin, name), text] as const), [file, LAUNCHER], [join(home(), 'release.json'), JSON.stringify({ cli: cliPath }) + '\n']] as const) {
     let now = ''
     try { now = readFileSync(path, 'utf8') } catch { /* first use */ }
-    if (now !== text) renameSync(stage(path, text), path)
+    if (now !== text) replaceFile(stage(path, text), path)
     if (path.endsWith('moonmem')) chmodSync(path, 0o700)
   }
 }
@@ -129,8 +132,10 @@ export function loadStoredSessionsForExtraction(
       page.events.forEach((e, i) => {
         if (e.masking !== 'clear' && e.masking !== 'masked') return
         if (!e.body) return
+        // An earlier release may have stored a value that is found today.
+        const body = safeText(e.body)
         const role = e.role === 'user' ? 'user' : e.role === 'assistant' ? 'assistant' : 'tool'
-        events.push({ role, seq: from + i, at: e.observed_at, body: role !== 'user' ? e.body.slice(0, maxAssistantChars) : opts.past ? ends(e.body) : e.body })
+        events.push({ role, seq: from + i, at: e.observed_at, body: role !== 'user' ? body.slice(0, maxAssistantChars) : opts.past ? ends(body) : body })
       })
       from += page.events.length
       if (!page.more || page.events.length === 0) break
@@ -144,13 +149,44 @@ export function loadStoredSessionsForExtraction(
 
 // Approved user rules can be replaced by ID. Everything else already proposed, waiting or
 // rejected is listed without one, so a second run neither repeats nor revives it.
-export function knownKnowledge(binding: Binding, userOnly = false, forget?: Set<string>): KnownKnowledge[] {
+// Hidden items are compared here and never sent: what the user took back, and what waits from the sessions of another host.
+type Known = KnownKnowledge & { hidden?: true }
+export function knownKnowledge(binding: Binding, userOnly = false, forget?: Set<string>, host?: string): Known[] {
   const approved = withQuery(binding, p => currentRules(p).rules)
   const texts = new Set(approved.map(r => normalizeClaim(r.text)))
+  const rejected = loadRejectedIds(join(home(), 'projects', binding.project_id), binding.project_id)
   const other = withProject(binding, p => [...p.entries.values()].flatMap(({ record }) =>
     record.kind === 'note' && !forget?.has(record.id) && (!userOnly || record.task_id === AUTO_TASK) && !texts.has(normalizeClaim(record.claim)) ? [record] : []))
-    .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at)).slice(-100)
-  return [...approved, ...other.map(r => ({ text: normalizeClaim(r.claim) }))]
+    .sort((a, b) => a.recorded_at.localeCompare(b.recorded_at))
+  return [...approved, ...other.map(r => ({ text: normalizeClaim(r.claim),
+    ...((rejected.has(r.id) || host && r.event?.host !== host) && { hidden: true as const }) }))]
+}
+const sendable = (known: Known[]) => {
+  const open = known.filter(k => !k.hidden)
+  return [...open.filter(k => k.id), ...open.filter(k => !k.id).slice(-100)]
+}
+
+// The model is not told about hidden items, so it may bring one back in other words.
+const QUOTE = / \((?:user said|사용자 원문): "([^]*)"\)$/
+// A port, a path or a name in code decides what a rule says. Another value is another rule, however alike the words are.
+const values = (text: string) => (text.toLowerCase().match(/[\w.:/\\@-]*[\d_/\\@][\w.:/\\@-]*/g) ?? []).map(v => v.replace(/[.:]+$/, ''))
+// In the same order: "dev into main" is not "main into dev".
+const within = (a: Iterable<string>, b: Iterable<string>) => {
+  const rest = [...a]
+  for (const w of b) if (w === rest[0]) rest.shift()
+  return !rest.length
+}
+export function repeats(item: VerifiedKnowledge, stored: string): 'same' | 'unsure' | 'other' {
+  const text = stored.replace(/ \((?:user said|사용자 원문|reason|이유): [^]*\)$/, '')
+  if (flips(item.claim, text) || flips(text, item.claim)) return 'other'
+  const now = values(item.claim), then = values(text)
+  if ([...now].sort().join('\n') !== [...then].sort().join('\n')) return 'other'
+  const a = claimTokens(item.claim), b = claimTokens(text), shared = [...a].filter(w => b.has(w)).length
+  const alike = shared / (a.size + b.size - shared || 1), quote = normalizeClaim(item.evidence_quotes[0] ?? '')
+  // One sentence can hold two rules, so the same quote alone is not enough.
+  if (alike < 0.6 && !(alike >= 0.3 && quote.length >= 6 && (normalizeClaim(QUOTE.exec(stored)?.[1] ?? '') === quote || text.includes(quote)))) return 'other'
+  // Words added or dropped leave the same rule. A word in place of another may name another thing.
+  return within(now, then) && (within(a, b) || within(b, a)) ? 'same' : 'unsure'
 }
 
 export function serializeStoredSessions(binding: Binding, opts: ExtractBridgeOptions = {}) {
@@ -158,7 +194,7 @@ export function serializeStoredSessions(binding: Binding, opts: ExtractBridgeOpt
   return {
     sessions: sessions.length,
     prompt: EXTRACT_SYSTEM_PROMPT,
-    transcript: serializeSessionsForExtraction(sessions, knownKnowledge(binding))
+    transcript: serializeSessionsForExtraction(sessions, sendable(knownKnowledge(binding)))
   }
 }
 
@@ -182,9 +218,13 @@ export function verifyAndApplyExtracted(
   proposals: Array<{ proposal_id: string; claim: string; type: string; item: VerifiedKnowledge }>
 } {
   const sessions = loadStoredSessionsForExtraction(binding, opts)
-  const known = knownKnowledge(binding, false, opts.forget)
-  const said = new Set(known.map(k => normalizeClaim(k.text)))
-  const verified = verifyExtractedKnowledge(candidates, sessions, known).map(item => opts.userOnly ? inOwnWords(item) : item).filter(item => !said.has(normalizeClaim(claimText(item))) && (!opts.past || aboutWork(item)))
+  const known = knownKnowledge(binding, false, opts.forget, opts.only)
+  const said = new Set(known.map(k => normalizeClaim(k.text))), hidden = known.filter(k => k.hidden)
+  const verified = verifyExtractedKnowledge(candidates, sessions, known).map(item => opts.userOnly ? inOwnWords(item) : item)
+    .filter(item => !said.has(normalizeClaim(claimText(item))) && (!opts.past || aboutWork(item))).flatMap(item => {
+      const like = hidden.map(k => repeats(item, k.text))
+      return like.includes('same') ? [] : [like.includes('unsure') ? { ...item, resembles: true as const } : item]
+    })
   const proposals: Array<{ proposal_id: string; claim: string; type: string; item: VerifiedKnowledge }> = []
 
   if (opts.apply && verified.length) {
@@ -212,14 +252,15 @@ export function verifyAndApplyExtracted(
   return { sessions: sessions.length, verified, proposals }
 }
 
-function parseJsonArray(text: string): unknown[] {
-  const m = text.match(/\[[\s\S]*\]/)
-  if (!m) return []
-  try {
-    const parsed = JSON.parse(m[0])
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
+// Nothing found is an empty array. An answer that is cut off or is no array is a failure, and the sessions stay unread.
+function parseJsonArray(text: string): unknown[] | undefined {
+  const fence = /^```(?:json)?[ \t]*\r?\n([^]*?)\r?\n```[ \t]*$/m.exec(text)?.[1]
+  // Words around the list are fine. A list inside an object is not the answer, and "[1]" in a sentence is no list.
+  // The whole answer comes first: a rule about Markdown can hold a fence of its own.
+  for (const part of [text, fence, /^[^{[]*(\[[^]*\])/.exec(text)?.[1]]) {
+    let parsed: unknown
+    try { parsed = JSON.parse(part ?? '') } catch { continue }
+    return Array.isArray(parsed) && parsed.every(item => item && typeof item === 'object' && !Array.isArray(item)) ? parsed : undefined
   }
 }
 
@@ -301,17 +342,17 @@ export function runHostExtraction(
     return { host, ok: true, limit: false, sessions: 0, verified: [] as VerifiedKnowledge[], proposals: [] as ReturnType<typeof verifyAndApplyExtracted>['proposals'], cost_usd: 0 }
   }
   const sent = opts.userOnly ? sessions.map(s => ({ ...s, events: s.events.filter(e => e.role === 'user') })) : sessions
-  const transcript = serializeSessionsForExtraction(sent, knownKnowledge(binding, opts.userOnly, opts.forget))
+  const transcript = serializeSessionsForExtraction(sent, sendable(knownKnowledge(binding, opts.userOnly, opts.forget, opts.only)))
   const runner = opts.execHost ?? defaultExecHost
   const execRes = runner(host, opts.past ? PAST_SYSTEM_PROMPT : EXTRACT_SYSTEM_PROMPT, transcript, binding.root)
-  if (!execRes.ok) {
+  const candidates = execRes.ok ? parseJsonArray(execRes.text) : undefined
+  if (!candidates) {
     return {
       host, ok: false, limit: execRes.limit, sessions: sessions.length,
       verified: [] as VerifiedKnowledge[], proposals: [] as ReturnType<typeof verifyAndApplyExtracted>['proposals'],
-      cost_usd: execRes.cost_usd, reason: execRes.reason
+      cost_usd: execRes.cost_usd, reason: execRes.ok ? 'INVALID_RESPONSE' : execRes.reason
     }
   }
-  const candidates = parseJsonArray(execRes.text)
   const applied = verifyAndApplyExtracted(binding, candidates, { ...opts, apply: opts.apply ?? true })
   return {
     host, ok: true, limit: false,

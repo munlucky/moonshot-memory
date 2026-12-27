@@ -3,11 +3,11 @@ import { normalizeClaim } from '../domain/knowledge.js'
 import type { Wiki } from '../domain/records.js'
 import { safeText } from '../domain/screen.js'
 import { appendPersonal, everywhere } from '../store/everywhere.js'
-import { home } from '../store/bindings.js'
-import type { RecallView } from '../store/recall-index.js'
+import { home, type Binding } from '../store/bindings.js'
+import { withQuery, type RecallView } from '../store/recall-index.js'
 import { loadRejectedIds } from '../store/rejected.js'
 import { createHash } from 'node:crypto'
-import { RULES_FILE, RULES_FILE_LIMIT, ruleFile } from './rule-file.js'
+import { refreshRules, RULES_FILE, RULES_FILE_LIMIT, ruleFile } from './rule-file.js'
 
 // Measured 2026-12-22. Claude Code cuts server instructions and tool descriptions near
 // 4,096 characters. Codex cuts instructions near 250 and shows a loaded tool's description whole.
@@ -274,4 +274,10 @@ export function supersededCopies(p:RecallView, hits:{id:string}[]) {
     if (link && copy.recorded_at<link.at && !again(text,link.at)) found.set(copy.id,link.now)
   }
   return found
+}
+
+// The current rules changed, so a block the user applied earlier follows. One the user edited stays and is reported.
+export function refreshed(binding: Binding) {
+  const rule_files = refreshRules(binding.root,()=>withQuery(binding,ruleBlock))
+  return rule_files.length ? {rule_files} : undefined
 }

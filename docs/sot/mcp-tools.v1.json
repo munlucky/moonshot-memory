@@ -59,6 +59,12 @@
                 "next_action": {
                   "type": "string"
                 },
+                "goal": {"type":"string","minLength":1,"maxLength":1600},
+                "plan": {
+                  "type": "array",
+                  "items": {"type":"string","minLength":1,"maxLength":400},
+                  "maxItems": 12
+                },
                 "recorded_at": {"type":"string","minLength":1,"maxLength":128},
                 "observed": {
                   "type": "string",

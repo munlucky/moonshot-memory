@@ -70,7 +70,7 @@ test('the report counts what was applied, undone and answered in every project, 
   await runAuto(binding,() => ({ok:false,limit:true,text:'',cost_usd:0,reason:'limit'}))
   assert.equal(cli('auto','note','It forgot my port.').project_id,binding.project_id)
   const {totals,projects,notes} = cli('auto','report')
-  assert.deepEqual(totals,{said:4,readable:4,by_agents:0,applied:2,undone:1,provisional:0,cards:0,asked:1,yes:1,no:0,runs:2,failed:1,sessions_read:3,active_days:1})
+  assert.deepEqual(totals,{said:4,readable:4,by_agents:0,applied:2,undone:1,provisional:0,cards:0,asked:1,left:0,yes:1,no:0,runs:2,failed:1,sessions_read:3,active_days:1})
   assert.deepEqual([projects.length,projects[0].starts,projects[0].rules,notes[0].text],[1,{claude:1},2,'It forgot my port.'])
   assert.equal(projects[0].signals.length,2)
   setup.extra = {MOONMEM_LANG:'ko'}

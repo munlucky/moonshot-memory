@@ -3,10 +3,16 @@ import { dirname, join, relative } from 'node:path'
 import { onboardingRoots, writeScopeManifest } from '../adapters/sessions/onboarding-scope.js'
 import { enableSync, loadSyncState, pauseSync, saveSyncState } from '../adapters/sessions/sync-state.js'
 import { Fault, requireThat } from '../domain/records.js'
-import { addNote } from '../store/usage-log.js'
+import { addNote, type HostRun } from '../store/usage-log.js'
+import { refreshed } from '../retrieval/standing-rules.js'
 import { autoReport } from './auto-report.js'
 import { autoSettings, autoStatus, excludedFolder, learnNew, runAuto, setAuto } from '../store/auto-loop.js'
 import { bind, boundRoots, current, forServer, normalizeAttributionPath, type Binding } from '../store/bindings.js'
+
+// What was learned without asking also changes the rules in a file the user exported.
+function follow<T extends {hosts?:HostRun[]}>(binding:Binding, result:T) {
+  return result.hosts?.some(h=>h.applied) ? {...result,...refreshed(binding)} : result
+}
 
 export function checkout() {
   let root=realpathSync.native(process.cwd())
@@ -100,14 +106,14 @@ export function autoCommand([sub,folder,...extra]:string[], values:{days?:string
     return import('../adapters/sessions/make-card.js').then(async ({makeCard})=>{
       const card=await makeCard(current(),{ended:folder==='ended'})
       // The card stored the session. A host that just refused a call is not asked again.
-      return ['limit','failed','already running','disabled'].includes(card.reason ?? '') ? card : {...card,learned:learnNew(current())}
+      return ['limit','failed','already running','disabled'].includes(card.reason ?? '') ? card : {...card,learned:follow(current(),learnNew(current()))}
     })
   }
   requireThat(folder===undefined)
   if (sub==='on' || sub==='off') return setAuto(sub==='on')
   if (sub==='run') {
     if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !autoSettings().on) return {ran:false,reason:'disabled'}
-    return runAuto(current())
+    return runAuto(current()).then(result=>follow(current(),result))
   }
   if (sub==='report') return autoReport(values,values.json)
   requireThat(sub==='status')

@@ -5,9 +5,14 @@ import { snapshotFields, relayFields } from './relay.js'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 
 export class Fault extends Error {
-  constructor(public code: string, public exit = 2, public record_id?: string) {
+  constructor(public code: string, public exit = 2, public record_id?: string, public detail?: string) {
     super(code)
   }
+}
+// What failed underneath, without the message: that can hold a path or what the user said.
+export function errorKind(error: unknown) {
+  const {name, code, syscall, errcode} = error as {name?: unknown, code?: unknown, syscall?: unknown, errcode?: unknown}
+  return [name, code, syscall, errcode].filter(v => typeof v === 'number' || typeof v === 'string' && /^\w{1,40}$/.test(v)).join('/')
 }
 export function requireThat(value: unknown, code = 'INVALID_INPUT', exit = 2): asserts value {
   if (!value) throw new Fault(code, exit)

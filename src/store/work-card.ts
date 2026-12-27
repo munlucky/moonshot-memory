@@ -1,9 +1,9 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { git, probeGit } from '../adapters/git/checkout.js'
 import { safeText } from '../domain/screen.js'
 import { home, type Binding } from './bindings.js'
-import { stage } from './files.js'
+import { replaceFile, stage } from './files.js'
 import { showSession } from './sessions.js'
 
 // A note of what one session was about, made after it went quiet. It is derived and disposable: it opens or closes no
@@ -21,7 +21,7 @@ export function loadCards(b:Binding): Cards {
 }
 export function saveCards(b:Binding, cards:Cards) {
   mkdirSync(join(home(),'projects',b.project_id),{recursive:true,mode:0o700})
-  renameSync(stage(file(b),JSON.stringify(cards)+'\n'),file(b))
+  replaceFile(stage(file(b),JSON.stringify(cards)+'\n'),file(b))
 }
 export function lockCards(b:Binding) {
   const lock = file(b)+'.lock'
@@ -87,9 +87,11 @@ export function sessionText(b:Binding, id:string, count:number) {
     for (const e of page.events) {
       if ((e.role!=='user' && e.role!=='assistant') || !e.body || (e.masking!=='clear' && e.masking!=='masked')) continue
       at = e.observed_at
-      if (e.role==='user') { said.push(e.body); parts.push({role:'USER',body:clip(e.body,3000,1500)}); continue }
+      // An earlier release may have stored a value that is found today. Look before the text is cut.
+      const body = safeText(e.body)
+      if (e.role==='user') { said.push(body); parts.push({role:'USER',body:clip(body,3000,1500)}); continue }
       if (parts.at(-1)?.role==='AGENT') parts.pop()
-      parts.push({role:'AGENT',body:clip(e.body,1500,1500)})
+      parts.push({role:'AGENT',body:clip(body,1500,1500)})
     }
     from += page.events.length
     if (!page.more || !page.events.length) break

@@ -3,7 +3,7 @@ import { agyFolder, byAgent, hookInput } from './hook-input.js'
 import { parseArgs } from 'node:util'
 import { readFileSync, accessSync, constants } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
-import { context, Fault, requireThat } from '../domain/records.js'
+import { context, errorKind, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
 import { withProject, withReadOnlyProject } from '../store/project.js'
 import { check } from '../domain/check.js'
@@ -24,7 +24,7 @@ import { timing } from '../diagnostics/timing.js'
 import { withQuery } from '../store/recall-index.js'
 import { cardBlock } from '../store/work-card.js'
 import { appendPersonal, everywhere, promote, removePersonal } from '../store/everywhere.js'
-import { currentRules, ruleBlock } from '../retrieval/standing-rules.js'
+import { currentRules, refreshed, ruleBlock } from '../retrieval/standing-rules.js'
 import { formatHookContext, HOOK_LIMITS } from '../domain/session-extract.js'
 import {
   buildSessionStartHookConfig,
@@ -36,7 +36,7 @@ import { answer, autoNews, autoProvisional, reader, startAuto, startCard, undoAu
 import { logUsage } from '../store/usage-log.js'
 import { autoCommand, hookBinding, pauseByUser } from './auto-project.js'
 import { commandHint, HELP, version } from './help.js'
-import { exportRules, refreshRules } from '../retrieval/rule-file.js'
+import { exportRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
 
@@ -109,12 +109,6 @@ async function runInteractiveSetup(asJson: boolean) {
   } finally {
     rl?.close()
   }
-}
-
-// Approval changes the current rules, so a block the user applied earlier follows it.
-function refreshed(binding: import('../store/bindings.js').Binding) {
-  const rule_files = refreshRules(binding.root,()=>withQuery(binding,ruleBlock))
-  return rule_files.length ? {rule_files} : undefined
 }
 
 async function interactiveReview(
@@ -240,7 +234,7 @@ async function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['everywhere','session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer'].includes(cmd)
+  const targeted = ['everywhere','session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer','recall'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -255,7 +249,7 @@ async function main() {
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
     undo:{type:'boolean'}, remove:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
   }}))
-  requireThat(!targeted || cmd==='session' || cmd==='answer' || cmd==='auto' || (cmd==='everywhere' && !positionals.length) || (cmd==='setup' && !positionals.length) ||
+  requireThat(!targeted || cmd==='session' || (cmd==='recall' && !positionals.length) || cmd==='answer' || cmd==='auto' || (cmd==='everywhere' && !positionals.length) || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   if (values.korean || values.literal) requireThat(values.current && !(values.korean && values.literal))
@@ -495,7 +489,8 @@ async function main() {
     process.exitCode = result.exit_code
     return result
   }
-  const input = ['handoff','propose','read','recall','context'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
+  const input = cmd==='recall' && positionals.length ? {query:positionals[0]}
+    : ['handoff','propose','read','recall','context'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
   if (cmd === 'recall') {
     return withQuery(binding,p=>values.current
       ? recallCurrent(p,input,environment,values.literal ? 'literal' : values.korean ? 'korean' : 'lexical')
@@ -533,7 +528,7 @@ async function main() {
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     // Open work comes first, and rules get the room that is left.
-    const work = [who!=='nobody' && KEEP_GOALS,who!=='nobody' && commandHint(process.argv[1]!),withQuery(binding,p=>openWork(p),trace)].filter(Boolean).join('\n\n')
+    const work = [who!=='nobody' && KEEP_GOALS,who!=='nobody' && commandHint(process.argv[1]!),withQuery(binding,p=>openWork(p,undefined,undefined,values.host==='qwen'),trace)].filter(Boolean).join('\n\n')
     const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
     const budget = limit === 'claude' || limit === 'codex' ? HOOK_LIMITS[limit] : Infinity
     const room = budget-Buffer.byteLength(work)
@@ -561,9 +556,9 @@ async function main() {
   }
   if (cmd === 'answer') {
     requireThat(positionals.length === 2)
-    return answer(binding,positionals[0]!,positionals[1]!)
+    return {...answer(binding,positionals[0]!,positionals[1]!),...refreshed(binding)}
   }
-  if (cmd === 'undo') return undoAuto(binding,positionals[0]!)
+  if (cmd === 'undo') return {...undoAuto(binding,positionals[0]!),...refreshed(binding)}
   if (cmd === 'hook-config') {
     const h = positionals[0]
     requireThat(h === 'claude' || h === 'codex' || h === 'agy' || h === 'qwen')
@@ -661,7 +656,7 @@ try {
 } catch (error) {
   const fault = error instanceof Fault ? error : error instanceof SyntaxError ||
     String((error as NodeJS.ErrnoException).code).startsWith('ERR_PARSE_ARGS')
-    ? new Fault('INVALID_INPUT') : new Fault('STORE_ERROR', 4)
+    ? new Fault('INVALID_INPUT') : new Fault('STORE_ERROR', 4, undefined, errorKind(error))
   // A user-level hook also runs in folders without a binding. There it adds nothing and never fails the session.
   if (cmd==='hook-context' && args.some(arg=>arg==='--host' || arg.startsWith('--host='))) {
     if (args.includes('--host=agy') || args[args.indexOf('--host')+1]==='agy') console.log('{}')
@@ -671,6 +666,6 @@ try {
   if (cmd!=='install' && cmd!=='uninstall') trace.finish('error')
   if (process.argv[2] === 'serve') process.exit(fault.exit)
   if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({code:fault.code,retryable:true}))
-  else console.log(JSON.stringify({code:fault.code, record_id:fault.record_id,
+  else console.log(JSON.stringify({code:fault.code, record_id:fault.record_id, detail:fault.detail,
     retryable:['BUSY','INDEX_PENDING'].includes(fault.code)}))
 }

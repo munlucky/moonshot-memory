@@ -1,8 +1,8 @@
 import { basename, join, relative } from 'node:path'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { git } from '../adapters/git/checkout.js'
 import { home, type Binding } from '../store/bindings.js'
-import { stage } from '../store/files.js'
+import { replaceFile, stage } from '../store/files.js'
 import { withProject, type Project } from '../store/project.js'
 import { withQuery } from '../store/recall-index.js'
 import { hash, inputDigest, requireThat, uuid } from '../domain/records.js'
@@ -86,7 +86,7 @@ export function history(binding:Binding,action:string,options:Options) {
     if (apply!==undefined) {
       requireThat(digest===apply && head===main && !dirty,'CONFLICT',3)
       mkdirSync(directory,{recursive:true,mode:0o700})
-      renameSync(stage(file,JSON.stringify({name,main})+'\n'),file)
+      replaceFile(stage(file,JSON.stringify({name,main})+'\n'),file)
     }
     return {...scope,digest,base,rewritten:!!prior && base!==prior.main,commits,
       branch:git(root,['branch','--show-current']),

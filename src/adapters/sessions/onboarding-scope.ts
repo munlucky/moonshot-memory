@@ -1,9 +1,9 @@
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { requireThat } from '../../domain/records.js'
 import { home, inside, type Binding } from '../../store/bindings.js'
-import { stage } from '../../store/files.js'
+import { replaceFile, stage } from '../../store/files.js'
 import { discoverEntries, scopeSchema, type ScopeEntry } from './discover.js'
 
 function storeRoot() {
@@ -316,6 +316,6 @@ export function writeScopeManifest(binding: Binding, entries: ScopeEntry[]): str
   const stat = lstatSync(target, { throwIfNoEntry: false })
   requireThat(!stat || (stat.isFile() && stat.nlink === 1), 'UNSAFE_SOURCE')
   const payload = JSON.stringify(parsed.data, null, 2) + '\n'
-  renameSync(stage(target, payload), target)
+  replaceFile(stage(target, payload), target)
   return realpathSync.native(target)
 }

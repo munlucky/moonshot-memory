@@ -1,5 +1,6 @@
 // Structured session knowledge extraction contract, deterministic grounding gate,
 // and SessionStart hook context formatter (zero project-repo pollution).
+import { flips, wordStems } from './polarity.js'
 
 export type ExtractedKind = 'declared_rule' | 'correction' | 'choice' | 'failure_fix' | 'repeated_preference'
 
@@ -36,6 +37,8 @@ export type VerifiedKnowledge = {
   session_ids: string[]
   replaces?: string
   source: { session_id: string, seq?: number, at?: string }
+  // Close to something the user took back or another host still has open. Only the user can tell whether it is the same.
+  resembles?: true
 }
 
 const VALID_TYPES = new Set<string>(['declared_rule', 'correction', 'choice', 'failure_fix', 'repeated_preference'])
@@ -103,11 +106,9 @@ export const aboutWork = (item: VerifiedKnowledge) => !item.replaces && !codeLik
 
 // A real quote does not prove that the rule says the same. On 124 short extractions 92% share this much with their
 // quote, and one in 3,000 unrelated pairs does.
-const stems = (text: string) => new Set((text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
-  .flatMap(w => /[가-힣]/.test(w) ? (w.length > 1 ? [w.slice(0, 2)] : []) : w.length > 3 ? [w.slice(0, 5)] : []))
 export function saysTheSame({ claim, evidence_quotes }: Pick<VerifiedKnowledge, 'claim' | 'evidence_quotes'>) {
-  const rule = [...stems(claim)], said = stems(evidence_quotes.join('\n'))
-  return rule.length > 0 && rule.filter(w => said.has(w)).length >= rule.length * 0.4
+  const quote = evidence_quotes.join('\n'), rule = [...wordStems(claim)], said = wordStems(quote)
+  return rule.length > 0 && rule.filter(w => said.has(w)).length >= rule.length * 0.4 && !flips(claim, quote)
 }
 
 // The model may translate a rule or say more than the user did. Of 26 real proposals 14 shared too little with their quote
@@ -178,6 +179,9 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[],
       }
     }
   }
+  // A session that was opened again ends late but may begin long before another one. The time of each statement decides.
+  const time = (turn: typeof userTurns[number]) => Date.parse(turn.source.at ?? '')
+  if (!userTurns.some(turn => Number.isNaN(time(turn)))) userTurns.sort((a, b) => time(a) - time(b))
   const allUserTurns = userTurns.map(turn => norm(turn.body))
 
   const verified: VerifiedKnowledge[] = []

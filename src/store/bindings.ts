@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, realpathSync, readFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync, readFileSync, mkdirSync, statSync } from 'node:fs'
 import { resolve, dirname, basename, join, relative, isAbsolute, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
-import { stage } from './files.js'
+import { replaceFile, stage } from './files.js'
 import { commitIds, git, probeGit } from '../adapters/git/checkout.js'
 
 export function home() {
@@ -112,7 +112,7 @@ export function bind(root?: string, project?: string, linkedOnly=false) {
   }
   if (!found) all.push(binding)
   init()
-  renameSync(stage(file(), JSON.stringify(all) + '\n'), file())
+  replaceFile(stage(file(), JSON.stringify(all) + '\n'), file())
   return binding
 }
 function verified(binding:Binding,all:Binding[],probe?:GitProbe) {
@@ -153,7 +153,7 @@ export function connectRun(binding: Binding, target: z.infer<typeof link>, confi
   const local = all.find(b => b.binding_id === binding.binding_id)
   requireThat(local,'UNBOUND',3)
   local.relay = [...(local.relay ?? []),target]
-  renameSync(stage(file(),JSON.stringify(all) + '\n'),file())
+  replaceFile(stage(file(),JSON.stringify(all) + '\n'),file())
 }
 function selectServerBinding(explicit?: string, hostRoots?: string|string[],
   failed?: (reason:'roots_multiple'|'binding_conflict'|'binding_missing'|'binding_root')=>void) {

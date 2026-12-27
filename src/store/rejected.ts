@@ -1,8 +1,8 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { inputDigest, requireThat, uuid } from '../domain/records.js'
-import { stage } from './files.js'
+import { replaceFile, stage } from './files.js'
 
 const key = z.string().regex(/^[a-f0-9]{64}$/)
 const categorySchema = z.enum(['lesson', 'decision', 'preference', 'correction'])
@@ -150,7 +150,7 @@ export function saveRejected(projectRoot: string, store: RejectedStore): Rejecte
   const stat = lstatSync(path, { throwIfNoEntry: false })
   requireThat(!stat || (stat.isFile() && stat.nlink === 1), 'INVALID_STORE', 4)
   const payload = JSON.stringify(validated) + '\n'
-  renameSync(stage(path, payload), path)
+  replaceFile(stage(path, payload), path)
   return validated
 }
 

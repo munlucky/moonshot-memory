@@ -1,10 +1,10 @@
 import { rebuildLinks } from './session-links.js'
 import { join } from 'node:path'
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { z } from 'zod'
-import { Fault, hash, requireThat, uuid } from '../domain/records.js'
+import { errorKind, Fault, hash, requireThat, uuid } from '../domain/records.js'
 import { cursor, host, key, parserContext, segmentKey, stored, task, type SessionEvent } from '../domain/session.js'
-import { stage } from './files.js'
+import { replaceFile, stage } from './files.js'
 import { isSqliteBusy, Project, sessionDDL } from './project.js'
 import type { Binding } from './bindings.js'
 
@@ -32,9 +32,10 @@ export function valid(value:unknown):asserts value {
   requireThat(value,'RECOVERY_REQUIRED',4)
 }
 export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,busyTimeoutMs=2000):T {
-  let p:Project|undefined
+  let p:Project|undefined, step='open'
   try {
     p=new Project(binding,!write)
+    step='begin'
     if (write) {
       p.beginWrite(busyTimeoutMs)
       p.db.exec(sessionDDL)
@@ -43,14 +44,16 @@ export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,
       p.db.exec(`PRAGMA busy_timeout=${timeout}; BEGIN`)
       valid(p.db.prepare('PRAGMA user_version').get()?.user_version===1)
     }
+    step='run'
     const result=run(p)
+    step='commit'
     if (write) p.commit()
     return result
   } catch (e) {
     if (p?.published) throw new Fault('INDEX_PENDING',4,p.published)
     if (e instanceof Fault) throw e
     if (isSqliteBusy(e)) throw new Fault('BUSY',4)
-    throw new Fault('RECOVERY_REQUIRED',4)
+    throw new Fault('RECOVERY_REQUIRED',4,undefined,step+':'+errorKind(e))
   } finally {p?.db.close()}
 }
 function directory(path:string,create=false) {
@@ -83,7 +86,7 @@ export function save(p:Project,s:State,stagedTemp?:string) {
   if (s.dirty) folder(p,s.session_key,true)
   const path=stateFile(p,s.session_key,true)
   const payload=serializeState(s)
-  renameSync(stagedTemp ?? stage(path,payload),path)
+  replaceFile(stagedTemp ?? stage(path,payload),path)
 }
 
 function decode(p:Project,id:string,segment:string,path:string,expected?:string) {
@@ -162,7 +165,7 @@ export function publishPrepared(p:Project,s:State,seg:PreparedSegment,stagedTemp
   const path=join(folder(p,s.session_key,true),seg.id+'.jsonl')
   valid(!lstatSync(path,{throwIfNoEntry:false}))
   const temp=stagedTemp ?? stage(path,seg.text)
-  renameSync(temp,path)
+  replaceFile(temp,path)
   p.published=seg.id
   index(p,s,{rows:seg.rows,digest:seg.digest})
 }
@@ -180,7 +183,7 @@ export function publish(p:Project,s:State,events:Omit<SessionEvent,'segment_id'>
   valid(!lstatSync(path,{throwIfNoEntry:false}))
   const temp=stage(path,text)
   const part=decode(p,s.session_key,id,temp)
-  renameSync(temp,path)
+  replaceFile(temp,path)
   p.published=id
   index(p,s,part)
 }
@@ -251,8 +254,8 @@ export function setAside(p:Project,id:string) {
   const s=state(p,id)
   valid(s && !s.excluded && !s.dirty && s.count===count(p,id))
   directory(aside(p),true)
-  renameSync(folder(p,id),join(aside(p),id))
-  renameSync(stateFile(p,id),join(aside(p),id+'.json'))
+  replaceFile(folder(p,id),join(aside(p),id))
+  replaceFile(stateFile(p,id),join(aside(p),id+'.json'))
   p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(id)
 }
 type Says=(body:string)=>boolean
@@ -272,8 +275,8 @@ export function settleAside(p:Project,says:Says) {
     else {
       p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(name)
       rmSync(path,{recursive:true,force:true})
-      renameSync(old,path)
-      if (lstatSync(oldState,{throwIfNoEntry:false})) renameSync(oldState,stateFile(p,name,true))
+      replaceFile(old,path)
+      if (lstatSync(oldState,{throwIfNoEntry:false})) replaceFile(oldState,stateFile(p,name,true))
       restore(p,name)
     }
     rmSync(old,{recursive:true,force:true})
@@ -309,7 +312,7 @@ export function fillSession(p:Project,id:string,fresh:Map<string,Omit<SessionEve
     filled+=changed
     for (const next of prepareSegments(p.binding.project_id,id,events)) {
       const path=join(folder(p,id),next.id+'.jsonl')
-      renameSync(stage(path,next.text),path)
+      replaceFile(stage(path,next.text),path)
       last=next.digest
     }
     unlinkSync(join(folder(p,id),segment+'.jsonl'))

@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
 import { bind, boundRoots, current, home, type Binding } from '../store/bindings.js'
-import { stage } from '../store/files.js'
+import { replaceFile, stage } from '../store/files.js'
 import { installLauncher } from '../store/session-extract-bridge.js'
 import { launcherReady, registerHook } from './setup-hook.js'
 import {
@@ -325,7 +325,7 @@ function receipt({file,before,after,upgrade}:Change) {
 function write(file:string, data:string|null) {
   if (data === null) return unlinkSync(file)
   mkdirSync(dirname(file),{recursive:true,mode:0o700})
-  renameSync(stage(file,data),file)
+  replaceFile(stage(file,data),file)
 }
 
 export function commit(changes:Change[]) {

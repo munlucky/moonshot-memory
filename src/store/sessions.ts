@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { home } from './bindings.js'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
 import { cursor, key, parserContext, selectEvents, type ParserContext, type SessionBatch, type SessionEvent } from '../domain/session.js'
+import { sameButPasswords } from '../domain/screen.js'
 import type { Binding } from './bindings.js'
 import { stage } from './files.js'
 import { verifySource, type Project } from './project.js'
@@ -118,9 +119,11 @@ function identity(e:Partial<SessionEvent>) {
   return inputDigest('event-content',content)
 }
 // An earlier release kept some messages without their text, and kept the host's own text as a message.
-// The same event read correctly does not contradict that.
+// The same event read correctly does not contradict that, and neither does a password that is found today.
 const sameEvent=(saved:SessionEvent,e:Selected['events'][number],digest:string)=>identity(saved)===digest ||
-  saved.masking==='held' && saved.masks[0]?.type==='protected' || saved.role==='user' && e.role==='system'
+  saved.masking==='held' && saved.masks[0]?.type==='protected' || saved.role==='user' && e.role==='system' ||
+  'body' in e && !!e.body && !!saved.body && sameButPasswords(saved.body,e.body) && identity(withoutText(saved))===identity(withoutText(e))
+const withoutText=(e:Partial<SessionEvent>):Partial<SessionEvent>=>({...e,body:'',masks:[],masking:'masked'})
 type Selected=ReturnType<typeof selectEvents>
 function compare(p:Project|undefined,s:State,b:Selected) {
   const id=b.session_key

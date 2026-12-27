@@ -1,9 +1,9 @@
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { hash, inputDigest, requireThat, uuid } from '../domain/records.js'
 import { key, task } from '../domain/session.js'
-import { stage } from './files.js'
+import { replaceFile, stage } from './files.js'
 import type { Project } from './project.js'
 
 const seq=z.number().int().nonnegative()
@@ -37,7 +37,7 @@ export function localFile(p:Project,folder:'session-links'|'episodes',id:string,
   const stat=lstatSync(path,{throwIfNoEntry:false})
   requireThat(!stat || stat.isFile() && stat.nlink===1,'INVALID_STORE',4)
   if (data===undefined) return stat?readFileSync(path,'utf8'):undefined
-  renameSync(stagedTemp ?? stage(path,data),path)
+  replaceFile(stagedTemp ?? stage(path,data),path)
   p.published=id
 }
 

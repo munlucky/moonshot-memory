@@ -301,7 +301,7 @@ export function read(p: RecallView, data: unknown, environment?:string) {
   const inspect = inspector(p,environment)
   const records = [...selected].slice(0,12).map(r => {
     const body = r.kind === 'wiki' ? r.body : r.kind === 'handoff'
-      ? [r.progress,...r.failed_attempts,r.next_action].join('\n') : r.summary
+      ? [r.progress,...r.failed_attempts,r.next_action,...(r.goal!==undefined ? ['Goal: '+r.goal] : []),...(r.plan ?? []).map((step,i)=>`${i+1}. ${step}`)].join('\n') : r.summary
     const chars = [...body]
     const origin = 'event' in r && r.event
       ? {...r.event,task_id:r.task_id,...(r.kind==='wiki' && {basis:r.basis})} : undefined

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
+import { chmodSync, lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
-import { stage } from '../store/files.js'
+import { replaceFile, stage } from '../store/files.js'
 
 // The files each host always reads from the project folder.
 const FILES = {claude:'CLAUDE.md',codex:'AGENTS.md'} as const
@@ -56,7 +56,7 @@ function writeSide(root:string, side:string|undefined) {
     return
   }
   if (text===sideText(side)) return
-  renameSync(stage(file,sideText(side)),file)
+  replaceFile(stage(file,sideText(side)),file)
 }
 
 const otherBlock = (root:string, host:string) => (Object.keys(FILES) as RuleHost[]).some(h => h!==host && !!load(root,h).text?.match(MARKER))
@@ -98,7 +98,7 @@ function write({file,mode,before,after}:ReturnType<typeof plan>) {
   if (after===null) return unlinkSync(file)
   const temp = stage(file,after)
   chmodSync(temp,mode)
-  renameSync(temp,file)
+  replaceFile(temp,file)
 }
 
 export function exportRules(root:string, host:string, body:string, count:number, options:{apply?:string,remove?:boolean}, side?:string) {

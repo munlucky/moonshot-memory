@@ -106,7 +106,7 @@ export async function serve(args: string[], observe?: Observer) {
       properties:Object.fromEntries(required.map((key:string) => [key,properties[key]]))}
     inputs.set(t.name,ajv.compile(inputSchema))
     const description = t.name === 'memory_resume'
-      ? 'For the current next action, start here with empty arguments. Use an open handoff or report the next step unknown. For past decisions use memory_recall. Relay snapshots are historical. Never control Relay from memory.'
+      ? 'For the current next action, start here with empty arguments. Use an open handoff or report the next step unknown. When it lists several tasks, read one with the shell command: moonmem resume --task ID. For past decisions use memory_recall. Relay snapshots are historical. Never control Relay from memory.'
       : t.description
     tools.push({...t,description,inputSchema})
   }

@@ -1,9 +1,9 @@
-import { lstatSync, readdirSync, realpathSync, renameSync, unlinkSync, type BigIntStats } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, unlinkSync, type BigIntStats } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { agySource } from '../../domain/session.js'
 import { home, inside, type Binding } from '../../store/bindings.js'
-import { stage } from '../../store/files.js'
+import { replaceFile, stage } from '../../store/files.js'
 import { fingerprint } from '../../store/recall-catalog.js'
 import { agyPath, type AgyScope } from './agy-scope.js'
 import { readManifest, scopeSchema, type ScopeEntry } from './discover.js'
@@ -367,7 +367,7 @@ function writeManifestAtomic(file: string, entries: ScopeEntry[]): string {
   let temp: string | undefined
   try {
     temp = stage(file, payload)
-    renameSync(temp, file)
+    replaceFile(temp, file)
     temp = undefined
   } finally {
     if (temp) {

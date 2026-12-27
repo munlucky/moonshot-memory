@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { z } from 'zod'
@@ -6,7 +6,7 @@ import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { clearText, task, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import { current, home, listSiblingWorktrees, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
 import { derive, evidence } from '../../store/episodes.js'
-import { stage } from '../../store/files.js'
+import { replaceFile, stage } from '../../store/files.js'
 import type { Project } from '../../store/project.js'
 import { RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { transaction } from '../../store/session-index.js'
@@ -110,7 +110,7 @@ function saveFastPathCache(binding:Binding,entries:Record<string,FastPathEntry>)
     binding_id:binding.binding_id,
     entries
   }))+'\n'
-  renameSync(stage(path,payload),path)
+  replaceFile(stage(path,payload),path)
 }
 
 function statMark(path:string):string {
