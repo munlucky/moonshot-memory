@@ -149,6 +149,7 @@ function languageHint(p: RecallView, input: Query) {
     ORDER BY d.recorded_at DESC, d.id DESC LIMIT 200`).all(...(input.task_id ? [input.task_id] : []))
   if (!rows.length) return
   const korean = rows.filter(r => HANGUL.test(String(r.text))).length
+  if (korean * 2 === rows.length) return
   const records = korean * 2 > rows.length ? 'ko' : 'en'
   if ((records === 'ko') === ko) return
   return {reason:'query_language' as const, records_language:records, message:RETRY[records]}
