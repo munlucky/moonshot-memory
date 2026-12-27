@@ -12,6 +12,7 @@ import { refreshRules, RULES_FILE, RULES_FILE_LIMIT, ruleFile } from './rule-fil
 // Measured 2026-12-22. Claude Code cuts server instructions and tool descriptions near
 // 4,096 characters. Codex cuts instructions near 250 and shows a loaded tool's description whole.
 const HOST_LIMIT = 4000
+const characters=(text:string)=>text.length
 const CODEX_LIMIT = 12000
 const LEAD = "Approved rules from this project's user are listed here. Follow every rule that applies. " +
   'If the list is cut off, load the memory_recall tool before your first edit. Its description lists the rules.'
@@ -134,9 +135,9 @@ export function standingRules(p: RecallView, askReview = true): StandingRules|un
     (rules.length ? 'Follow this list instead.' : 'Ignore it.') : '',pending ? waiting(pending) : ''].filter(Boolean).join('\n')
   const personal=everywhere()
   if (!items.length) {
-    const instructions=appendPersonal(notice,HOST_LIMIT,personal)
+    const instructions=appendPersonal(notice,HOST_LIMIT,personal,characters)
     return instructions ? {instructions,target:id=>id,description:(tool,client)=>/codex/i.test(client)
-      ? appendPersonal(notice ? tool+'\n\n'+notice : tool,CODEX_LIMIT,personal) : tool} : undefined
+      ? appendPersonal(notice ? tool+'\n\n'+notice : tool,CODEX_LIMIT,personal,characters) : tool} : undefined
   }
   const head = (rules.length ? LEAD+'\nThey apply to work in '+p.binding.root+'. Ignore them for any other folder. '+CORRECT
     : 'The lessons below apply to work in '+p.binding.root+'. Ignore them for any other folder.')+(notice && '\n'+notice)
@@ -149,17 +150,17 @@ export function standingRules(p: RecallView, askReview = true): StandingRules|un
     : fit(head,items,line,HOST_LIMIT,n=>n+' more in the description of the memory_recall tool.')
   const more = (n:number) => n+' more not shown. Search them with memory_recall.'
   return {
-    instructions:first.rest.length && !inFile ? first.text : appendPersonal(first.text,HOST_LIMIT,personal),
+    instructions:first.rest.length && !inFile ? first.text : appendPersonal(first.text,HOST_LIMIT,personal,characters),
     description:(tool,client) => {
       const codex = /codex/i.test(client)
       const host = codex ? 'codex' : client==='claude-code' ? 'claude' : undefined
-      if (shown.some(f=>f.host===host)) return codex ? appendPersonal(notice ? tool+'\n\n'+notice : tool,CODEX_LIMIT,personal) : tool
+      if (shown.some(f=>f.host===host)) return codex ? appendPersonal(notice ? tool+'\n\n'+notice : tool,CODEX_LIMIT,personal,characters) : tool
       const rest = codex ? [...items] : [...first.rest]
       if (!rest.length) return tool
       if (rest[0]!.lesson && rest[0]!.text!==LESSONS) rest.unshift({id:'',text:LESSONS,lesson:true})
       const result = fit(tool+"\n\nApproved rules from this project's user"+(codex || inFile ? '' : ', continued')+
         '. Follow every rule that applies.'+(codex && notice ? '\n'+notice : ''),rest,line,codex ? CODEX_LIMIT : HOST_LIMIT,more).text
-      return appendPersonal(result,codex ? CODEX_LIMIT : HOST_LIMIT,personal)
+      return appendPersonal(result,codex ? CODEX_LIMIT : HOST_LIMIT,personal,characters)
     },
     target:id => {
       const ids = short.get(id)

@@ -55,13 +55,13 @@ export function removePersonal(id:string) {
 
 // Only runtime context includes personal text. Never put it in a project file or
 // give a personal ID to the project's correction tool.
-export function appendPersonal(text:string,limit:number,items=everywhere()) {
+export function appendPersonal(text:string,limit:number,items=everywhere(),sizeOf:(s:string)=>number=Buffer.byteLength) {
   const heading='Personal preferences (project rules and the repository take precedence):'
-  let left=limit-Buffer.byteLength(text)-Buffer.byteLength(heading)-(text ? 2 : 0)
+  let left=limit-sizeOf(text)-sizeOf(heading)-(text ? 2 : 0)
   const lines=[]
   for (const item of items) {
     const rule=normalizeClaim(item.text)
-    const size=Buffer.byteLength(rule)+3
+    const size=sizeOf(rule)+3
     if (size>left || text.includes('] '+rule+'\n') || text.endsWith('] '+rule)) continue
     lines.push('- '+rule)
     left-=size
