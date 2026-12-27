@@ -237,15 +237,19 @@ function missing(p: Project, note: Note) {
 
 function missingEvidence(p:Project,note:Note,gaps:string[]) {
   if (note.basis === 'hypothesis') gaps.push('가설 검증')
-  const observed = new Set<string>()
+  let failure=-Infinity, success=-Infinity
   for (const ref of note.refs) {
     const e = p.entries.get(ref.dst)
     if (e?.record.kind !== 'evidence' || e.digest !== ref.expected_digest) gaps.push(ref.dst)
-    else observed.add(e.record.observed)
+    else {
+      const at=Date.parse(e.record.observed_at)
+      if (e.record.observed==='failed' || e.record.observed==='timed_out') failure=Math.max(failure,at)
+      if (e.record.observed==='passed') success=Math.max(success,at)
+    }
   }
   if (note.category === 'lesson') {
-    if (!observed.has('failed') && !observed.has('timed_out')) gaps.push('실패 근거')
-    if (!observed.has('passed')) gaps.push('재검사 성공 근거')
+    if (failure===-Infinity) gaps.push('실패 근거')
+    if (success<=failure) gaps.push('재검사 성공 근거')
   } else if (!note.refs.length && note.basis !== 'user_statement') {
     gaps.push('정정 또는 결정 근거')
   }

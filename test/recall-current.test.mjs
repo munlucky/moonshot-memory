@@ -71,8 +71,8 @@ test('current separates changed observations and retains user decisions with and
 
 test('each linked comparison matters even outside the evidence search page',t=>{
   const {check,decide,run} = fixture(t)
-  const changed = check('별도')
   const failed = check('캐시 실패','before','failed')
+  const changed = check('별도')
   const matched = check('캐시 일치','after')
   const unknown = check('캐시 불명',null)
   const other = check('다른 작업','before','passed','B')
