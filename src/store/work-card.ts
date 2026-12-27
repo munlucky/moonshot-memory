@@ -131,7 +131,7 @@ async function place(root:string, {branch,head}:Card, now:string) {
 }
 
 export async function cardBlock(b:Binding, cwd:string, room:number, now=Date.now()) {
-  const cards = loadCards(b).cards.filter(c=>now-Date.parse(c.at)<=RECENT_MS).sort((x,y)=>y.at.localeCompare(x.at)).slice(0,4)
+  const cards = loadCards(b).cards.filter(c=>now-Date.parse(c.at)<=RECENT_MS).sort((x,y)=>Date.parse(y.at)-Date.parse(x.at)).slice(0,4)
   if (!cards.length) return ''
   const head = await probeGit(cwd,['rev-parse','HEAD'])
   const placed = (await Promise.all(cards.map(async card=>({card,...await place(cwd,card,head)}))))

@@ -121,7 +121,7 @@ export function loadStoredSessionsForExtraction(
     const key = String(row.session_key)
     const last = showSession(binding, key, Math.max(0, Number(row.events) - 1), 1).events.at(-1)
     return { key, at: String(last?.observed_at ?? '') }
-  }).sort((a, b) => b.at.localeCompare(a.at) || b.key.localeCompare(a.key))
+  }).sort((a, b) => Date.parse(b.at)-Date.parse(a.at) || b.key.localeCompare(a.key))
   const sessions: RawSession[] = []
 
   for (const { key, at } of list) {

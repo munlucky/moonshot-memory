@@ -65,7 +65,7 @@ export async function makeCard(b:Binding, {ended=false,execHost=defaultExecHost}
       }
       const found = readCard(res.text,said)
       const card:Card|undefined = found && {session_key:id,host,events,at,...anchor(cwd!,at),...found}
-      const all=[...rest.cards,...(card ? [card] : [])].sort((x,y)=>x.at.localeCompare(y.at))
+      const all=[...rest.cards,...(card ? [card] : [])].sort((x,y)=>Date.parse(x.at)-Date.parse(y.at))
       // Evict only the card text. Keep the read position until the session itself is removed.
       const read=[...rest.read,...all.slice(0,-10).map(({session_key,events})=>({session_key,events}))]
       if (!card) read.push({session_key:id,events})
