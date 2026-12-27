@@ -217,6 +217,11 @@ export function openWork(p: RecallView, limit = 2500, now = Date.now(), byComman
     left -= Buffer.byteLength(block)+2
     blocks.push(block)
   }
-  if (hidden) blocks.push('More open tasks are not shown. Find them with memory_resume.'+(byCommand ? ' Read one with: moonmem resume --task ID' : ''))
+  if (hidden) {
+    const footer='More open tasks are not shown. Find them with memory_resume.'+(byCommand ? ' Read one with: moonmem resume --task ID' : '')
+    const size=Buffer.byteLength(footer)+2
+    while (blocks.length && size>left) left+=Buffer.byteLength(blocks.pop()!)+2
+    if (size<=left) blocks.push(footer)
+  }
   return blocks.length ? [OPEN_WORK,...blocks].join('\n\n') : ''
 }

@@ -145,9 +145,10 @@ export async function cardBlock(b:Binding, cwd:string, room:number, now=Date.now
       ...(i ? [] : card.done.map(t=>'Reported as done, not checked: '+t))]
     const lines = here ? full : full.slice(0,2)
     // Whole lines only. What matters most stands first.
-    const most = left-(i || placed.length<2 ? 0 : SECOND)
+    const minimum=Buffer.byteLength(lines.slice(0,2).join('\n'))+2
+    const most = i || placed.length<2 || left<minimum+SECOND ? left : left-SECOND
     while (lines.length>1 && Buffer.byteLength(lines.join('\n'))+2>most) lines.pop()
-    if (lines.length<2) break
+    if (lines.length<2) continue
     left -= Buffer.byteLength(lines.join('\n'))+2
     blocks.push(lines.join('\n'))
   }
