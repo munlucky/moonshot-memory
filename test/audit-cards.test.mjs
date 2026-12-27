@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {join} from 'node:path'
-import {mkdirSync,utimesSync} from 'node:fs'
+import {syncBuiltinESMExports} from 'node:module'
+import fs,{mkdirSync,utimesSync} from 'node:fs'
 import {fixture,lines} from '../test/fixtures/session-adapters.mjs'
 import {makeCard} from '../dist/adapters/sessions/make-card.js'
 import {enableSync} from '../dist/adapters/sessions/sync-state.js'
@@ -35,7 +36,7 @@ async function runCards(t,fail){
  Date.now=()=>real()+61*60000
  try{for(let i=0;i<13;i++) await invoke(true)}finally{Date.now=real}
  const s=loadCards(binding)
- return {s,calls,binding,root}
+ return {s,calls,binding,root,invoke}
 }
 test('D08 failed calls consume card budget',async t=>{
  const {s,calls,binding}=await runCards(t,true)
@@ -48,4 +49,16 @@ test('D09 retained positions outlive the ten visible cards',async t=>{
  assert.equal(s.cards.length,10)
  assert.equal(calls.length,11)
  assert.equal(new Set(calls).size,11)
+})
+test('A11 skip files already checkpointed and read before opening transcripts',async t=>{
+ const {invoke}=await runCards(t,false)
+ const open=fs.openSync
+ let opened=0
+ fs.openSync=function(path,...args){
+   if(String(path).endsWith('.jsonl')) opened++
+   return open(path,...args)
+ }
+ syncBuiltinESMExports()
+ try{await invoke(true)}finally{fs.openSync=open;syncBuiltinESMExports()}
+ assert.equal(opened,0)
 })

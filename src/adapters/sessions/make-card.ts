@@ -2,7 +2,7 @@ import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { autoOn, excludedFolder } from '../../store/auto-loop.js'
 import type { Binding } from '../../store/bindings.js'
 import { defaultExecHost, type ExtractHost, type HostExtractorFn } from '../../store/session-extract-bridge.js'
-import { sessionStatus } from '../../store/sessions.js'
+import { checkpoint } from '../../store/sessions.js'
 import { logUsage } from '../../store/usage-log.js'
 import { anchor, CARD_PROMPT, loadCards, lockCards, readCard, saveCards, sessionText, type Card } from '../../store/work-card.js'
 import { checkpointSource } from './checkpoint.js'
@@ -38,17 +38,23 @@ export async function makeCard(b:Binding, {ended=false,execHost=defaultExecHost}
     if (made.length>=PER_DAY || (before.wait_until && Date.parse(before.wait_until)>now)) return {made:false,reason:'enough for now'}
     const files = discoverEntries(saved.entries).filter(f=>!f.reason && !f.sidecar && (f.source==='claude' || f.source==='codex_jsonl'))
       .map(f=>({...f,changed:statSync(f.path).mtimeMs})).filter(f=>now-f.changed<FRESH_MS).sort((x,y)=>y.changed-x.changed)
+    const positions=new Map([...before.cards,...before.read].map(c=>[c.session_key,c.events]))
     for (const f of files) {
       if (!ended && now-f.changed<QUIET_MS) continue
+      const prior=saved.files[f.file_key]
+      if (prior?.status==='synced' && prior.mark===f.mark && prior.session_key && positions.has(prior.session_key)) {
+        const current=checkpoint(b,prior.session_key)
+        if (current && positions.get(prior.session_key)!>=current.count) { if (ended) break; continue }
+      }
       const cwd = folderOf(f.path)
       try { checkRoot(b,cwd) } catch { continue }
       const host = f.host as ExtractHost
-      try { await checkpointSource(b,host,f.path) } catch { continue }
+      let result
+      try { result=await checkpointSource(b,host,f.path) } catch { continue }
       const id = loadSyncState(b)?.files[f.file_key]?.session_key
-      const row = id && sessionStatus(b).sessions.find(r=>r.session_key===id)
-      if (!row) continue
-      const events = Number(row.events), known = [...before.cards,...before.read].find(c=>c.session_key===id)
-      if (known && known.events>=events) { if (ended) break; continue }
+      if (!id) continue
+      const events=result.events
+      if ((positions.get(id) ?? -1)>=events) { if (ended) break; continue }
       const {at,said,text} = sessionText(b,id,events)
       // A program or another agent wrote every prompt of such a session.
       if (!said.length) continue

@@ -1,3 +1,4 @@
+import { boundaryCache } from './boundary-cache.js'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault, requireThat } from '../../domain/records.js'
@@ -12,7 +13,7 @@ import {
 } from '../../store/session-index.js'
 import { confirmBoundary, recordPendingBoundary, sameBoundaryKey } from './boundary-state.js'
 export { confirmBoundary, recordPendingBoundary } from './boundary-state.js'
-import { episodeId, sessionLinksSummary, type SessionLinkRecord } from '../../store/session-links.js'
+import { episodeId, linksBySession, sessionLinksSummary, type SessionLinkRecord } from '../../store/session-links.js'
 import { resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from './decision.js'
 import { loadSyncState, type SyncState } from './sync-state.js'
 
@@ -468,12 +469,14 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
   const dbPath = join(home(), 'projects', binding.project_id, 'index.sqlite')
   if (!existsSync(dbPath)) return report
 
+  let cache:ReturnType<typeof boundaryCache>|undefined
   const rawScans = transaction(binding, false, p => {
     const hasSessionTables = !!p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()
     const items: (Pick<SessionScan,'session_key'|'existingLinks'|'pending'> &
       {events:SessionEvent[],hint:SessionTerminalHint})[] = []
     if (!hasSessionTables) return { catalog: undefined, items }
-    const catalog = loadLinkCatalog(p)
+    if (options.incremental && !dryRun && !options.sessionKeys) cache=boundaryCache(p,idleMs,now)
+    let links:ReturnType<typeof linksBySession>|undefined
     const allIds = options.sessionKeys ? [...new Set(options.sessionKeys)] : [...sessionIds(p)].sort()
 
     let syncStateLoaded = false
@@ -496,11 +499,14 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     }
 
     for (const sk of allIds) {
+      const remember=cache?.candidate(sk,options.terminalBySession?.get(sk))
+      if (cache && !remember) continue
       const s = state(p, sk)
       if (!s || s.excluded || s.dirty || !s.count) continue
       if (count(p, sk) !== s.count) continue
       const events = readAllSessionEvents(p, s)
-      const existingLinks = sessionLinksSummary(p, sk)
+      links ??= linksBySession(p)
+      const existingLinks = sessionLinksSummary(p,sk,links.get(sk) ?? [])
       const child = s.parser?.child ?? events.some(e => Boolean(e.parent_session_key) || e.role === 'subagent')
       // An older synced copy (including a zero-read archive) cannot close an open prefix.
       const open = !child && (s.host==='codex'||s.host==='claude') &&
@@ -513,9 +519,11 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
         reason: s.host === 'claude' && child && !s.parser ? readSyncedTerminalReason(sk, s) : undefined
       })
       const pending = (s.boundaries ?? []).filter(b => b.status === 'pending')
+      if (!pending.length && !existingLinks.some(l=>!l.indexed || !l.episode_valid))
+        remember?.(events.reduce((last,e)=>Math.max(last,Date.parse(e.observed_at)),0))
       items.push({ session_key: sk, events, existingLinks, hint, pending })
     }
-    return { catalog, items }
+    return { catalog:items.length ? loadLinkCatalog(p) : undefined, items }
   }, busyTimeoutMs)
 
   const scans: SessionScan[] = rawScans.catalog
@@ -796,5 +804,6 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
   }
   for (const event of linked.values()) discover(event, true)
   for (const event of decisions) discover(event, false)
+  if (!report.failed.length && !report.conflicts) cache?.finish()
   return report
 }

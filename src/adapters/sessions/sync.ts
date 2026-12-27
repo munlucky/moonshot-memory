@@ -927,6 +927,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
     let boundaryReport:ReturnType<typeof reconcileBoundaries>
     try {
       boundaryReport=reconcileBoundaries(binding,{
+        incremental:true,
         idleMs:config.idleMs,
         now:config.now,
         dryRun,

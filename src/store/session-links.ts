@@ -109,11 +109,23 @@ export type SessionLinkRecord={
   indexed:boolean
 }
 
-export function sessionLinksSummary(p:Project,session_key:string):SessionLinkRecord[] {
+export function linksBySession(p:Project) {
+  const groups=new Map<string,Links[]>()
+  for (const item of listLinks(p)) {
+    for (const id of new Set(item.links.map(part=>part.session_key))) {
+      const group=groups.get(id) ?? []
+      group.push(item)
+      groups.set(id,group)
+    }
+  }
+  return groups
+}
+
+export function sessionLinksSummary(p:Project,session_key:string,items=listLinks(p)):SessionLinkRecord[] {
   const out:SessionLinkRecord[]=[]
   const refStmt=p.db.prepare(`SELECT 1 FROM session_refs
     WHERE owner_kind='episode' AND owner_id=? AND segment_id=? AND first_seq=? AND last_seq=? AND expected_digest=?`)
-  for (const item of listLinks(p)) {
+  for (const item of items) {
     const matching=item.links.filter(r=>r.session_key===session_key)
     if (!matching.length) continue
     const episode_valid=hasValidEpisode(p,item)

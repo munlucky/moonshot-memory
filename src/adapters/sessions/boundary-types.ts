@@ -15,6 +15,7 @@ export type BoundaryOptions = {
   idleMs?: number
   now?: number
   sessionKeys?: string[]
+  incremental?: boolean
   terminalBySession?: Map<string, SessionTerminalHint>
   dryRun?: boolean
   checkApproval?: () => void
