@@ -40,6 +40,7 @@ export function handoff(p: Project, data: unknown) {
   const {progress, next_action, failed_attempts, goal, plan} = given
   const input = {...given, ...safeAll({progress, next_action, failed_attempts,
     ...(goal !== undefined && {goal}), ...(plan !== undefined && {plan})})}
+  validate(input)
   const tool = 'memory_handoff'
   const id = requestId(p.binding.project_id, tool, input.request_id)
   const digest = inputDigest(tool, input)

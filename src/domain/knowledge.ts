@@ -287,7 +287,7 @@ export function approvedDecisionRange(p:Project,id:string) {
 
 export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-session'='moonmem') {
   const given = validate(data)
-  const input = {...given,claim:safeText(given.claim)}
+  const input = validate({...given,claim:safeText(given.claim)})
   const id = requestId(p.binding.project_id, tool, input.request_id)
   const digest = inputDigest(tool,input)
   let note = p.entries.get(id)?.record
