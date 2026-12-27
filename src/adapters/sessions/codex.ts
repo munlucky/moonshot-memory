@@ -166,6 +166,7 @@ export class Codex {
       rank[m.role]=Math.max(rank[m.role],m.rank)
     }
     const parentLinks=this.parent?{parent_session_id:this.parent}:this.parentKey?{parent_session_key:this.parentKey}:{}
+    const oldPositions = this.positions.slice()
     for (const m of this.messages) {
       if (m.rank!==ranks.get(m.turn)![m.role]) {t.ignored++;continue}
       const before=t.events.length
@@ -174,11 +175,17 @@ export class Codex {
       const body=m.role==='user'?replyBody(m.body):m.body
       if (body===undefined) t.add(m.at,role,{...links,visibility:'protected'})
       else t.message(m.at,role,body,links)
-      if (t.events.length>before) this.positions.push(m.order)
+      if (t.events.length>before) oldPositions.push(m.order)
+      for (let i=before;i<t.events.length;i++) this.positions.push(m.order)
     }
     const result=t.result(allowEmpty)
     const events=result.events.map((event,i)=>({event,order:this.positions[i]!}))
       .sort((a,b)=>a.order-b.order).map(x=>x.event)
+    // Keep an exact replay order for copies saved before split messages got one position per part.
+    if (oldPositions.length!==this.positions.length) {
+      const prior = result.events.map((event,i)=>({event,order:oldPositions[i]!})).sort((a,b)=>a.order-b.order)
+      prior.forEach(({event},i)=>{ event.legacy_index=i })
+    }
     const unknownParent=this.child && !this.parent && !this.parentKey
     const snap=t.snapshot()
     const currentRanks=ranks.get(this.turn)??{user:0,assistant:0}

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { hasValue, screen } from './screen.js'
+import { hasValue, screen, screenParts } from './screen.js'
 import { hash, inputDigest, requireThat, uuid } from './records.js'
 
 export const key = z.string().regex(/^[a-f0-9]{64}$/)
@@ -57,7 +57,7 @@ const source = z.object({
   parent_event_id:opaque.optional(), parent_ordinal:position.optional(),
   parent_session_id:opaque.optional(), parent_session_key:key.optional(), task_id:z.string().optional(),
   visibility:z.enum(['public','private','protected']).optional(),
-  body:z.string().optional(), tool_name:z.string().optional(), status:status.optional(),
+  legacy_index:position.optional(), continuation:z.boolean().optional(), body:z.string().optional(), tool_name:z.string().optional(), status:status.optional(),
   evidence_id:uuid.optional()
 })
 export const cursor = z.strictObject({
@@ -114,12 +114,15 @@ export function localKey(project:string, origin:string, id:string) {
 export function hostEventKey(session:string, id:string) {
   return inputDigest('session-event',[session,['host',id]])
 }
-const eventKey = (session:string,id:string|undefined,ordinal:number) =>
+export const eventKey = (session:string,id:string|undefined,ordinal:number) =>
   id===undefined ? inputDigest('session-event',[session,['local',ordinal]]) : hostEventKey(session,id)
 
 // Metadata such as a task or tool name is refused when it holds a secret or personal value.
 export const safeMetadata = (value:string) => !hasValue(value)
-function select(e:z.infer<typeof source>) {
+// Compatibility proofs live only for the current comparison, never in a segment or preview.
+export const earlierOrder = new WeakMap<object,number>()
+export const legacyPart = new WeakMap<object,string>()
+function select(e:z.infer<typeof source>, screened?:ReturnType<typeof screen>) {
   const masks:z.infer<typeof mask>[]=[]
   const held=(type:z.infer<typeof mask>['type'])=>({
     masking:'held' as const,masks:[{type,start:0,end:e.body?.length ?? 0}]
@@ -132,7 +135,7 @@ function select(e:z.infer<typeof source>) {
   }
   if (e.visibility!=='public'||!e.body) return held('unclassified')
   // Replaced, never dropped: a sentence about a token is not a token.
-  const {body,masks:values}=screen(e.body)
+  const {body,masks:values}=screened??screen(e.body)
   if (!body.trim()) return held('unclassified')
   return {masking:values.length?'masked' as const:'clear' as const,masks:values,body}
 }
@@ -144,15 +147,25 @@ export function selectEvents(project:string, input:SessionBatch) {
   requireThat(b.project_id===project && b.events.every(e=>e.project_id===project),'UNBOUND',3)
   const session_key=b.session_id ? localKey(project,b.host,b.session_id) : b.session_key!
   if (b.session_id && b.session_key) requireThat(b.session_key===session_key,'SOURCE_CHANGED',3)
+  const parts=new Map<number,ReturnType<typeof screen>>()
+  for(let i=0;i<b.events.length;) {
+    let end=i+1
+    while (b.events[end]?.continuation && b.events[end]!.role===b.events[i]!.role && b.events[end]!.observed_at===b.events[i]!.observed_at) end++
+    if(end>i+1) screenParts(b.events.slice(i,end).map(e=>e.body??'')).forEach((r,j)=>parts.set(i+j,r))
+    i=end
+  }
   const events=b.events.map((e,i)=>{
     const ordinal=b.start+i
     const parent_session_key=e.parent_session_id ? localKey(project,b.host,e.parent_session_id) : e.parent_session_key
     const parent_event_key=e.parent_event_id!==undefined || e.parent_ordinal!==undefined ?
       eventKey(parent_session_key??session_key,e.parent_event_id,e.parent_ordinal??0) : undefined
     const task_id=task.safeParse(e.task_id).success && safeMetadata(e.task_id!) ? e.task_id : undefined
-    return {kind:'session_segment' as const,schema_version:1 as const,project_id:project,
+    const event={kind:'session_segment' as const,schema_version:1 as const,project_id:project,
       host:b.host,session_key,event_key:eventKey(session_key,e.event_id,ordinal),ordinal,
-      role:e.role,observed_at:e.observed_at,parent_session_key,parent_event_key,task_id,...select(e)}
+      role:e.role,observed_at:e.observed_at,parent_session_key,parent_event_key,task_id,...select(e,parts.get(i))}
+    if(e.legacy_index!==undefined) earlierOrder.set(event,e.legacy_index)
+    if(parts.has(i) && e.body) legacyPart.set(event,inputDigest('legacy part',screen(e.body).body))
+    return event
   })
   return {session_key,host:b.host,events,start:b.start,previous:b.previous,cursor:b.cursor}
 }

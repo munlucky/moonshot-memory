@@ -2,8 +2,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync } from 'no
 import { join } from 'node:path'
 import { home } from './bindings.js'
 import { Fault, inputDigest, requireThat } from '../domain/records.js'
-import { cursor, key, parserContext, selectEvents, type ParserContext, type SessionBatch, type SessionEvent } from '../domain/session.js'
-import { sameButPasswords } from '../domain/screen.js'
+import { cursor, key, earlierOrder, eventKey, legacyPart, parserContext, selectEvents, type ParserContext, type SessionBatch, type SessionEvent } from '../domain/session.js'
+import { sameButPasswords, screenParts } from '../domain/screen.js'
 import type { Binding } from './bindings.js'
 import { stage } from './files.js'
 import { verifySource, type Project } from './project.js'
@@ -107,8 +107,33 @@ export function showSession(binding:Binding,id:string,from?:number,limit=20) {
     const start=from??(part?Number(part.first):0)
     const end=part?Number(part.last)+1:s.count
     if (part) requireThat(start>=Number(part.first) && start<end)
-    const events=readRange(p,s,start,Math.min(limit,Math.max(0,end-start)))
+    const cache=new Map<string,ReturnType<typeof load>>()
+    const events=readRange(p,s,start,Math.min(limit,Math.max(0,end-start)),cache)
     if (part) valid(events.every(e=>e.segment_id===id))
+    // Some older split messages were screened one fragment at a time. Redact the read view only.
+    // A short trailing fragment can be requested alone. Consult only offsets before
+    // touching adjacent files, and never expand an ordinary short range.
+    const split=p.db.prepare('SELECT 1 FROM session_events WHERE session_key=? AND byte_length>=29990 LIMIT 1').get(s.session_key)
+    const seen=new Set<number>()
+    for(const e of split ? events : []) {
+      if(!e.body || seen.has(e.seq)) continue
+      const group=[e]
+      const at=(n:number)=>events[n-start]??readRange(p,s,n,1,cache)[0]!
+      for(const step of [-1,1]) for(let i=e.seq+step;i>=0 && i<s.count;i+=step) {
+        const other=at(i)
+        if(other.role==='tool') continue
+        if(other.observed_at!==e.observed_at || other.role!==e.role || !other.body) break
+        if(step===1) group.push(other)
+        else group.unshift(other)
+      }
+      for(const part of group) seen.add(part.seq)
+      if(group.length>1 && group.some(part=>part.body!.length>=29_990)) {
+        screenParts(group.map(part=>part.body!)).forEach(({body,masks},i)=>{
+          const part=group[i]!
+          if(masks.length && events[part.seq-start]) events[part.seq-start]={...part,body,masking:'masked',masks:[...part.masks,...masks]}
+        })
+      }
+    }
     return {session_key:s.session_key,events,more:start+limit<end}
   })
 }
@@ -122,9 +147,25 @@ function identity(e:Partial<SessionEvent>) {
 // The same event read correctly does not contradict that, and neither does a password that is found today.
 const sameEvent=(saved:SessionEvent,e:Selected['events'][number],digest:string)=>identity(saved)===digest ||
   saved.masking==='held' && saved.masks[0]?.type==='protected' || saved.role==='user' && e.role==='system' ||
-  'body' in e && !!e.body && !!saved.body && sameButPasswords(saved.body,e.body) && identity(withoutText(saved))===identity(withoutText(e))
+  'body' in e && !!e.body && !!saved.body && (sameButPasswords(saved.body,e.body) || legacyPart.get(e)===inputDigest('legacy part',saved.body)) && identity(withoutText(saved))===identity(withoutText(e))
 const withoutText=(e:Partial<SessionEvent>):Partial<SessionEvent>=>({...e,body:'',masks:[],masking:'masked'})
 type Selected=ReturnType<typeof selectEvents>
+// Prefer current order. Accept the old tool interleaving only if the entire stored prefix matches.
+function replayOrder(p:Project|undefined,s:State|undefined,b:Selected) {
+  if(!p || !s?.count || b.start || !b.events.some(e=>earlierOrder.has(e))) return b.events
+  const cache=new Map<string,ReturnType<typeof load>>()
+  const matches=(list:Selected['events'])=>list.slice(0,s.count).every((e,i)=>sameEvent(readRange(p,s,i,1,cache)[0]!,e,identity(e)))
+  if(matches(b.events)) return b.events
+  const prior=[...b.events].sort((x,y)=>earlierOrder.get(x)!-earlierOrder.get(y)!).map((e,i)=>{
+    if(e.ordinal===i) return e
+    const event_key=e.event_key===eventKey(s.session_key,undefined,e.ordinal) ? eventKey(s.session_key,undefined,i) : e.event_key
+    const moved={...e,event_key,ordinal:i}
+    const digest=legacyPart.get(e)
+    if(digest) legacyPart.set(moved,digest)
+    return moved
+  })
+  return matches(prior) ? prior : b.events
+}
 function compare(p:Project|undefined,s:State,b:Selected) {
   const id=b.session_key
   const cache=new Map<string,ReturnType<typeof load>>()
@@ -137,7 +178,7 @@ function compare(p:Project|undefined,s:State,b:Selected) {
   const pending:Omit<SessionEvent,'segment_id'>[]=[]
   const collected_at=new Date().toISOString()
   let matched=0
-  for (const e of b.events) {
+  for (const e of replayOrder(p,s,b)) {
     const digest=identity(e)
     const duplicate=seen.get(e.event_key)
     if (duplicate) {
@@ -447,7 +488,7 @@ export function checkStoredPrefix(binding:Binding,input:SessionBatch,overlay?:Pr
     const prior=s?p.db.prepare('SELECT seq FROM session_events WHERE host=? AND session_key=? AND event_key=?'):undefined
     let matched=0
     const seen=new Map<string,string>()
-    for (const e of b.events) {
+    for (const e of replayOrder(p,s,b)) {
       const digest=identity(e)
       const dup=seen.get(e.event_key)
       if (dup) {

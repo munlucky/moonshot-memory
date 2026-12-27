@@ -146,7 +146,8 @@ export class Transcript {
     for (let from=0, part=0; from<said.length; part++) {
       let end=Math.min(said.length,from+PART)
       if (end<said.length) end=Math.max(said.lastIndexOf('\n',end)+1,from+PART/2)
-      this.add(at,role,{...links,...(part && links.event_id && {event_id:links.event_id+'#'+part}),body:said.slice(from,end),visibility:'public'})
+      if (end<said.length && /[\uD800-\uDBFF]/.test(said[end-1]!)) end++
+      this.add(at,role,{...links,...(part && {continuation:true}),...(part && links.event_id && {event_id:links.event_id+'#'+part}),body:said.slice(from,end),visibility:'public'})
       from=end
     }
   }

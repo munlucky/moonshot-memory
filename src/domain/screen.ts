@@ -131,7 +131,27 @@ export function safeAll<T>(value:T):T {
 export function screen(input:string):{body:string, masks:Mask[]} {
   // Characters that hide or reorder text carry nothing the user meant to say.
   const text = visible(input)
-  const hits = find(text), korean = /[가-힣]/.test(text), seen = new Map<string,string>(), counts:Record<string,number> = {}
+  return replaceHits(text,find(text))
+}
+
+// Find ranges on the entire utterance, including the name on the other side of a cut.
+// Keep offsets local to each original event so references and cursor positions stay stable.
+export function screenParts(parts:string[]) {
+  const clean = parts.map(visible), hits=find(clean.join(''))
+  let from=0, first=0
+  return clean.map(text=>{
+    const end=from+text.length, ranges:Hit[]=[]
+    while (first<hits.length && hits[first]!.end<=from) first++
+    for(let i=first; i<hits.length && hits[i]!.start<end; i++) {
+      const hit=hits[i]!
+      ranges.push({...hit,start:Math.max(0,hit.start-from),end:Math.min(end,hit.end)-from})
+    }
+    from=end
+    return replaceHits(text,ranges)
+  })
+}
+function replaceHits(text:string,hits:Hit[]) {
+  const korean = /[가-힣]/.test(text), seen = new Map<string,string>(), counts:Record<string,number> = {}
   let body = '', end = 0
   for (const {label,start,end:stop} of hits) {
     const key = label+'\0'+text.slice(start,stop)
