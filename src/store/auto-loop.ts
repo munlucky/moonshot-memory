@@ -322,15 +322,27 @@ function learn(b:Binding, host:ExtractHost, pick:Set<string>, execHost?:HostExtr
       else left++
       continue
     }
-    withProject(b,p=>{
-      const r = review(p,proposal_id)
-      if (r.missing.length) return void left++
-      const {wiki_id} = approve(p,proposal_id,r.digest)
-      applied.push({wiki_id,proposal_id,text:r.diff.after,...(r.diff.before && {before:r.diff.before}),at:new Date().toISOString(),told:false})
-    })
+    try {
+      withProject(b,p=>{
+        const r = review(p,proposal_id)
+        if (r.missing.length) return void left++
+        const {wiki_id} = approve(p,proposal_id,r.digest)
+        applied.push({wiki_id,proposal_id,text:r.diff.after,...(r.diff.before && {before:r.diff.before}),at:new Date().toISOString(),told:false})
+      })
+    } catch (e) {
+      if (!(e instanceof Fault && e.code==='CONFLICT')) throw e
+      left++
+      continue
+    }
+    // A later proposal may conflict or fail. Preserve notice and undo as soon as the wiki exists.
+    const saved=applied.at(-1)
+    if(saved?.proposal_id===proposal_id) {
+      const latest=state(b)
+      save(file(b),{...latest,applied:[...latest.applied,saved].slice(-200)})
+    }
   }
   const latest = state(b)
-  save(file(b),{...latest,seen:{...latest.seen,...handled},applied:[...latest.applied,...applied].slice(-200),
+  save(file(b),{...latest,seen:{...latest.seen,...handled},
     questions:[...(latest.questions ?? []),...questions].slice(-50),
     provisional:[...(latest.provisional ?? []),...provisional].slice(-50)})
   return {host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,provisional:provisional.length,asked:questions.length,left,cost_usd:res.cost_usd}
