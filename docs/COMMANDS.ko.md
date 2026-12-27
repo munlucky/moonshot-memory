@@ -241,7 +241,7 @@ moonmem review --interactive
 moonmem setup claude
 ~~~
 
-`extract run`은 저장된 최근 세션 최대 60개를 고른 호스트의 모델에 보내 사용자가 말한 규칙, 교정, 이유 있는 선택, 실패와 해결, 반복 요청을 제안으로 만든다. 모델 사용량이 든다. 제안은 승인 전에는 전달되지 않는다. 이미 승인된 규칙을 바꾸는 말이면 그 규칙을 대체하는 정정으로 제안한다. 제안의 `event`로 `moonmem session show <session_id> --from <N>`을 실행하면 사용자가 말한 원문을 볼 수 있다.
+`extract run`은 선택한 호스트의 최근 세션만 최대 60개까지 그 호스트의 모델에 보내 사용자가 말한 규칙, 교정, 이유 있는 선택, 실패와 해결, 반복 요청을 제안으로 만든다. 미리보기(`--dry-run`)도 모델 사용량이 든다. 제안은 승인 전에는 전달되지 않는다. 이미 승인된 규칙을 바꾸는 말이면 그 규칙을 대체하는 정정으로 제안한다. 제안의 `event`로 `moonmem session show <session_id> --from <N>`을 실행하면 사용자가 말한 원문을 볼 수 있다.
 
 `moonmem setup claude|codex|qwen|agy`를 적용하면 SessionStart 훅도 사용자 설정에 등록한다. 기존 훅은 그대로 두고 맨 뒤에 추가한다. Codex는 승인한 훅만 실행하므로 Codex에서 `/hooks`를 열어 한 번 승인한다. 훅은 메모리 홈의 `hook.mjs`를 부르고, 이 파일이 현재 설치본을 찾아 실행한다. 설치본을 바꿔도 훅 명령이 같아 Codex에서 다시 승인할 필요가 없다. 직접 넣으려면 `moonmem hook-config claude|codex|qwen|agy`의 출력을 쓴다. 네 호스트 모두 세션 시작 때 승인한 지식을 넣는다. Qwen은 재개·초기화·압축·분기 때도 넣는다. Antigravity는 새 대화에서만 넣는다. 프로젝트를 확인할 수 없으면 지식을 보내지 않는다. 호스트의 길이 한도를 넘는 항목은 줄이지 않고 남은 수와 `memory_recall` 안내를 적는다. 저장소의 SOT와 다르면 SOT를 따르고 사용자에게 알리게 한다.
 

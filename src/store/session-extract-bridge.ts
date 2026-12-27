@@ -336,6 +336,7 @@ export function runHostExtraction(
   opts: ExtractBridgeOptions & { host?: ExtractHost; execHost?: HostExtractorFn; handled?: Record<string, number> } = {}
 ) {
   const host: ExtractHost = opts.host ?? 'claude'
+  opts = {...opts,only:host}
   // Only the initial read advances auto extraction. Verification can see newer events.
   const sessions = loadStoredSessionsForExtraction(binding, opts, opts.handled)
   if (!sessions.length) {
