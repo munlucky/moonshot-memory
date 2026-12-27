@@ -15,7 +15,7 @@ test('temporary memory has its own section after the rules, five items at most, 
   words.forEach((w,i) => say('s'+i,i+1,`Not that, I want ${w}.`))
   await run(() => [item('declared_rule','Use tabs.','Always use tabs here.'),...words.map(w => item('correction',`Make ${w}.`,`Not that, I want ${w}.`))])
   const text = hook()
-  assert.ok(text.indexOf('Use tabs.')<text.indexOf('Unconfirmed temporary memory (미확인 임시 기억)'))
+  assert.ok(text.indexOf('Always use tabs here.')<text.indexOf('Unconfirmed temporary memory (미확인 임시 기억)'))
   assert.match(text,/The current code, the repository SOT, the approved rules and what the user says now always come first\./)
   assert.match(text,/"아니야"[^\n]*moonmem undo ID/)
   const shown = lines(text)
@@ -76,7 +76,7 @@ test('old sessions teach only how the user works, the latest statement wins, and
   assert.deepEqual(prompts.map(([past,text]) => [past,text.includes('[USER] Always answer me in English'),text.includes('tabs here')]),[[true,true,false],[false,false,true]])
   assert.deepEqual(hosts.map(h => [!!h.past,h.sessions,h.applied,h.asked]),[[true,9,undefined,undefined],[false,1,1,0]])
   const text = raw('hook-context','--host','claude').stdout
-  assert.deepEqual(lines(text).map(([,l]) => l.split(' (')[0]),['Never answer in English.','Show the test result first.'])
+  assert.deepEqual(lines(text).map(([,l]) => l.split(' (')[0]),['Never answer me in English.','Always show me the test result first.'])
   assert.ok(!/priceTable|SQLite|faster|to the end|push when|fast skill|not in effect/.test(text))
   assert.equal(cli('auto','report').totals.provisional,2)
   await run(() => [])

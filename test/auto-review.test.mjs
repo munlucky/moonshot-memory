@@ -93,7 +93,7 @@ test('what the user took back reaches no model again, and cannot return in other
   const head = text => text.split('=== SESSION')[0]
   assert.ok(!asked.some(([,text]) => /apricot/.test(head(text))))
   assert.ok(head(asked[0][1]).includes('walnut') && !head(asked[1][1]).includes('walnut'),'what waits goes only to the host it came from')
-  assert.deepEqual(cli('auto','status').applied.map(a => a.text),['Keep pears. (user said: "Always keep pears.")'])
+  assert.deepEqual(cli('auto','status').applied.map(a => a.text),['Always keep pears.'])
   assert.equal(hosts[1].applied,1)
 })
 

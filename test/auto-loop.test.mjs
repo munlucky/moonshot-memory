@@ -17,22 +17,22 @@ test('only a plain, recent rule is applied without asking, it is announced once 
   await run(() => [item('declared_rule','Use tabs.','Always use tabs here.'),item('declared_rule','Use CRLF.','Always use CRLF here.'),
     item('correction','Banners are amber.','Not that, use amber for the banner.')])
   const [rule,...none] = cli('auto','status').applied
-  assert.deepEqual([rule.text,none],['Use tabs. (user said: "Always use tabs here.")',[]])
-  assert.deepEqual(cli('review').items.map(i => i.diff.after.split(' (')[0]).sort(),['Banners are amber.','Use CRLF.'])
-  assert.deepEqual(cli('auto','status').provisional.map(i => i.text.split(' (')[0]),['Banners are amber.','Use CRLF.'])
+  assert.deepEqual([rule.text,none],['Always use tabs here.',[]])
+  assert.deepEqual(cli('review').items.map(i => i.diff.after.split(' (')[0]).sort(),['Always use CRLF here.','Banners are amber.'])
+  assert.deepEqual(cli('auto','status').provisional.map(i => i.text.split(' (')[0]),['Banners are amber.','Always use CRLF here.'])
 
   // A manual look does not use up the notice.
   assert.ok(!raw('hook-context').stdout.includes('Newly remembered'))
   const first = raw('hook-context','--host','claude').stdout
   assert.ok(first.includes('Newly remembered') && first.includes(rule.wiki_id))
   const second = raw('hook-context','--host','codex').stdout
-  assert.ok(second.includes('Use tabs.') && !second.includes('Newly remembered'))
+  assert.ok(second.includes('Always use tabs here.') && !second.includes('Newly remembered'))
 
   assert.equal(cli('undo',rule.wiki_id.slice(0,8)).status,'undone')
-  assert.ok(!raw('hook-context').stdout.includes('Use tabs.'))
+  assert.ok(!raw('hook-context').stdout.includes('Always use tabs here.'))
   say('d',0,'Again. Always use tabs here.')
   await run(() => [item('declared_rule','Use tabs.','Always use tabs here.')])
-  assert.ok(!raw('hook-context').stdout.includes('Use tabs.'))
+  assert.ok(!raw('hook-context').stdout.includes('Always use tabs here.'))
 })
 
 test('an unclear statement is used as temporary memory without a question, and every item shows what the user said',async t => {
@@ -74,10 +74,10 @@ test('a plain change replaces the old rule at once, names it, and undo brings it
   say('b',0,'From now on use spaces.')
   await run(() => [item('declared_rule','Use spaces.','From now on use spaces.',{replaces:wiki_id})])
   const text = hook()
-  assert.match(text,/Use spaces\..* \| replaces: Use tabs\./)
-  assert.ok(!/^- \[\w{8}\] Use tabs/m.test(text))
+  assert.match(text,/From now on use spaces\..* \| replaces: Always use tabs here\./)
+  assert.ok(!/^- \[\w{8}\] Always use tabs/m.test(text))
   cli('undo',cli('auto','status').applied.at(-1).wiki_id)
-  assert.ok(raw('hook-context').stdout.includes('Use tabs.') && !raw('hook-context').stdout.includes('Use spaces.'))
+  assert.ok(raw('hook-context').stdout.includes('Always use tabs here.') && !raw('hook-context').stdout.includes('From now on use spaces.'))
 })
 
 test('a change of a rule and a permission are asked once, two at a time, and only an answer changes them',async t => {
@@ -158,7 +158,7 @@ test('a subagent and a session another program opened get the rules, but not wha
     ['codex',codex('sub',{source:{subagent:{thread_spawn:{}}},thread_source:'user'})]]
   for (let i=0;i<3;i++) for (const [host,input] of unseen) {
     const out = start(host,input)
-    assert.ok(out.includes('Use tabs.') && !/Newly remembered|not in effect|keeps the goal|temporary memory|Sort imports/.test(out),host)
+    assert.ok(out.includes('Always use tabs here.') && !/Newly remembered|not in effect|keeps the goal|temporary memory|Sort imports/.test(out),host)
   }
   const starts = () => cli('auto','report').projects[0].starts
   assert.deepEqual(starts(),{})

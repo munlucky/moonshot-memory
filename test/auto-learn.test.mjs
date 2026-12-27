@@ -77,7 +77,7 @@ test('the report counts what was applied, undone and answered in every project, 
   t.after(() => { setup.extra = {} })
   const plain = raw('auto','report').stdout
   assert.ok(plain.includes('자동 적용 2건 중 되돌림 1건') && plain.includes('It forgot my port.') && !/tabs|imports|amber/.test(plain))
-  assert.match(raw('auto','report','--text').stdout,/\+ Sort imports[^]*되돌림: Use tabs/)
+  assert.match(raw('auto','report','--text').stdout,/\+ Always sort imports[^]*되돌림: Always use tabs here/)
   setup.extra = {MOONMEM_LANG:'en'}
   const english = raw('auto','report','--text').stdout
   assert.ok(english.includes('Rules learned 2, undone 1') && !/[가-힣]/.test(english))
@@ -132,7 +132,7 @@ test('what the user says holds in the next session, and only new, recent words a
   cli('auto','on')
   assert.equal(learn([item('declared_rule','Use tabs.','Always use tabs here.')]).hosts[0].applied,1)
   assert.ok(asked[0].includes('use tabs') && !asked[0].includes('sort imports'),'older sessions wait for the daily run')
-  assert.match(raw('hook-context','--host','claude').stdout,/Newly remembered[^]*Use tabs\./)
+  assert.match(raw('hook-context','--host','claude').stdout,/Newly remembered[^]*Always use tabs here\./)
   assert.deepEqual([learn([]).reason,asked.length],['nothing new',1])
   // It collects nothing, so the daily run is still due and still missing.
   const log = join(process.env.MOONSHOT_MEMORY_HOME,'projects',binding.project_id,'auto-log.jsonl')

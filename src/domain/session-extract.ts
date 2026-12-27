@@ -114,9 +114,13 @@ export function saysTheSame({ claim, evidence_quotes }: Pick<VerifiedKnowledge, 
 // The model may translate a rule or say more than the user did. Of 26 real proposals 14 shared too little with their quote
 // to be used. When the quote itself says that it holds from then on, it is the rule: nothing is closer to the user.
 export function inOwnWords(item: VerifiedKnowledge): VerifiedKnowledge {
-  if (saysTheSame(item)) return item
   const said = item.evidence_quotes.join(' ').replace(/\s+/g, ' ').trim()
-  return said.length <= 300 && item.evidence_quotes.every(q => LASTING.test(q)) ? { ...item, claim: said } : item
+  // Keep the evidence check, but never publish a generated paraphrase or reason as a user's standing rule.
+  if (saysTheSame(item)) {
+    if (item.type==='declared_rule' || item.replaces) return {...item,claim:said,reason:''}
+    return {...item,reason:''}
+  }
+  return said.length <= 300 && item.evidence_quotes.every(q => LASTING.test(q)) ? { ...item, claim: said, reason:'' } : {...item,reason:''}
 }
 
 export function serializeSessionsForExtraction(sessions: RawSession[], known: KnownKnowledge[] = []): string {
