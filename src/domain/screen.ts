@@ -116,10 +116,11 @@ function find(text:string) {
   return kept
 }
 
-export const hasValue = (text:string) => find(text).length>0
+export const visible = (text:string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,'')
+export const hasValue = (text:string) => find(visible(text)).length>0
 
 // The same replacement for text on its way out: into a rule, to another agent, or to a shared folder.
-export const safeText = (text:string) => hasValue(text) ? screen(text).body : text
+export const safeText = (text:string) => screen(text).body
 export function safeAll<T>(value:T):T {
   if (typeof value==='string') return safeText(value) as T
   if (Array.isArray(value)) return value.map(safeAll) as T
@@ -129,7 +130,7 @@ export function safeAll<T>(value:T):T {
 
 export function screen(input:string):{body:string, masks:Mask[]} {
   // Characters that hide or reorder text carry nothing the user meant to say.
-  const text = input.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f]/g,'')
+  const text = visible(input)
   const hits = find(text), korean = /[가-힣]/.test(text), seen = new Map<string,string>(), counts:Record<string,number> = {}
   let body = '', end = 0
   for (const {label,start,end:stop} of hits) {
