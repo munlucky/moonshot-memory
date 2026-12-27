@@ -192,10 +192,19 @@ export function openWork(p: RecallView, limit = 2500, now = Date.now(), byComman
   const shown = new Set<string>()
   let hidden = false
   let left = limit-Buffer.byteLength(OPEN_WORK)
-  for (const head of heads(p)) {
-    // Two unlinked updates of one task leave two heads. The newer one speaks for it.
+  const open=heads(p), counts=new Map<string,number>()
+  for (const head of open) counts.set(head.task_id,(counts.get(head.task_id) ?? 0)+1)
+  for (const head of open) {
     if (shown.has(head.task_id) || now-Date.parse(head.recorded_at)>RECENT_MS) continue
     shown.add(head.task_id)
+    if (counts.get(head.task_id)!>1) {
+      const block=safeText('## '+head.task_id+'\nMultiple branches. Use '+how+' and choose a handoff before continuing.')
+      const size=Buffer.byteLength(block)+2
+      if (blocks.length===3 || size>left) { hidden=true; continue }
+      blocks.push(block)
+      left-=size
+      continue
+    }
     const {goal,plan} = aim(p,head)
     if (goal===undefined) continue
     if (blocks.length===3) { hidden = true; break }
