@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { requireThat } from '../../domain/records.js'
-import { task } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
 import { transaction } from '../../store/session-index.js'
 import { episodeSummary, episodeSummaryByRecords } from '../../store/episodes.js'
@@ -80,7 +79,7 @@ export const qwenEpisodeTool: Tool = {
 
 const recordIdList = z.array(z.string().min(1).max(128)).min(1).max(5).refine(ids => new Set(ids).size === ids.length)
 const episodeInput = z.union([
-  z.strictObject({ task_id: task }),
+  z.strictObject({ task_id: z.string().min(1).refine(value=>[...value].length<=128) }),
   z.strictObject({ record_ids: recordIdList })
 ])
 
