@@ -1,3 +1,4 @@
+import { executable } from '../executable.js'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -97,7 +98,9 @@ export function importRun(binding: Binding, run: string, task: string, confirm?:
   const runtime = join(process.env.MOONSHOT_RELAY_HOME || join(homedir(),'.moonshot-relay'),'dist','src','cli','relay.js')
   const args = ['status','--run-id',run,'--timeline','--json']
   const local = existsSync(runtime)
-  const result = spawnSync(local ? process.execPath : 'relay',local ? [runtime,...args] : args,
+  const [command,...prefix]=local ? [process.execPath,runtime] : executable('relay')
+  requireThat(command,'RELAY_UNAVAILABLE',4)
+  const result = spawnSync(command,[...prefix,...args],
     {cwd:binding.root,encoding:'utf8',shell:false,timeout:30000,maxBuffer:32*1024*1024})
   requireThat(result.status === 0 && !result.error,'RELAY_UNAVAILABLE',4)
   let raw

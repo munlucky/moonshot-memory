@@ -1,3 +1,4 @@
+import { executable } from '../adapters/executable.js'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -270,9 +271,12 @@ export function defaultExecHost(host: ExtractHost, systemPrompt: string, transcr
   delete env.CLAUDECODE
   delete env.CLAUDE_CODE_ENTRYPOINT
 
+  const unavailable={ok:false,limit:false,text:'',cost_usd:0,reason:'CLIENT_UNAVAILABLE'}
   if (host === 'claude') {
+    const [command,...prefix]=executable(host)
+    if (!command) return unavailable
     env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
-    const r = spawnSync('claude', [
+    const r = spawnSync(command, [...prefix,
       '-p', task,
       '--no-session-persistence',
       '--tools', '',
@@ -298,8 +302,8 @@ export function defaultExecHost(host: ExtractHost, systemPrompt: string, transcr
   const appData = process.env.APPDATA ?? ''
   const codexJs = appData ? join(appData, 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.js') : ''
   const useNode = Boolean(codexJs && existsSync(codexJs))
-  const cmd = useNode ? process.execPath : (process.platform === 'win32' ? 'codex.cmd' : 'codex')
-  const baseArgs = useNode ? [codexJs] : []
+  const [cmd,...baseArgs]=useNode ? [process.execPath,codexJs] : executable(host)
+  if (!cmd) return unavailable
   const args = [
     ...baseArgs,
     'exec',
