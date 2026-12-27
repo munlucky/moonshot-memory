@@ -1,10 +1,10 @@
 import { existsSync, lstatSync, realpathSync, readFileSync, mkdirSync, statSync } from 'node:fs'
 import { resolve, dirname, basename, join, relative, isAbsolute, sep } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
-import { replaceFile, stage } from './files.js'
+import { replaceFile, stage, withFileLock } from './files.js'
 import { commitIds, git, probeGit } from '../adapters/git/checkout.js'
 
 export function home() {
@@ -21,6 +21,9 @@ const bindings = z.array(z.strictObject({binding_id: uuid, project_id: projectId
   git:z.strictObject({family:z.string(),checkout:z.string()}).optional(),relay:z.array(link).optional()}))
 export type Binding = z.infer<typeof bindings>[number]
 const file = () => join(home(), 'bindings.json')
+// Registration is the first write to a home. Leave no permanent lock file in its inventory.
+// Collisions only serialize a few unrelated registrations, and the temporary file count is bounded.
+const registryLock = () => join(tmpdir(),'moonmem-bindings-'+inputDigest('home',normalizeAttributionPath(home())).slice(0,2))
 function load() {
   if (!existsSync(file())) return []
   const result = bindings.safeParse(JSON.parse(readFileSync(file(), 'utf8')))
@@ -80,6 +83,9 @@ function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?
 }
 
 export function bind(root?: string, project?: string, linkedOnly=false) {
+  return withFileLock(registryLock(),()=>bindLocked(root,project,linkedOnly))
+}
+function bindLocked(root:string|undefined, project:string|undefined, linkedOnly:boolean) {
   requireThat(project === undefined || projectId.safeParse(project).success)
   if (root===undefined) root=git(process.cwd(),['rev-parse','--show-toplevel'])
   requireThat(existsSync(root) && statSync(root).isDirectory())
@@ -139,6 +145,9 @@ export function current(autoBind=false) {
   }
 }
 export function connectRun(binding: Binding, target: z.infer<typeof link>, confirm?: string) {
+  return withFileLock(registryLock(),()=>connectLocked(binding,target,confirm))
+}
+function connectLocked(binding:Binding,target:z.infer<typeof link>,confirm?:string) {
   const all = load()
   const owner = all.find(b => b.relay?.some(item => item.run_id === target.run_id))
   const existing = owner?.relay?.find(item => item.run_id === target.run_id)

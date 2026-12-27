@@ -1,4 +1,7 @@
-import { openSync, closeSync, fsyncSync, renameSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { dirname } from 'node:path'
+import { Fault } from '../domain/records.js'
+import { mkdirSync, openSync, closeSync, fsyncSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
 export function stage(file: string, data: string) {
@@ -23,4 +26,19 @@ export function replaceFile(temp: string, file: string, waitMs = 1000) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
     }
   }
+}
+
+// Serialize only local read/modify/replace transactions. SQLite releases its lock on exit,
+// even after a crash. The empty sidecar holds no state and is independent of the search index.
+export function withFileLock<T>(file:string, change:()=>T, timeout=5000):T {
+  mkdirSync(dirname(file),{recursive:true,mode:0o700})
+  const db = new DatabaseSync(file+'.lock.sqlite')
+  try {
+    try { db.exec('PRAGMA busy_timeout='+timeout+'; BEGIN IMMEDIATE') }
+    catch (error) {
+      if ((error as {errcode?:number}).errcode===5) throw new Fault('BUSY',3)
+      throw error
+    }
+    return change()
+  } finally { db.close() }
 }
