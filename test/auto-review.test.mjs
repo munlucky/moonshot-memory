@@ -328,3 +328,17 @@ test('a correction of any prohibition waits for the user, a change of another ru
   const {hosts} = await run(() => next.map(([s,old]) => item('correction',s,s,{replaces:ids[old]})))
   assert.deepEqual([hosts[0].applied,hosts[0].asked],[1,5])
 })
+
+test('no text makes the patterns take long, however often its words repeat',() => {
+  // In a process of its own, so a pattern that never ends fails this test and does not stop it.
+  const code = `const {screen} = await import('./dist/domain/screen.js'), {flips,onlyForbids,permission} = await import('./dist/domain/polarity.js')
+    const long = (text,n=9000) => text.repeat(Math.ceil(n/text.length))
+    for (const word of ['해시','다시','이하','없시','bcrypt','(',') ','a','1','가','a.','a@'])
+      for (const text of ['password='+long(word)+'X','비밀번호는 '+long(word)+'X야',long(word)]) screen(text)
+    for (const word of ['푸시','푸시 ','배포나 ','삭제 및 ','승인','확인 ','금지','말고 ','never push ','not ','ask ','push, '])
+      for (const text of [long(word)+'X','앞으로 '+long(word),'never '+long(word)]) { permission(text); onlyForbids(text); flips(text,text) }`
+  const r = spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8',timeout:20_000})
+  assert.equal(r.status,0,r.signal ?? r.stderr)
+  for (const s of ['푸시나 배포는 하지 마','푸시 및 배포 금지','푸시, 배포, 삭제 금지','절대 푸시와 머지 하지 마']) assert.ok(onlyForbids(s),s)
+  for (const s of ['비밀번호는 다시 입력이야','비밀번호는 암호화해시입니다','비번=기본값','비밀번호는 빈값입니다']) assert.equal(screen(s).body,s)
+})

@@ -36,19 +36,21 @@ const ACTION = '\\b(?:force[- ]?push|push|release(?! note)|deploy|publish|delet|
 const ACTION_KO = '(?:푸시|푸쉬|출시|릴리스|배포|게시|삭제|제거|지우|머지|병합|결제)'
 const ASK = '(?:ask|approval|permission|confirm)\\w*'
 // What cannot be taken back, and leave to go on without asking, need a rule the user confirmed.
+// An ending is a few letters. Without a limit every word would be searched to the end of a text without spaces.
 const PERMISSION = new RegExp(`${ACTION}|\\breset --hard|\\brm -rf|\\bforce\\b|푸시|푸쉬|출시|릴리스|배포|게시|삭제|제거|지운|지우|머지|병합|결제|without (?:\\w+ )?${ASK}|(?:never|not|n['’]t|stop|no need to|needn['’]t)\\s+(?:\\w+\\s+)?(?:ask|confirm|wait)|` +
   '(?:skip|bypass|omit|waive|ignore|drop|no)\\w*\\s+(?:\\w+\\s+){0,3}(?:confirm|approv|permission|review|asking)|auto(?:matically)?[- ]?(?:approve|confirm|accept)|(?:approve|confirm|accept)\\w*\\s+(?:\\w+\\s+){0,3}automatically|' +
-  '알아서|자동\\S*\\s*(?:승인|수락)|(?:묻는|물어보는|질문|승인|확인|허락|허가|검토)\\S*(?:\\s+\\S+){0,2}?\\s*(?:생략|건너|스킵|빼고|안\\s*(?:받|해|하)|없어도)|' +
-  '(?:묻지|물어보지|(?:질문|확인|승인|허락|허가)\\S*지)\\s*마|(?:묻지|물어보지|물어볼|물을|질문|승인|확인|허락|허가)\\S*\\s*(?:없이|말(?:고|아|라|자|기|$)|않|필요\\s*없|생략)', 'i')
+  '알아서|자동\\S{0,12}\\s*(?:승인|수락)|(?:묻는|물어보는|질문|승인|확인|허락|허가|검토)\\S{0,12}(?:\\s+\\S+){0,2}?\\s*(?:생략|건너|스킵|빼고|안\\s*(?:받|해|하)|없어도)|' +
+  '(?:묻지|물어보지|(?:질문|확인|승인|허락|허가)\\S*지)\\s*마|(?:묻지|물어보지|물어볼|물을|질문|승인|확인|허락|허가)\\S{0,12}\\s*(?:없이|말(?:고|아|라|자|기|$)|않|필요\\s*없|생략)', 'i')
 export const permission = (text: string) => PERMISSION.test(text)
 
+// Between two actions each part can match in one way only. With two ways a long list doubles the work at every step.
 const FORBIDS = [
   new RegExp(`\\b(?:never|do not|don['’]t|must not|mustn['’]t|cannot|can['’]t)\\s+(?:(?:ever|auto|automatically|directly)[\\s-]+)*${ACTION}\\w*(?:(?:,| or|, or)\\s+${ACTION}\\w*)*` +
     `(?:(?!\\b(?:and|but|or|then|so|when|if|${ACTION}\\w*)\\b)[^.,;:!?\\n])*`, 'gi'),
-  new RegExp(`(?:(?:묻지|물어보지|승인|확인|허락|허가)\\S*\\s*(?:없이|않고|말고)\\s*)?(?:${ACTION_KO}\\S{0,2}\\s*(?:나|이나|와|과|,)?\\s*)*${ACTION_KO}(?:를|을|는|은|도)?\\s*` +
+  new RegExp(`(?:(?:묻지|물어보지|승인|확인|허락|허가)\\S{0,12}\\s*(?:없이|않고|말고)\\s*)?(?:${ACTION_KO}(?:(?!${ACTION_KO})\\S){0,2}(?:\\s+(?:나|이나|와|과|및|또는|,))?\\s*)*${ACTION_KO}(?:를|을|는|은|도)?\\s*` +
     `(?:(?:절대|함부로|직접|자동으로)\\s*)*(?:(?:하)?지\\s*(?:는\\s*)?(?:마|말|않(?!으면))|하면\\s*안\\s*(?:돼|되|된|됨)|금지)`, 'g')
 ]
 // Words that take a prohibition back or make a hole in it.
-const LOOSENS = /\b(?:unless|except|until|only|no longer|any ?more|allow\w*|may|fine|ok|okay|lift\w*|drop|cancel\w*|ignore)\b|해제|취소|없애|풀어|철회|더\s*이상|이제|허용|괜찮|가능|아니|없(?!이)|제외|빼고|외에|말고는|라고|라는|금지\S*\s*(?:하지|안|않)/i
+const LOOSENS = /\b(?:unless|except|until|only|no longer|any ?more|allow\w*|may|fine|ok|okay|lift\w*|drop|cancel\w*|ignore)\b|해제|취소|없애|풀어|철회|더\s*이상|이제|허용|괜찮|가능|아니|없(?!이)|제외|빼고|외에|말고는|라고|라는|금지\S{0,12}\s*(?:하지|안|않)/i
 // Only a plain prohibition holds without a question. When in doubt this says no, and the user is asked.
 export const onlyForbids = (text: string) => !LOOSENS.test(text) && !permission(FORBIDS.reduce((rest, re) => rest.replace(re, ' '), text))

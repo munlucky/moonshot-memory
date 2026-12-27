@@ -52,7 +52,17 @@ function named(text:string, m:RegExpExecArray|RegExpMatchArray) {
   if (/로$/.test(word) && SETS.test(rest)) return word.replace(/으?로$/,'')
   return korean.test(word) && last && !PREDICATE.test(word) ? word : ''
 }
-const POLICY = /^(?:bcrypt|scrypt|argon2\w*|sha-?\d*|md5|hash\w*|env|\.env|required|optional|null|절대|항상|반드시|꼭|아직|매번|모두|따로|다시|바로|그냥|지금|나중에|필수|선택|암호|해시|평문|공개|보안|기밀|민감|중요|동일|다르|다른|최소|최대|영문|한글|숫자|문자|길이|글자|자리|이상|이하|없|있|변경|입력|저장|금지|표시|가림|가려|마스킹|환경|변수|설정|기본|임시|랜덤|무작위|난수|자동|생성|관리|별도|직접|필요|문제|오류|에러|버그|틀|맞|실패|만료|노출|확인|사용|제외|삭제|로그|서버|파일|토큰|시크릿|규칙|정책|항목|필드|칸|대상|그대로|예시|빈\s*값|비워|이유|원인|핵심|전부|값|용|된|한|할|하|되|적|형|화|만|이|그|의|은|는|을|를|시|후|전|때|중|해|서|지|음|다|고)+$/i
+const POLICY_NAME = /^(?:bcrypt|scrypt|argon2\w*|sha-?\d*|md5|hash\w*|env|\.env|required|optional|null)/i
+const POLICY_WORDS = `절대 항상 반드시 꼭 아직 매번 모두 따로 다시 바로 그냥 지금 나중에 필수 선택 암호 해시 평문 공개 보안 기밀 민감 중요 동일 다르 다른 최소 최대 영문 한글 숫자 문자 길이 글자 자리 이상 이하 없 있 변경 입력 저장 금지 표시 가림 가려 마스킹 환경 변수 설정
+  기본 임시 랜덤 무작위 난수 자동 생성 관리 별도 직접 필요 문제 오류 에러 버그 틀 맞 실패 만료 노출 확인 사용 제외 삭제 로그 서버 파일 토큰 시크릿 규칙 정책 항목 필드 칸 대상 그대로 예시 빈값 비워 이유 원인 핵심 전부 값 용 된 한 할 하 되 적 형 화 만
+  이 그 의 은 는 을 를 시 후 전 때 중 해 서 지 음 다 고`.split(/\s+/)
+// The words overlap ("다시" is also "다" and "시"), and a pattern tries every way to cut a text into them. Mark instead how
+// far they reach, so each place is looked at once.
+function policy(value:string) {
+  const text = value.replace(POLICY_NAME,''), reached = new Set([0])
+  for (const at of reached) for (const word of POLICY_WORDS) if (text.startsWith(word,at)) reached.add(at+word.length)
+  return reached.has(text.length)
+}
 const mixed = (v:string) => /[A-Za-z]/.test(v) && /\d/.test(v)
 const luhn = (v:string) => [...v.replace(/\D/g,'')].reverse()
   .reduce((n,d,i)=>{ const x = Number(d)*(i%2 ? 2 : 1); return n+(x>9 ? x-9 : x) },0)%10===0
@@ -92,7 +102,7 @@ function find(text:string) {
   }
   for (const m of text.matchAll(NAMED)) {
     const value = named(text,m)
-    if (value.length>=2 && !code(value) && !POLICY.test(value) && !LENGTH_RULE.test(value)) add('password','credential',m.index+m[0].length-m[2]!.length,value)
+    if (value.length>=2 && !code(value) && !policy(value) && !LENGTH_RULE.test(value)) add('password','credential',m.index+m[0].length-m[2]!.length,value)
   }
   labelled(TOKEN,'key',v=>mixed(v) && !/^[\w-]+(?:[./][\w-]+)+$/.test(v))
   all(RUN,'key','credential',random)
