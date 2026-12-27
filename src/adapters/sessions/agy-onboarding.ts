@@ -482,6 +482,7 @@ export function approveAgyConversations(
     // Strict v2 entry only: never emit verified_finals.
     nextConvMap.set(convId, {
       conversation_id: convId,
+      ...(prior?.root_conversation_id && {root_conversation_id:prior.root_conversation_id}),
       project_id: binding.project_id,
       binding_id: binding.binding_id
     })
