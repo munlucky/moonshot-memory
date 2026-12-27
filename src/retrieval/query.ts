@@ -1,3 +1,4 @@
+import { missingExtraction } from '../store/extraction-source.js'
 import { hash, requireThat, sessionKey, validator, type Check, type RecordV1, type Wiki } from '../domain/records.js'
 import { ruleConflicts, supersededCopies } from './standing-rules.js'
 import { projectCurrent } from './current.js'
@@ -35,6 +36,10 @@ function inspector(p: RecallView, environment?:string, comparisons = new Map<str
     return result
   }
   return function inspect(r: RecordV1, missing: Set<string>, conflicts: Set<string>) {
+    if (r.kind==='wiki' || r.kind==='note') {
+      const id=missingExtraction(p,r)
+      if (id) missing.add(id)
+    }
     const refs = r.refs.filter(ref => ref.relation === 'evidence')
     const base = {id:r.id,kind:r.kind,summary:r.summary,review:p.review(r),
       recorded_at:r.recorded_at,source_ids:refs.map(ref => ref.dst)}

@@ -37,6 +37,7 @@ export type VerifiedKnowledge = {
   session_ids: string[]
   replaces?: string
   source: { session_id: string, seq?: number, at?: string }
+  sources?: VerifiedKnowledge['source'][]
   // Close to something the user took back or another host still has open. Only the user can tell whether it is the same.
   resembles?: true
 }
@@ -203,6 +204,7 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[],
     if (!Array.isArray(quotes) || !quotes.length) continue
 
     const matchedSessions = new Set<string>()
+    const sources=new Set<VerifiedKnowledge['source']>()
     const evidence: string[] = []
     let latest = -1
     const supported = quotes.every(q => {
@@ -216,6 +218,7 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[],
         if (!match.length) continue
         parts = match
         matchedSessions.add(turn.source.session_id)
+        sources.add(turn.source)
         latest = Math.max(latest, index)
       }
       evidence.push(...parts)
@@ -243,6 +246,7 @@ export function verifyExtractedKnowledge(items: unknown, sessions: RawSession[],
       reason: String(item.reason ?? '').trim(),
       evidence_quotes: evidence,
       session_ids: [...matchedSessions],
+      ...(sources.size>1 && {sources:[...sources]}),
       ...(typeof item.replaces === 'string' && replaceable.has(item.replaces) && { replaces: item.replaces }),
       source
     })

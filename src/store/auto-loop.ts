@@ -346,7 +346,7 @@ function learn(b:Binding, host:ExtractHost, pick:Set<string>, execHost?:HostExtr
       withProject(b,p=>{
         const r = review(p,proposal_id)
         if (r.missing.length) return void left++
-        const {wiki_id} = approve(p,proposal_id,r.digest)
+        const {wiki_id} = approve(p,proposal_id,r.digest,false,true)
         applied.push({wiki_id,proposal_id,text:r.diff.after,...(r.diff.before && {before:r.diff.before}),at:new Date().toISOString(),told:false})
       })
     } catch (e) {

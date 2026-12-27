@@ -1,3 +1,4 @@
+import { EXTRACT, missingExtraction } from '../store/extraction-source.js'
 import { localKey, hostEventKey } from './session.js'
 import { compare } from './check.js'
 import { safeText } from './screen.js'
@@ -176,6 +177,7 @@ function verifiedRange(p:Project,note:Note,r:Part) {
 }
 
 function provenance(p:Project,note:Note) {
+  if (missingExtraction(p,note)) return
   const sources=origins(p,note)
   if (!sources) {
     if (!note.event) return note.refs.length ? [] : [note.id]
@@ -285,7 +287,7 @@ export function approvedDecisionRange(p:Project,id:string) {
   return {wiki,note,part,...verifiedRange(p,note,part)}
 }
 
-export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-session'='moonmem') {
+export function propose(p: Project, data: unknown, producer:'moonmem'|'moonmem-session'|typeof EXTRACT='moonmem') {
   const given = validate(data)
   const input = validate({...given,claim:safeText(given.claim)})
   const id = requestId(p.binding.project_id, tool, input.request_id)
@@ -449,7 +451,7 @@ export function projectStatus(p:Project,environment?:string) {
 
 // keepTarget publishes a correction as a separate decision when both rules still
 // apply. The reviewed digest keeps binding the target, so stale reviews still fail.
-export function approve(p: Project, id: string, digest: string, keepTarget = false) {
+export function approve(p: Project, id: string, digest: string, keepTarget = false, automatic = false) {
   // A published correction has already superseded its target, including on INDEX_PENDING.
   for (const {record} of p.entries.values()) {
     if (record.kind === 'wiki' && record.refs.some(r => r.relation === 'proposal' && r.dst === id)) {
@@ -472,9 +474,9 @@ export function approve(p: Project, id: string, digest: string, keepTarget = fal
   }
   const published = keepTarget ? refs.filter(ref=>ref.relation !== 'supersedes') : refs
   const record = base(p.binding.project_id,note.task_id,body)
-  p.save({...record,...(note.producer==='moonmem-session' && {producer:note.producer}),kind:'wiki',...metadata(note),
+  p.save({...record,producer:note.producer,kind:'wiki',...metadata(note),
     ...(note.event || note.topics ? {basis:note.basis} : {}),type,title:body,body,refs:published,
-    review_digest:reviewDigest(published,body,note),verified:[{by:'user',at:record.recorded_at}]})
+    review_digest:reviewDigest(published,body,note),verified:[{by:automatic?'moonmem-auto':'user',at:record.recorded_at}]})
   return {wiki_id:record.id,status:'approved'}
 }
 

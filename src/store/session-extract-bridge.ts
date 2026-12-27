@@ -1,8 +1,8 @@
+import { EXTRACT, extractionRequest, keepSources } from './extraction-source.js'
 import { executable } from '../adapters/executable.js'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { inputDigest } from '../domain/records.js'
 import { claimTokens, normalizeClaim, propose } from '../domain/knowledge.js'
 import { flips } from '../domain/polarity.js'
 import { safeText } from '../domain/screen.js'
@@ -233,7 +233,10 @@ export function verifyAndApplyExtracted(
     const hosts = new Map(sessionStatus(binding).sessions.map(r => [String(r.session_key), r.host as EventHost]))
     withProject(binding, p => {
       for (const item of verified) {
-        const request_id = 'ext-' + inputDigest('extract-propose', [taskId, item.type, claimText(item), item.source]).slice(0, 24)
+        const key=extractionRequest(taskId,item.type,claimText(item),item.source)
+        const request_id=keepSources(p,key,(item.sources ?? []).map(r=>({
+          session_id:r.session_id,host:hosts.get(r.session_id)!,seq:r.seq ?? 0
+        })))
         const res = propose(p, {
           task_id: taskId,
           request_id,
@@ -244,7 +247,7 @@ export function verifyAndApplyExtracted(
           evidence_ids: [],
           // Opens with: moonmem session show SESSION_ID --from N
           event: { host: hosts.get(item.source.session_id)!, session_id: item.source.session_id, event_id: `seq-${item.source.seq ?? 0}` }
-        })
+        },EXTRACT)
         proposals.push({ proposal_id: res.proposal_id, claim: item.claim, type: item.type, item })
       }
     })

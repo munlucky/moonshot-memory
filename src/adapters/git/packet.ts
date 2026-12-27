@@ -1,3 +1,4 @@
+import { localExtraction } from '../../store/extraction-source.js'
 import { z } from 'zod'
 import { handoffDigest, hash, inputDigest, requestId, requireThat, reviewDigest, schema, uuid,
   type Check, type Handoff, type RecordV1, type Wiki } from '../../domain/records.js'
@@ -63,6 +64,7 @@ export function prepare(p: Project, ids: string[]) {
     const saved = p.entries.get(id)?.record
     requireThat(saved && (saved.kind === 'wiki' || saved.kind === 'handoff' ||
       (saved.kind === 'evidence' && saved.source === 'check')),'INVALID_REFERENCE')
+    requireThat(saved.kind!=='wiki' || !localExtraction(p,saved),'UNSAFE_CONTENT')
     const r = safeAll(saved)
     requireThat(r.producer!=='moonmem-session','UNSAFE_CONTENT')
     requireThat(!visiting.has(id),'INVALID_REFERENCE')

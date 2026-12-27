@@ -1,3 +1,4 @@
+import { missingExtraction } from './extraction-source.js'
 import { join } from 'node:path'
 import { compareClaims, normalizeClaim } from '../domain/knowledge.js'
 import { codeLike } from '../domain/session-extract.js'
@@ -40,7 +41,7 @@ export function liveProvisional(b:Binding, items:Provisional[], now=Date.now()) 
     const known = currentRules(p).rules.map(r=>r.text)
     return open.flatMap(item=>{
       const note = gone.has(item.proposal_id) || published(p,item.proposal_id) ? undefined : p.lookup(item.proposal_id)?.record
-      if (note?.kind!=='note') return []
+      if (note?.kind!=='note' || missingExtraction(p,note)) return []
       const text = safeText(normalizeClaim(note.claim))
       if (codeLike(bare(text))) return []
       if (known.some(k=>normalizeClaim(bare(k))===normalizeClaim(bare(text)) || conflicts(text,k))) return []

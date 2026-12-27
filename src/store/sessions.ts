@@ -1,3 +1,5 @@
+import { extractionLinks } from './extraction-source.js'
+import { loadCards, lockCards, saveCards } from './work-card.js'
 import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { home } from './bindings.js'
@@ -538,7 +540,9 @@ function writeBatch(p:Project,b:Selected,s=initial(b,p.binding.project_id),parse
 
 export function deleteSession(binding:Binding,id:string,confirm?:string) {
   requireThat(key.safeParse(id).success)
-  return transaction(binding,confirm!==undefined,p=>{
+  const unlock=confirm===undefined ? undefined : lockCards(binding)
+  requireThat(confirm===undefined || unlock,'BUSY',3)
+  try { return transaction(binding,confirm!==undefined,p=>{
     const s=ready(p,id)
     const parts=p.db.prepare('SELECT segment_id,digest FROM session_segments WHERE session_key=? ORDER BY segment_id').all(id)
     const files=segments(p,id)
@@ -549,10 +553,16 @@ export function deleteSession(binding:Binding,id:string,confirm?:string) {
     }
     const incoming=p.db.prepare(`SELECT r.* FROM session_refs r JOIN session_segments s
       USING(segment_id) WHERE s.session_key=? ORDER BY owner_kind,owner_id,segment_id,first_seq,last_seq`).all(id)
+    const extra=extractionLinks(p,s.host,id)
+    incoming.push(...extra)
+    const cards=loadCards(binding)
+    const card=cards.cards.find(c=>c.session_key===id)
     const affected=p.db.prepare(`WITH RECURSIVE impacted(id) AS (
       SELECT owner_id FROM session_refs JOIN session_segments USING(segment_id) WHERE session_key=?
+      UNION SELECT value FROM json_each(?)
       UNION SELECT refs.src FROM refs JOIN impacted ON refs.dst=impacted.id
-    ) SELECT docs.kind,docs.id,docs.digest FROM docs JOIN impacted USING(id) ORDER BY docs.id`).all(id)
+    ) SELECT docs.kind,docs.id,docs.digest FROM docs JOIN impacted USING(id) ORDER BY docs.id`).all(id,JSON.stringify(extra.map(r=>r.owner_id)))
+    if (card) affected.push({kind:'card',id,digest:inputDigest('session card',card)})
     const impact={project_id:binding.project_id,binding_id:binding.binding_id,session_key:id,
       events:s.count,segments:parts,incoming,affected,exclude_reimport:true,
       warning:'구간과 조회 위치를 삭제합니다. 연결된 경험·제안·위키는 출처 누락으로 남고 백업은 유지됩니다.'}
@@ -561,9 +571,11 @@ export function deleteSession(binding:Binding,id:string,confirm?:string) {
     requireThat(confirm===digest,'CONFLICT',3)
     const removed=parts.map(r=>({segment_id:String(r.segment_id),digest:String(r.digest)}))
     const tombstone={...s,excluded:true,removed,cursor:undefined,next:0,count:0,last_digest:undefined,last_batch:undefined,parser:undefined,boundaries:undefined}
+    if (card || cards.read.some(c=>c.session_key===id))
+      saveCards(binding,{...cards,cards:cards.cards.filter(c=>c.session_key!==id),read:cards.read.filter(c=>c.session_key!==id)})
     save(p,tombstone)
     p.published=id
     purge(p,tombstone)
     return {status:'deleted',session_key:id,missing_sources:incoming,excluded:true}
-  })
+  }) } finally { unlock?.() }
 }
