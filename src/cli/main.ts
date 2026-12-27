@@ -531,11 +531,11 @@ async function main() {
     const work = [who!=='nobody' && KEEP_GOALS,who!=='nobody' && commandHint(process.argv[1]!),withQuery(binding,p=>openWork(p,undefined,undefined,values.host==='qwen'),trace)].filter(Boolean).join('\n\n')
     const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
     const budget = limit === 'claude' || limit === 'codex' ? HOOK_LIMITS[limit] : Infinity
-    const room = budget-Buffer.byteLength(work)
+    const room = budget-Buffer.byteLength(work)-(work ? 3 : 1)
     const known = [work, formatHookContext(bullets.slice(0, count), bullets.slice(count),
       room)].filter(Boolean).join('\n\n')
     // Only a real host start tells the user and starts background work. A manual look changes nothing.
-    const newsRoom = values.host==='agy' || values.host==='qwen' ? budget-Buffer.byteLength(known)-2 : Infinity
+    const newsRoom = budget-Buffer.byteLength(known)-(known ? 3 : 1)
     const project = values.host ? [known, autoNews(binding,who,newsRoom)].filter(Boolean).join('\n\n') : known
     const confirmed = appendPersonal(project,budget-1)
     // What nobody confirmed gets the room that is left: first where the last work stands, then temporary memory.
