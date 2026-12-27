@@ -8,7 +8,7 @@ import { saysTheSame, type VerifiedKnowledge } from '../domain/session-extract.j
 import { AUTO_TASK, currentRules } from '../retrieval/standing-rules.js'
 import { home, inside, type Binding } from './bindings.js'
 import { withQuery } from './recall-index.js'
-import { replaceFile, stage } from './files.js'
+import { replaceFile, stage, withFileLock } from './files.js'
 import { bare, conflicts, idleProposals, liveProvisional, provisionalBlock, PROVISIONAL_MS, type Provisional } from './provisional.js'
 import { withProject } from './project.js'
 import { defaultExecHost, loadStoredSessionsForExtraction, runHostExtraction, type ExtractHost, type HostExtractorFn } from './session-extract-bridge.js'
@@ -38,6 +38,16 @@ function save(path:string, value:unknown) {
   replaceFile(stage(path,JSON.stringify(value)+'\n'),path)
 }
 const state = (b:Binding) => load<State>(file(b),{seen:{},applied:[]})
+
+// Keep JSON authoritative across processes. Never hold this lock across extraction or project I/O.
+function updateState(b:Binding, change:(current:State)=>State|undefined, timeout?:number) {
+  return withFileLock(file(b),()=>{
+    const next=change(state(b))
+    if (!next) return false
+    save(file(b),next)
+    return true
+  },timeout)
+}
 
 export function autoSettings() {
   let data
@@ -153,7 +163,8 @@ function adopt(b:Binding) {
   })
   if (!taken.length) return
   const ids = new Set(taken.map(t=>t.proposal_id))
-  save(file(b),{...s,questions:waiting.filter(q=>!ids.has(q.proposal_id)),provisional:[...(s.provisional ?? []),...taken].slice(-50)})
+  updateState(b,current=>({...current,questions:current.questions?.filter(q=>!ids.has(q.proposal_id)),
+    provisional:[...(current.provisional ?? []),...taken.filter(t=>current.questions?.some(q=>q.proposal_id===t.proposal_id))].slice(-50)}))
 }
 function saidAt(b:Binding, event?:{session_id:string,event_id:string}) {
   try { return event && showSession(b,event.session_id,Number(event.event_id.replace('seq-','')),1).events[0]?.observed_at }
@@ -166,7 +177,11 @@ const CALLS_PER_DAY = 12
 const calls = (b:Binding, now=Date.now()) => (state(b).quick ?? []).filter(at=>now-Date.parse(at)<86400_000)
 const callsLeft = (b:Binding) => CALLS_PER_DAY-calls(b).length
 const counted = (b:Binding, execHost:HostExtractorFn = defaultExecHost):HostExtractorFn => (...args) => {
-  save(file(b),{...state(b),quick:[...calls(b),new Date().toISOString()]})
+  const now=Date.now()
+  if (!updateState(b,s=>{
+    const recent=(s.quick ?? []).filter(at=>now-Date.parse(at)<86400_000)
+    return recent.length>=CALLS_PER_DAY ? undefined : {...s,quick:[...recent,new Date(now).toISOString()]}
+  })) return {ok:false,limit:true,cost_usd:0,text:''}
   return execHost(...args)
 }
 
@@ -217,7 +232,7 @@ function giveBack(b:Binding, host:ExtractHost) {
       })
     }
   }
-  save(file(b),{...s,seen:Object.fromEntries(Object.entries(s.seen).filter(([id])=>!left.has(id))),past_checked:{...s.past_checked,[host]:true}})
+  updateState(b,s=>({...s,seen:Object.fromEntries(Object.entries(s.seen).filter(([id])=>!left.has(id))),past_checked:{...s.past_checked,[host]:true}}))
 }
 type Run = {at:number, sessions:number, broke:boolean}
 type Word = {at:number, user:boolean, stored?:number}
@@ -239,11 +254,10 @@ function history(b:Binding, id:string, again:number) {
 function learnPast(b:Binding, host:ExtractHost, old:Set<string>, execHost?:HostExtractorFn): HostRun[] {
   const first = state(b), reached: Record<string,number> = {}
   // An earlier release may have read them as new ones. From here on only what this function read counts.
-  if (!first.past?.[host]) save(file(b),{...first,past:{...first.past,[host]:true},past_checked:{...first.past_checked,[host]:true},seen:Object.fromEntries(Object.entries(first.seen).filter(([id])=>!old.has(id)))})
+  if (!first.past?.[host]) updateState(b,first=>({...first,past:{...first.past,[host]:true},past_checked:{...first.past_checked,[host]:true},seen:Object.fromEntries(Object.entries(first.seen).filter(([id])=>!old.has(id)))}))
   const sessions = loadStoredSessionsForExtraction(b,{only:host,pick:old,past:true,maxSessions:PAST_SESSIONS},reached).reverse()
   const read = (ids:Iterable<string>) => {
-    const latest = state(b)
-    save(file(b),{...latest,seen:{...latest.seen,...Object.fromEntries([...ids].map(id=>[id,reached[id] ?? 0]))}})
+    updateState(b,latest=>({...latest,seen:{...latest.seen,...Object.fromEntries([...ids].map(id=>[id,reached[id] ?? 0]))}}))
   }
   const batches: Set<string>[] = []
   let size = Infinity
@@ -264,8 +278,7 @@ function learnPast(b:Binding, host:ExtractHost, old:Set<string>, execHost?:HostE
     if (!res.ok) return [...runs,{...failure(host,res),past:true}]
     const kept = res.proposals.filter(({item})=>unsure(b,item)==='use')
       .map(({proposal_id,item})=>({proposal_id,said:item.source.at ?? new Date().toISOString(),until:until()}))
-    const latest = state(b)
-    save(file(b),{...latest,provisional:[...(latest.provisional ?? []),...kept].slice(-50)})
+    updateState(b,latest=>({...latest,provisional:[...(latest.provisional ?? []),...kept].slice(-50)}))
     runs.push({host,ok:true,past:true,sessions:res.sessions,proposed:res.proposals.length,provisional:kept.length,left:res.proposals.length-kept.length,cost_usd:res.cost_usd})
     read(pick)
   }
@@ -285,15 +298,21 @@ export async function runAuto(b:Binding, execHost?:HostExtractorFn) {
 // A session stored again may now say more. Read it again while its rules can still matter.
 function relearn(b:Binding, ids:string[]) {
   if (!ids.length) return
-  const latest = state(b), seen = {...latest.seen}, events = new Map(sessionStatus(b).sessions.map(r=>[String(r.session_key),Number(r.events)]))
+  const changed = new Map<string,number|undefined>(), events = new Map(sessionStatus(b).sessions.map(r=>[String(r.session_key),Number(r.events)]))
   for (const id of ids) {
     const n = events.get(id)
     if (!n) continue
     const at = lastWord(b,id,n)
-    if (at && Date.now()-Date.parse(at)<=ASK_MS) delete seen[id]
-    else seen[id] = n
+    changed.set(id,at && Date.now()-Date.parse(at)<=ASK_MS ? undefined : n)
   }
-  save(file(b),{...latest,seen})
+  updateState(b,s=>{
+    const seen={...s.seen}
+    for (const [id,n] of changed) {
+      if (n===undefined) delete seen[id]
+      else seen[id]=n
+    }
+    return {...s,seen}
+  })
 }
 
 function lockAuto(b:Binding) {
@@ -337,14 +356,12 @@ function learn(b:Binding, host:ExtractHost, pick:Set<string>, execHost?:HostExtr
     // A later proposal may conflict or fail. Preserve notice and undo as soon as the wiki exists.
     const saved=applied.at(-1)
     if(saved?.proposal_id===proposal_id) {
-      const latest=state(b)
-      save(file(b),{...latest,applied:[...latest.applied,saved].slice(-200)})
+      updateState(b,latest=>({...latest,applied:[...latest.applied,saved].slice(-200)}))
     }
   }
-  const latest = state(b)
-  save(file(b),{...latest,seen:{...latest.seen,...handled},
+  updateState(b,latest=>({...latest,seen:{...latest.seen,...handled},
     questions:[...(latest.questions ?? []),...questions].slice(-50),
-    provisional:[...(latest.provisional ?? []),...provisional].slice(-50)})
+    provisional:[...(latest.provisional ?? []),...provisional].slice(-50)}))
   return {host,ok:true,sessions:res.sessions,proposed:res.proposals.length,applied:applied.length,provisional:provisional.length,asked:questions.length,left,cost_usd:res.cost_usd}
 }
 
@@ -356,8 +373,8 @@ export function learnNew(b:Binding, execHost?:HostExtractorFn) {
   if (callsLeft(b)<=0 || (before.quick_wait && Date.parse(before.quick_wait)>now)) return {ran:false,reason:'enough for now'}
   const unlock = lockAuto(b)
   if (!unlock) return {ran:false,reason:'already running'}
-  const rest = (hours:number) => save(file(b),{...state(b),
-    quick_wait:hours ? new Date(now+hours*3600_000).toISOString() : undefined})
+  const rest = (hours:number) => updateState(b,s=>({...s,
+    quick_wait:hours ? new Date(now+hours*3600_000).toISOString() : undefined}))
   try {
     const hosts: HostRun[] = [], exec = counted(b,execHost)
     for (const host of HOSTS) {
@@ -467,7 +484,8 @@ export function answer(b:Binding, id:string, reply:string) {
     const {digest} = review(p,proposal_id)
     return reply==='yes' ? approve(p,proposal_id,digest) : reject(p,proposal_id,digest,'사용자가 질문에 아니라고 답했다.')
   })
-  if (s.provisional) save(file(b),{...s,provisional:s.provisional.filter(i=>i.proposal_id!==proposal_id)})
+  updateState(b,s=>({...s,provisional:s.provisional?.filter(i=>i.proposal_id!==proposal_id),
+    questions:s.questions?.filter(i=>i.proposal_id!==proposal_id)}))
   logUsage(b.project_id,{type:reply,proposal_id})
   return result
 }
@@ -484,8 +502,12 @@ export function autoNews(b:Binding, who:Reader, room=Infinity) {
       ...fresh.slice(-5).map(a=>`- [${a.wiki_id}] ${a.text}${a.before ? ` | replaces: ${a.before}` : ''}`),
       ...(fresh.length>5 ? [`${fresh.length-5} more: moonmem auto status`] : [])] : []),...ask.lines].join('\n')
     if (Buffer.byteLength(text)>room) return ''
-    save(file(b),{...s,applied:s.applied.map(a=>a.told ? a : {...a,shown:(a.shown ?? 0)+1,told:retire(who,a.shown)}),questions:ask.rest})
-    return text
+    // If a concurrent notification, approval or undo changed this batch, defer it to the next start.
+    const shown=updateState(b,current=>{
+      if (JSON.stringify([current.applied,current.questions])!==JSON.stringify([s.applied,s.questions])) return
+      return {...current,applied:current.applied.map(a=>a.told ? a : {...a,shown:(a.shown ?? 0)+1,told:retire(who,a.shown)}),questions:ask.rest}
+    },0)
+    return shown ? text : ''
   } catch { return '' }
 }
 
@@ -505,7 +527,7 @@ export function undoAuto(b:Binding, id:string) {
   })
   // Rejected, so the next run does not bring it back.
   withProject(b,p=>reject(p,proposal_id,review(p,proposal_id).digest,'사용자가 자동 적용을 되돌렸다.'))
-  save(file(b),{...s,applied:s.applied.filter(a=>a.wiki_id!==wiki_id)})
+  updateState(b,s=>({...s,applied:s.applied.filter(a=>a.wiki_id!==wiki_id)}))
   logUsage(b.project_id,{type:'undo',proposal_id})
   return {status:'undone',wiki_id,text}
 }
