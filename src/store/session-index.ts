@@ -19,11 +19,13 @@ export const boundaryEntry=z.strictObject({
   status:z.enum(['pending','confirmed'])
 })
 export type BoundaryEntry=z.infer<typeof boundaryEntry>
+const replacement=z.strictObject({id:key,digest:key})
 const stateSchema=z.strictObject({
   schema_version:z.literal(1),project_id:uuid,session_key:key,host,
   count:z.number().int().nonnegative(),last_digest:key.optional(),
   dirty:z.boolean(),excluded:z.boolean(),cursor:cursor.optional(),next:z.number().int().nonnegative(),
   last_batch:key.optional(),removed:z.array(z.strictObject({segment_id:key,digest:key})).optional(),
+  filling:z.strictObject({old:replacement,parts:z.array(replacement).min(1).max(64)}).optional(),
   parser:parserContext.optional(),
   boundaries:z.array(boundaryEntry).optional()
 })
@@ -217,6 +219,32 @@ export function count(p:Project,id:string) {
   return Number(p.db.prepare('SELECT count(*) n FROM session_events WHERE session_key=?').get(id)!.n)
 }
 
+// All replacement bytes are staged before recording intent. Until the dirty checkpoint
+// advances, replay can finish any prefix of the renames, including a completed unlink.
+function finishFill(p:Project,s:State) {
+  const id=s.session_key, plan=s.filling
+  valid(s.dirty && plan)
+  const path=(key:string)=>join(folder(p,id),key+'.jsonl')
+  const rows=plan.parts.flatMap(part=>{
+    valid(part.id!==plan.old.id)
+    const dst=path(part.id)
+    if (!lstatSync(dst,{throwIfNoEntry:false})) {
+      decode(p,id,part.id,dst+'.fill.tmp',part.digest)
+      replaceFile(dst+'.fill.tmp',dst)
+    }
+    return load(p,id,part.id,part.digest).rows
+  })
+  if (lstatSync(path(plan.old.id),{throwIfNoEntry:false})) {
+    const old=load(p,id,plan.old.id,plan.old.digest)
+    valid(rows.length===old.rows.length && old.rows.every(({event},i)=>
+      rows[i]!.event.seq===event.seq && rows[i]!.event.event_key===event.event_key))
+    unlinkSync(path(plan.old.id))
+  }
+  if (s.last_digest===plan.old.digest) s.last_digest=plan.parts.at(-1)!.digest
+  delete s.filling
+  save(p,s)
+}
+
 // A dirty checkpoint predates publication. Only its own directory needs replay.
 export function restore(p:Project,id:string) {
   const old=state(p,id)
@@ -224,6 +252,7 @@ export function restore(p:Project,id:string) {
     purge(p,old)
     return old
   }
+  if (old?.filling) finishFill(p,old)
   const parts=segments(p,id).map(segment=>{
     const part=load(p,id,segment)
     const first=part.rows[0]!.event
@@ -294,10 +323,10 @@ export function fillSession(p:Project,id:string,fresh:Map<string,Omit<SessionEve
   const linked=new Set(p.db.prepare('SELECT DISTINCT segment_id FROM session_refs').all().map(r=>String(r.segment_id)))
   const parts=p.db.prepare(`SELECT s.segment_id,s.digest FROM session_segments s JOIN session_events e USING(segment_id)
     WHERE s.session_key=? GROUP BY s.segment_id ORDER BY min(e.seq)`).all(id)
-  let filled=0, last=s.last_digest
+  let filled=0
   for (const part of parts) {
     const segment=String(part.segment_id)
-    last=String(part.digest)
+    const last=String(part.digest)
     if (linked.has(segment)) continue
     let changed=0
     const events=load(p,id,segment,last).rows.map(({event:{segment_id,...old}})=>{
@@ -310,15 +339,17 @@ export function fillSession(p:Project,id:string,fresh:Map<string,Omit<SessionEve
     })
     if (!changed) continue
     filled+=changed
-    for (const next of prepareSegments(p.binding.project_id,id,events)) {
-      const path=join(folder(p,id),next.id+'.jsonl')
+    const parts=prepareSegments(p.binding.project_id,id,events).map(next=>{
+      const path=join(folder(p,id),next.id+'.jsonl.fill.tmp')
       replaceFile(stage(path,next.text),path)
-      last=next.digest
-    }
-    unlinkSync(join(folder(p,id),segment+'.jsonl'))
+      return {id:next.id,digest:next.digest}
+    })
+    s.dirty=true
+    s.filling={old:{id:segment,digest:last},parts}
+    save(p,s)
+    finishFill(p,s)
   }
   if (filled) {
-    save(p,{...s,last_digest:last})
     restore(p,id)
     rebuildLinks(p)
   }
