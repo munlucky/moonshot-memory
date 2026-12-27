@@ -176,7 +176,8 @@ function saidAt(b:Binding, event?:{session_id:string,event_id:string}) {
 const CALLS_PER_DAY = 12
 const calls = (b:Binding, now=Date.now()) => (state(b).quick ?? []).filter(at=>now-Date.parse(at)<86400_000)
 const callsLeft = (b:Binding) => CALLS_PER_DAY-calls(b).length
-const counted = (b:Binding, execHost:HostExtractorFn = defaultExecHost):HostExtractorFn => (...args) => {
+const counted = (b:Binding, execHost:HostExtractorFn = defaultExecHost, requireOn=true):HostExtractorFn => (...args) => {
+  if ((requireOn && !autoOn()) || excludedFolder(b.root)) return {ok:false,limit:false,cost_usd:0,text:'',reason:'disabled'}
   const now=Date.now()
   if (!updateState(b,s=>{
     const recent=(s.quick ?? []).filter(at=>now-Date.parse(at)<86400_000)
@@ -403,6 +404,8 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
   const unlock = lockAuto(b)
   if (!unlock) return {ran:false,reason:'already running'}
   try {
+    // An explicit one-off run can start while background learning is off.
+    const requireOn=autoOn() || !!process.env.MOONSHOT_MEMORY_AUTO_CHILD
     // Collection has its own consent. Without it only stored sessions are used.
     let collected = false, stored:number|undefined, unread:string|undefined
     try {
@@ -415,7 +418,7 @@ async function loop(b:Binding, execHost?:HostExtractorFn) {
         relearn(b,await refreshSessions(b))
       } catch (error) { unread = error instanceof Fault ? error.code : 'STORE_ERROR' }
     } catch { /* not enabled for this project */ }
-    const hosts:HostRun[] = [], exec = counted(b,execHost)
+    const hosts:HostRun[] = [], exec = counted(b,execHost,requireOn)
     adopt(b)
     for (const host of HOSTS) {
       giveBack(b,host)

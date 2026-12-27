@@ -52,6 +52,7 @@ export async function makeCard(b:Binding, {ended=false,execHost=defaultExecHost}
       const {at,said,text} = sessionText(b,id,events)
       // A program or another agent wrote every prompt of such a session.
       if (!said.length) continue
+      if (!autoOn() || excludedFolder(b.root) || loadSyncState(b)?.status!=='active') return {made:false,reason:'disabled'}
       const res = execHost(host,CARD_PROMPT,text,b.root,'Write the work card of the session provided on stdin.')
       const latest = loadCards(b)
       const rest = {cards:latest.cards.filter(c=>c.session_key!==id),read:latest.read.filter(c=>c.session_key!==id)}
