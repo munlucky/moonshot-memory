@@ -137,6 +137,10 @@ function select(e:z.infer<typeof source>, screened?:ReturnType<typeof screen>) {
   // Replaced, never dropped: a sentence about a token is not a token.
   const {body,masks:values}=screened??screen(e.body)
   if (!body.trim()) return held('unclassified')
+  // Dense masks can outweigh an entire segment. Keep the complete redacted body
+  // and one conservative span instead of changing event identities or the source cursor.
+  if (values.length && Buffer.byteLength(JSON.stringify({body,masks:values}))>250*1024)
+    return {masking:'masked' as const,masks:[{type:'oversize' as const,start:0,end:e.body.length}],body}
   return {masking:values.length?'masked' as const:'clear' as const,masks:values,body}
 }
 
