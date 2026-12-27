@@ -252,7 +252,8 @@ export function configure(host:string, file:string, before:string|null, args:str
   const server = {...(host === 'claude' && {type:'stdio'}),command,args,env}
   if (!text.trim()) return {file,before,after:text + JSON.stringify({mcpServers:{moonmem:server}},null,2)+'\n'}
   // Insert only at the owning object. Re-serializing unrelated settings can lose precision.
-  const data = JSON.parse(text.replace(/^\uFEFF/,''))
+  let data:unknown
+  try { data = JSON.parse(text.replace(/^\uFEFF/,'')) } catch { return }
   if (!object(data)) return
   const nested = Object.hasOwn(data,'mcpServers')
   const owner = nested ? data.mcpServers : data

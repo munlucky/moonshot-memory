@@ -73,7 +73,7 @@ moonmem check --task T1 --watch main.py --watch-imports --python-executable $pyt
 
 ### 프로젝트 하나만 직접 설정하기
 
-`moonmem setup`은 호스트별 설정을 진단한다. `moonmem setup --interactive`는 호스트 설정, 등록과 첫 수집을 단계별로 묻는다. Windows 자정 예약도 따로 선택할 수 있다.
+`moonmem setup`은 호스트별 설정을 진단한다. 주석 등으로 해석할 수 없는 JSON은 해당 호스트만 충돌로 표시하고 원본을 보존한다. `moonmem setup --interactive`는 호스트 설정, 등록과 첫 수집을 단계별로 묻는다. Windows 자정 예약도 따로 선택할 수 있다.
 
 적용 결과의 restore 명령은 설치본과 함께 보관한다. Git 프로젝트나 하위 디렉터리에서 `moonmem bind`를 실행하면 실제 루트를 등록한다. 연결 worktree는 세션 시작 훅이나 MCP에서 소속이 확인되면 자동 등록한다. Git이 없는 폴더는 `moonmem bind --root .`로 직접 지정한다.
 
