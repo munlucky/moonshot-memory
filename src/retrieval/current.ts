@@ -20,8 +20,8 @@ function decision(p: RecallView, wiki: Wiki, comparisons: Comparisons) {
   const entry = p.lookup(link.dst)
   const note = entry?.record
   if (!entry || entry.digest!==link.expected_digest || note?.kind!=='note' || note.id!==link.dst ||
-      note.project_id!==wiki.project_id || note.task_id!==wiki.task_id || note.category!==wiki.type ||
-      note.claim!==wiki.body || !isDeepStrictEqual(note.refs,refs) ||
+      note.project_id!==wiki.project_id || note.task_id!==wiki.task_id || (note.category!==wiki.type && !(note.category==='correction' && note.target_id && wiki.type==='decision')) ||
+      note.claim.replace(/\r\n?/g,'\n')!==wiki.body || !isDeepStrictEqual(note.refs,refs) ||
       !isDeepStrictEqual(note.event,wiki.event) || !isDeepStrictEqual(note.topics,wiki.topics) ||
       (wiki.basis!==undefined && wiki.basis!==note.basis)) return 'incomplete_source'
 
