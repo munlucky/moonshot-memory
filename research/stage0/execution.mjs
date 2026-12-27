@@ -8,7 +8,7 @@ import { codingInputs, codingGold, validateInputs, digest, cutoff } from './codi
 import { pairedExample, scorePairs } from './paired.mjs'
 
 const file = fileURLToPath(import.meta.url)
-const base = '76b6040767b45b395fac3d6157651f53eab041bb'
+const base = 'e0bdfc803f1f5414fdfc782c431e2aea30975324'
 const gold = codingGold()
 const inputs = codingInputs()
 const timeout = 15000

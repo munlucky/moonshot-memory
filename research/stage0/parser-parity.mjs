@@ -35,7 +35,7 @@ function metadata() {
   assert.match(head, /^[a-f0-9]{40}$/)
   return {
     version: 1, model: 'synthetic', arm: 'C', seed: 'fixed', repetitions: 1,
-    base: '76b6040767b45b395fac3d6157651f53eab041bb', head, node: process.version, platform: process.platform,
+    base: 'e0bdfc803f1f5414fdfc782c431e2aea30975324', head, node: process.version, platform: process.platform,
     source: 'stage0-handwritten-parser', goldVersion: 1, goldHash: sha(JSON.stringify([gold, appendedGold])),
     casesHash: fileHash('./parser-cases.mjs'), fixtureHash: fileHash('../../test/fixtures/real-session-shapes.mjs'),
     evaluatorHash: fileHash('./parser-parity.mjs'), qwenChildren: 'synthetic_unobserved'

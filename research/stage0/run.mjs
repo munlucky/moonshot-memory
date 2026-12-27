@@ -19,7 +19,7 @@ const stages = {
   applicability: [runApplicability, verifyApplicability],
   coding: [runPairedCoding, verifyPairedCoding]
 }
-const base = '76b6040767b45b395fac3d6157651f53eab041bb'
+const base = 'e0bdfc803f1f5414fdfc782c431e2aea30975324'
 function version() {
   const git = rev => execFileSync('git', ['--git-dir=.git', 'rev-parse', rev], {
     cwd: resolve(import.meta.dirname, '../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],

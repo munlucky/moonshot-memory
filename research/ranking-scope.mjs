@@ -13,7 +13,7 @@ import { propose } from '../dist/domain/knowledge.js'
 import { bind } from '../dist/store/bindings.js'
 import { withProject } from '../dist/store/project.js'
 
-const baseline = '65c6ff9238797416aa94d08e913560a591e418b1'
+const baseline = 'e08a2044a827f2a3503cb790473c798aace7f6fa'
 const seed = 20261218
 const samples = 20
 const root = resolve(import.meta.dirname,'..')

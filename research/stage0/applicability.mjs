@@ -56,7 +56,7 @@ function metadata() {
   }).trim()
   assert.match(head, /^[a-f0-9]{40}$/)
   return {
-    version: 1, base: '76b6040767b45b395fac3d6157651f53eab041bb', head,
+    version: 1, base: 'e0bdfc803f1f5414fdfc782c431e2aea30975324', head,
     node: process.version, platform: process.platform, model: 'synthetic', arm: 'C',
     seed: 'fixed', repetitions: 2, source: 'stage0-handwritten-applicability',
     goldVersion: gold.version, goldHash: sha(JSON.stringify(gold)),

@@ -24,4 +24,6 @@ node scripts/check-main-landing.mjs <현재-main-커밋> <반영-후보> --snaps
 git log --oneline refs/archive/moonshot-memory/mvp-pre-squash-20261212
 ~~~
 
+2026-12-27에 사용자 승인으로 원격 main의 이력을 한 번 다시 썼다. 커밋 메시지의 `Co-Authored-By: Claude …` 줄만 지웠고 코드는 바꾸지 않았다. 이번 한 번의 예외이며, 원격 이력을 다시 쓰지 않는다는 규칙은 그대로다. 옛 해시는 [대조표](docs/history-rewrite-20261227.md)에서 찾는다.
+
 [Git의 squash 동작](https://git-scm.com/docs/git-merge) · [GitHub PR 병합 방식](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github)
