@@ -53,6 +53,8 @@ export async function makeCard(b:Binding, {ended=false,execHost=defaultExecHost}
       // A program or another agent wrote every prompt of such a session.
       if (!said.length) continue
       if (!autoOn() || excludedFolder(b.root) || loadSyncState(b)?.status!=='active') return {made:false,reason:'disabled'}
+      made.push(new Date(Date.now()).toISOString())
+      saveCards(b,{...before,made})
       const res = execHost(host,CARD_PROMPT,text,b.root,'Write the work card of the session provided on stdin.')
       const latest = loadCards(b)
       const rest = {cards:latest.cards.filter(c=>c.session_key!==id),read:latest.read.filter(c=>c.session_key!==id)}
@@ -64,7 +66,7 @@ export async function makeCard(b:Binding, {ended=false,execHost=defaultExecHost}
       const found = readCard(res.text,said)
       const card:Card|undefined = found && {session_key:id,host,events,at,...anchor(cwd!,at),...found}
       saveCards(b,{cards:[...rest.cards,...(card ? [card] : [])].sort((x,y)=>x.at.localeCompare(y.at)).slice(-10),
-        read:[...rest.read,...(card ? [] : [{session_key:id,events}])].slice(-50),made:[...made,new Date(now).toISOString()]})
+        read:[...rest.read,...(card ? [] : [{session_key:id,events}])].slice(-50),made})
       return {made:!!card,...(card ? {goal:card.goal} : {reason:'nothing to go on from'})}
     }
     return {made:false,reason:'nothing new'}
