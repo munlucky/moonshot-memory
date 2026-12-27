@@ -67,7 +67,7 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', mode:Searc
     if (outcome) {
       const status = /^f/i.test(outcome[1]!) ? 'failed' : 'passed'
       const matches:Check[] = []
-      for (const row of scopedSearch(p.db,kind,input,status,['"'+status+'"']).slice(0,12)) {
+      for (const row of scopedSearch(p.db,kind,input,status,['"'+status+'"'])) {
         // A matching title or topic alone does not establish an outcome.
         const r = p.lookup(row.id)?.record
         if (r?.kind!=='evidence' || r.source!=='check' || r.observed!==status) continue
