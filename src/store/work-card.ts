@@ -11,7 +11,7 @@ import { showSession } from './sessions.js'
 type DeadEnd = {what:string, why:string}
 export type Card = {session_key:string, host:string, events:number, at:string, branch?:string, head?:string,
   goal:string, done:string[], next:string[], dead_ends:DeadEnd[], decided:string[]}
-// A session without a card was read and had nothing to go on from.
+// A session read without a result, or a position retained after the card aged out.
 type Read = {session_key:string, events:number}
 export type Cards = {cards:Card[], read:Read[], made:string[], wait_until?:string}
 

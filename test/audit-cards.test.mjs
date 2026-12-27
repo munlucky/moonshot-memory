@@ -43,3 +43,9 @@ test('D08 failed calls consume card budget',async t=>{
  assert.ok(calls.length<=12)
  assert.equal(readUsage(binding.project_id).length,calls.length)
 })
+test('D09 retained positions outlive the ten visible cards',async t=>{
+ const {s,calls}=await runCards(t,false)
+ assert.equal(s.cards.length,10)
+ assert.equal(calls.length,11)
+ assert.equal(new Set(calls).size,11)
+})
