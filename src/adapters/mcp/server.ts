@@ -49,16 +49,9 @@ function advertised(t: Tool): Tool {
 
 const learning = () => { try { return autoOn() } catch { return false } }
 
-// Host roots arrive after initialize, so rules are stated only when this process was
-// started inside the bound folder. A binding ID kept in global settings must name that
-// same folder. Any doubt means no rules, never a failed start.
-function startupRules(bindings: string[]) {
-  try {
-    const id = bindings[0] ?? (process.env.MOONSHOT_MEMORY_BINDING || undefined)
-    const binding = current(!bindings.length && id===undefined)
-    if (bindings.length>1 || (id!==undefined && id!==binding.binding_id)) return
-    return withQuery(binding,p=>standingRules(p,!learning()))
-  } catch { return }
+// A connection without roots may use the local launch folder. A roots client must finish negotiation first.
+function launchFolder(bindings:string[]) {
+  try { return current(!bindings.length && !process.env.MOONSHOT_MEMORY_BINDING) } catch { return }
 }
 
 // This process lives as long as the host's session, so it can notice that work went quiet without a hook or a service.
@@ -88,9 +81,25 @@ export async function serve(args: string[], observe?: Observer) {
   }
   const extra = episodes ? await import('./episode.js') : undefined
   const bindings = args.slice(index)
-  const rules = episodes ? startupRules(bindings) : undefined
-  const instructions = rules?.instructions
-  const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}},...(instructions && {instructions})})
+  const cwd = launchFolder(bindings)
+  const id = bindings[0] ?? (process.env.MOONSHOT_MEMORY_BINDING || undefined)
+  const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}}})
+  const transport = new StdioServerTransport()
+  let rules:ReturnType<typeof standingRules>
+  const loadRules = (binding:NonNullable<typeof cwd>)=>{
+    try { return withQuery(binding,p=>standingRules(p,!learning())) } catch { return }
+  }
+  // Only the initialize response can carry instructions. The SDK has negotiated the client's capabilities by now.
+  const send = transport.send.bind(transport)
+  transport.send = message=>{
+    if (episodes && 'result' in message && 'protocolVersion' in message.result && !server.getClientCapabilities()?.roots &&
+        cwd && bindings.length<2 && (!id || id===cwd.binding_id) &&
+        (!process.env.MOONSHOT_MEMORY_BINDING || process.env.MOONSHOT_MEMORY_BINDING===cwd.binding_id)) {
+      rules = loadRules(cwd)
+      if (rules) return send({...message,result:{...message.result,instructions:rules.instructions}})
+    }
+    return send(message)
+  }
   const ajv = new Ajv2020({strict:false,ownProperties:true})
   const inputs = new Map<string, ReturnType<typeof ajv.compile>>()
   const outputs = new Map<string, ReturnType<typeof ajv.compile>>()
@@ -116,12 +125,48 @@ export async function serve(args: string[], observe?: Observer) {
     inputs.set(tool.name,ajv.compile(tool.inputSchema))
     outputs.set(tool.name,ajv.compile(tool.outputSchema!))
   }
-  server.setRequestHandler(ListToolsRequestSchema, () => {
+  async function resolveBinding(trace:ReturnType<typeof timing>,fail:(reason:Failure)=>void) {
+    requireThat(bindings.length < 2 && !bindings[0]?.startsWith('-'),'UNBOUND',3)
+    let hostRoots: string[] | undefined
+    if (server.getClientCapabilities()?.roots) {
+      try {
+        fail('roots_request')
+        const {roots} = await trace.measureAsync('roots', () => server.listRoots())
+        fail(roots.length===0?'roots_empty':'roots_invalid')
+        requireThat(roots.length>0)
+        hostRoots=roots.map(({uri})=>{
+          const url = new URL(uri)
+          requireThat(url.protocol === 'file:' && !url.host && !url.search && !url.hash && !url.pathname.startsWith('//'))
+          const root = realpathSync.native(fileURLToPath(url))
+          requireThat(statSync(root).isDirectory())
+          return root
+        })
+      } catch { throw new Fault('UNBOUND',3) }
+    }
+    fail('binding_invalid')
+    // Bound Git subprocesses per connection. Each request verifies its own roots.
+    const binding = await trace.measureAsync('binding', () => {
+      const request=pending.then(()=>forMcp(bindings[0],hostRoots,reason=>{fail(reason)}))
+      pending=request.then(()=>{},()=>{})
+      return request
+    })
+    requireThat(!cwd || binding.project_id===cwd.project_id,'UNBOUND',3)
+    pinned ??= binding
+    fail('connection_changed')
+    requireThat(binding.binding_id === pinned.binding_id && binding.project_id === pinned.project_id &&
+      binding.root === pinned.root,'UNBOUND',3)
+    return binding
+  }
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
     const trace = timing('mcp','tools/list')
+    if (episodes && server.getClientCapabilities()?.roots) {
+      try { const binding=await resolveBinding(trace,()=>{}); rules ??= loadRules(binding) }
+      catch { trace.finish('error','binding_invalid'); return {tools} }
+    }
     trace.finish('ok')
     if (!rules) return {tools}
     const client = server.getClientVersion()?.name ?? ''
-    return {tools:tools.map(t=>t.name==='memory_recall' ? {...t,description:rules.description(t.description ?? '',client)} : t)}
+    return {tools:tools.map(t=>t.name==='memory_recall' ? {...t,description:rules!.description(t.description ?? '',client)} : t)}
   })
   let pinned: Awaited<ReturnType<typeof forMcp>> | undefined
   let pending=Promise.resolve()
@@ -138,34 +183,7 @@ export async function serve(args: string[], observe?: Observer) {
       trace.finish(result?'ok':'error',result?undefined:failure,observation)
     }
     try {
-      requireThat(bindings.length < 2 && !bindings[0]?.startsWith('-'),'UNBOUND',3)
-      let hostRoots: string[] | undefined
-      if (server.getClientCapabilities()?.roots) {
-        try {
-          failure='roots_request'
-          const {roots} = await trace.measureAsync('roots', () => server.listRoots())
-          failure=roots.length===0?'roots_empty':'roots_invalid'
-          requireThat(roots.length>0)
-          hostRoots=roots.map(({uri})=>{
-            const url = new URL(uri)
-            requireThat(url.protocol === 'file:' && !url.host && !url.search && !url.hash && !url.pathname.startsWith('//'))
-            const root = realpathSync.native(fileURLToPath(url))
-            requireThat(statSync(root).isDirectory())
-            return root
-          })
-        } catch { throw new Fault('UNBOUND',3) }
-      }
-      failure='binding_invalid'
-      // Bound Git subprocesses per connection. Each request verifies its own roots.
-      const binding = await trace.measureAsync('binding', () => {
-        const request=pending.then(()=>forMcp(bindings[0],hostRoots,reason=>{failure=reason}))
-        pending=request.then(()=>{},()=>{})
-        return request
-      })
-      pinned ??= binding
-      failure='connection_changed'
-      requireThat(binding.binding_id === pinned.binding_id && binding.project_id === pinned.project_id &&
-        binding.root === pinned.root,'UNBOUND',3)
+      const binding = await resolveBinding(trace,reason=>{failure=reason})
       failure='service'
       const service = services.get(params.name)
       const inspect=extra && params.name===extra.episodeTool.name ? extra.queryEpisode : undefined
@@ -197,6 +215,6 @@ export async function serve(args: string[], observe?: Observer) {
       return {isError:true,content:[{type:'text',text:JSON.stringify(detail)}]}
     }
   })
-  await server.connect(new StdioServerTransport())
+  await server.connect(transport)
   keepCards(bindings)
 }

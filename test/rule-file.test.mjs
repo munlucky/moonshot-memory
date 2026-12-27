@@ -64,7 +64,8 @@ test('hook-context --host and MCP recognize only live worktrees of the registere
   assert.match(start(hook),/UNBOUND/)
   assert.ok(start(hook,'--host','codex').includes(claim))
   const direct = await connect(mcp,mcp)
-  assert.ok(direct.rules.includes(claim) && direct.body.includes(claim))
+  assert.equal(direct.rules,'') // roots are unknown during initialize
+  assert.ok(direct.body.includes(claim))
   assert.ok((await connect(sibling('.'),remote)).body.includes(claim))
   const clone = sibling('clone'), copy = sibling('copy'), foreign = sibling('foreign')
   git('clone','-q',root,clone)
