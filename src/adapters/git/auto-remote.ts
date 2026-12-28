@@ -36,8 +36,8 @@ const local = (args:string[], options:Parameters<typeof run>[1]={}) => run(['--g
 
 export function checkUrl(url:string) {
   requireThat(url && !/^-|[\s\x00-\x1f]/.test(url.replaceAll(' ','')) && !/^(?:ext|fd)::/i.test(url),'INVALID_REMOTE',3)
-  // It would be stored in plain text and shown in process lists.
-  requireThat(!/^[a-z+]+:\/\/[^/@]*:[^/@]*@/i.test(url),'INVALID_REMOTE',3)
+  // It would be stored in plain text and shown in process lists. Over HTTPS a token can stand alone, without a colon.
+  requireThat(!/^https?:\/\/[^/?#]*@/i.test(url) && !/^[a-z+]+:\/\/[^/@]*:[^/@]*@/i.test(url),'INVALID_REMOTE',3)
 }
 
 // Whoever can read without signing in, everybody can. A place that cannot be asked over HTTPS stays the user's to judge.
