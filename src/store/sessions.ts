@@ -24,8 +24,7 @@ function hasUnindexedSessionFiles(root: string): boolean {
   return false
 }
 
-function ready(p:Project,id:string) {
-  const s=state(p,id)
+function ready(p:Project,id:string,s=state(p,id)) {
   requireThat(s && !s.excluded,'INVALID_REFERENCE')
   valid(!s.dirty && s.count===count(p,id))
   return s
@@ -34,7 +33,7 @@ export function checkpoint(binding:Binding,id:string,busyTimeoutMs=2000,kept?:Ke
   return transaction(binding,false,p=>{
     const s=state(p,id)
     if (!s || s.excluded) return s
-    return ready(p,id)
+    return ready(p,id,s)
   },busyTimeoutMs,kept)
 }
 

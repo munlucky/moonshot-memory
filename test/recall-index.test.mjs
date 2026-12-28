@@ -8,9 +8,10 @@ import { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { base, hash, reviewDigest } from '../dist/domain/records.js'
 import { bind } from '../dist/store/bindings.js'
-import { encode, withProject } from '../dist/store/project.js'
+import { encode, withProject, withSnapshot, withReadOnlyProject } from '../dist/store/project.js'
 import { directoryMark } from '../dist/store/recall-catalog.js'
-import { withQuery } from '../dist/store/recall-index.js'
+import { prepareRules, ruleBlock } from '../dist/retrieval/standing-rules.js'
+import { withBatchQuery, withQuery } from '../dist/store/recall-index.js'
 import { check } from '../dist/domain/check.js'
 import { handoff, resume, close } from '../dist/domain/handoffs.js'
 import { propose, review, approve } from '../dist/domain/knowledge.js'
@@ -489,4 +490,70 @@ test('normal recall, read and resume perform zero L0/L2 reads and zero directory
   }
   assert.equal(enumerations,0)
   assert.deepEqual(forbiddenReads,[])
+})
+
+test('bulk status and rule reads preserve order, verify linked bytes and recover after drift',async t=>{
+  const f=fixture(t)
+  const pairs=Array.from({length:19},(_,i)=>{
+    const check=checked(f.binding,'bulk '+i)
+    return [check,wiki(f.binding,'lesson '+i,check)]
+  })
+  f.seed(...pairs.flat())
+  const list=p=>[...p.entries.keys()]
+  const snapshot=await withSnapshot(f.binding,list)
+  assert.equal(snapshot.index_state,'ready')
+  assert.deepEqual(snapshot,withReadOnlyProject(f.binding,list))
+  const rules=()=>withBatchQuery(f.binding,prepareRules,ruleBlock)
+  assert.deepEqual(await rules(),withQuery(f.binding,ruleBlock))
+  const [source]=pairs[17]
+  const path=join(f.source,'evidence',source.id+'.json')
+  const bytes=readFileSync(path,'utf8')
+  writeFileSync(path,bytes.replaceAll('bulk 17','fake 17'))
+  assert.equal((await withSnapshot(f.binding,list)).index_state,'stale')
+  const block=await rules()
+  assert.doesNotMatch(block.body,/lesson 17 \(check passed/)
+  assert.match(block.body,/lesson 18 \(check passed/)
+  writeFileSync(path,bytes)
+  assert.match((await rules()).body,/lesson 17 \(check passed/)
+})
+
+test('read transaction keeps its snapshot during a WAL publication and sees the next commit on reopen',t=>{
+  const f=fixture(t)
+  const first=checked(f.binding,'before'), next=checked(f.binding,'after')
+  f.seed(first)
+  withQuery(f.binding,p=>{
+    assert.equal(p.lookup(first.id).record.id,first.id)
+    f.seed(next)
+    assert.equal(p.lookup(next.id),undefined)
+  })
+  assert.equal(f.fast({query:'after'}).evidence[0].id,next.id)
+})
+
+test('checkpoint reads one state per transaction and still rejects a changed count',async t=>{
+  const {storeSession,checkpoint}=await import('../dist/store/sessions.js')
+  const f=fixture(t)
+  const {session_key}=storeSession(f.binding,{
+    project_id:f.binding.project_id,session_id:'single',host:'codex',start:0,
+    cursor:{format:'jsonl',position:100,fingerprint:hash('single')},
+    events:[{project_id:f.binding.project_id,role:'user',observed_at:'2026-12-13T01:00:00Z',
+      visibility:'public',body:'checkpoint'}]
+  })
+  const path=join(f.source,'collection',session_key+'.json')
+  const original=fs.readFileSync
+  let reads=0
+  try {
+    fs.readFileSync=(file,...args)=>{
+      if (file===path) reads++
+      return original(file,...args)
+    }
+    syncBuiltinESMExports()
+    assert.equal(checkpoint(f.binding,session_key).count,1)
+    assert.equal(reads,1)
+    writeFileSync(path,JSON.stringify({...JSON.parse(original(path)),count:2}))
+    assert.throws(()=>checkpoint(f.binding,session_key),{code:'RECOVERY_REQUIRED',exit:4})
+    assert.equal(reads,2)
+  } finally {
+    fs.readFileSync=original
+    syncBuiltinESMExports()
+  }
 })

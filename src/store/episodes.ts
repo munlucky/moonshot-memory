@@ -463,7 +463,7 @@ export function derive(binding: Binding, name: string, data: unknown, apply?: st
       if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
       throw new Fault('STORE_ERROR', 4)
     } finally {
-      project?.db.close()
+      project?.close()
     }
   } finally {
     cleanupStaged()

@@ -12,10 +12,10 @@ import { read, recall } from '../../retrieval/query.js'
 import { current, forMcp } from '../../store/bindings.js'
 import { autoOn, startCard } from '../../store/auto-loop.js'
 import { remoteConfig, startRemote } from '../../store/remote-config.js'
-import { standingRules } from '../../retrieval/standing-rules.js'
-import { withProject, type Project } from '../../store/project.js'
+import { prepareRules, standingRules } from '../../retrieval/standing-rules.js'
+import { closeConnections, keepConnections, withProject, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
-import { withQuery, type RecallView } from '../../store/recall-index.js'
+import { withBatchQuery, withQuery, type RecallView } from '../../store/recall-index.js'
 
 const services = new Map<string, (p:Project,data:unknown) => Record<string,unknown>>([
   ['memory_handoff',handoff], ['memory_propose',propose]
@@ -58,6 +58,8 @@ function keepCards(bindings: string[]) {
 // Only the isolated research entry supplies an observer. Never serialize its inputs.
 type Observer = (name:string, input:unknown, result?:Record<string,unknown>)=>Observation
 export async function serve(args: string[], observe?: Observer) {
+  keepConnections()
+  process.once('exit',closeConnections)
   let index = 0
   const qwen = args[index] === '--qwen'
   if (qwen) index++
@@ -150,7 +152,7 @@ export async function serve(args: string[], observe?: Observer) {
   const list = async () => {
     const trace = timing('mcp','tools/list')
     if (episodes && server.getClientCapabilities()?.roots) {
-      try { const binding=await resolveBinding(trace,()=>{}); rules ??= loadRules(binding) }
+      try { const binding=await resolveBinding(trace,()=>{}); rules ??= await withBatchQuery(binding,prepareRules,p=>standingRules(p,!learning())).catch(()=>undefined) }
       catch { trace.finish('error','binding_invalid'); return {tools} }
     }
     trace.finish('ok')

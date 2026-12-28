@@ -4,7 +4,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { z } from '../../domain/z.js'
 import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { clearText, task, type ParserContext, type SessionBatch } from '../../domain/session.js'
-import { current, home, listSiblingWorktrees, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
+import { current, home, syncSiblings, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
 import { derive, evidence } from '../../store/episodes.js'
 import { replaceFile, stage } from '../../store/files.js'
 import type { Project } from '../../store/project.js'
@@ -85,20 +85,22 @@ function fastPathCachePath(binding:Binding) {
   return join(home(),'projects',binding.project_id,'fastpath-'+binding.binding_id+'.json')
 }
 
-function loadFastPathCache(binding:Binding):Record<string,FastPathEntry> {
+type FastPath={entries:Record<string,FastPathEntry>,raw?:string}
+function loadFastPathCache(binding:Binding):FastPath {
   const path=fastPathCachePath(binding)
   const stat=lstatSync(path,{throwIfNoEntry:false})
-  if (!stat || !stat.isFile() || stat.nlink!==1) return {}
+  if (!stat || !stat.isFile() || stat.nlink!==1) return {entries:{}}
   try {
-    const parsed=fastPathCacheSchema.parse(JSON.parse(readFileSync(path,'utf8')))
-    if (parsed.project_id!==binding.project_id || parsed.binding_id!==binding.binding_id) return {}
-    return parsed.entries
+    const raw=readFileSync(path,'utf8')
+    const parsed=fastPathCacheSchema.parse(JSON.parse(raw))
+    if (parsed.project_id!==binding.project_id || parsed.binding_id!==binding.binding_id) return {entries:{}}
+    return {entries:parsed.entries,raw}
   } catch {
-    return {}
+    return {entries:{}}
   }
 }
 
-function saveFastPathCache(binding:Binding,entries:Record<string,FastPathEntry>) {
+function saveFastPathCache(binding:Binding,entries:Record<string,FastPathEntry>,saved?:string) {
   const projectDir=join(home(),'projects',binding.project_id)
   if (!lstatSync(projectDir,{throwIfNoEntry:false})) {
     mkdirSync(projectDir,{recursive:true,mode:0o700})
@@ -110,6 +112,7 @@ function saveFastPathCache(binding:Binding,entries:Record<string,FastPathEntry>)
     binding_id:binding.binding_id,
     entries
   }))+'\n'
+  if (payload===saved) return
   replaceFile(stage(path,payload),path)
 }
 
@@ -141,7 +144,7 @@ type AttributionContext={
   worktreeFingerprint:string
 }
 
-function computeAttributionContext(binding:Binding,saved:SyncState):AttributionContext {
+async function computeAttributionContext(binding:Binding,saved:SyncState):Promise<AttributionContext> {
   const history=loadBindingHistory(binding)
   const approvalStamp=inputDigest('fastpath approval',[
     saved.manifest_path??null,
@@ -162,7 +165,7 @@ function computeAttributionContext(binding:Binding,saved:SyncState):AttributionC
     [...history.other_relay_paths].sort(),
     [...history.overlapping_paths].sort()
   ])
-  const siblings=listSiblingWorktrees(binding).map(s=>({
+  const siblings=(await syncSiblings(binding)).map(s=>({
     root:normalizeAttributionPath(s.root),
     binding_id:s.binding_id??null,
     approved:s.approved,
@@ -176,15 +179,24 @@ function computeAttributionContext(binding:Binding,saved:SyncState):AttributionC
   return {approvalStamp,historyFingerprint,worktreeFingerprint}
 }
 
-function isCachedExistingPathValid(cached:FastPathEntry):boolean {
-  if (!cached.cwd) return true
-  if (!cached.canonical_cwd) return false
-  try {
-    const liveCanonical=realpathSync.native(cached.cwd)
-    if (normalizeAttributionPath(liveCanonical)!==normalizeAttributionPath(cached.canonical_cwd)) return false
-    return gitMark(join(liveCanonical,'.git'))===(cached.git_mark??'')
-  } catch {
-    return false
+// Many files name the same folder. Look at it once in a cycle.
+function existingPaths() {
+  const seen=new Map<string,boolean>()
+  return (cached:FastPathEntry):boolean=>{
+    const {cwd,canonical_cwd,git_mark}=cached
+    if (!cwd) return true
+    if (!canonical_cwd) return false
+    const key=JSON.stringify([cwd,canonical_cwd,git_mark])
+    let valid=seen.get(key)
+    if (valid===undefined) {
+      try {
+        const liveCanonical=realpathSync.native(cwd)
+        valid=normalizeAttributionPath(liveCanonical)===normalizeAttributionPath(canonical_cwd) &&
+          gitMark(join(liveCanonical,'.git'))===(git_mark??'')
+      } catch { valid=false }
+      seen.set(key,valid)
+    }
+    return valid
   }
 }
 
@@ -252,9 +264,10 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
     const syncedSessionsBySource=new Map<string,Set<string>>()
     const partialSessionsBySource=new Map<string,Set<string>>()
     const observedTerminalByFile=new Map<string,boolean>()
-    const priorFastPath=loadFastPathCache(binding)
+    const {entries:priorFastPath,raw:savedFastPath}=loadFastPathCache(binding)
     const nextFastPath:Record<string,FastPathEntry>={}
-    let attributionCtx:AttributionContext|undefined
+    let attributionCtx:Promise<AttributionContext>|undefined
+    const isCachedExistingPathValid=existingPaths()
     const getAttributionCtx=()=>(attributionCtx??=computeAttributionContext(binding,saved))
     let cycleAdded=0,cycleDeferred=0,cycleHeld=0,cycleExcluded=0,cycleUnchanged=0
 
@@ -461,7 +474,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
       if (!pending.has(item) && prior && prior.status==='held' && prior.reason==='CWD_DELETED_UNKNOWN' && prior.mark===item.mark) {
         const cached=priorFastPath[item.file_key]
         if (cached && cached.reason==='CWD_DELETED_UNKNOWN' && cached.mark===item.mark && cached.cwd) {
-          const ctx=getAttributionCtx()
+          const ctx=await getAttributionCtx()
           if (cached.history_fingerprint===ctx.historyFingerprint &&
               cached.approval_stamp===ctx.approvalStamp &&
               !lstatSync(cached.cwd,{throwIfNoEntry:false})) {
@@ -486,7 +499,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           prior.mark===item.mark) {
         const cached=priorFastPath[item.file_key]
         if (cached && cached.reason===prior.reason && cached.mark===item.mark) {
-          const ctx=getAttributionCtx()
+          const ctx=await getAttributionCtx()
           if (cached.worktree_fingerprint===ctx.worktreeFingerprint &&
               cached.approval_stamp===ctx.approvalStamp &&
               isCachedExistingPathValid(cached)) {
@@ -572,7 +585,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           cycleExcluded++
           nextFiles[item.file_key]={file_key:item.file_key,host:item.host,source:item.source,
             mark:item.mark,status:'excluded',reason:code}
-          const ctx=getAttributionCtx()
+          const ctx=await getAttributionCtx()
           if (observedCwd) {
             try {
               const canonicalCwd=realpathSync.native(observedCwd)
@@ -606,7 +619,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           continue
         }
         if (code==='CWD_DELETED_UNKNOWN' && observedCwd && !lstatSync(observedCwd,{throwIfNoEntry:false})) {
-          const ctx=getAttributionCtx()
+          const ctx=await getAttributionCtx()
           const entry:FastPathEntry={
             reason:'CWD_DELETED_UNKNOWN',
             mark:item.mark,
@@ -900,7 +913,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           beforeCommit:()=>hooks?.onStage?.('before_collection_state_save')
         })
         if (Object.keys(nextFastPath).length>0 || Object.keys(priorFastPath).length>0) {
-          try { saveFastPathCache(binding,nextFastPath) } catch { /* non-critical optimization cache */ }
+          try { saveFastPathCache(binding,nextFastPath,savedFastPath) } catch { /* non-critical optimization cache */ }
         }
       } catch (error) {
         if (scheduled && error instanceof Fault && error.code==='BUSY') {

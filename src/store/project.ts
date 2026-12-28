@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { join, posix } from 'node:path'
-import { existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, unlinkSync, open, openSync, closeSync, fstatSync, constants } from 'node:fs'
 import { type Context, sessionKey, Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { replaceFile, stage } from './files.js'
@@ -73,7 +73,7 @@ export type Entry = {record: RecordV1, digest: string}
 
 // SQL rows are derived data. Only a canonical record path and a regular file may
 // be hydrated; the same open file supplies both the checksum and decoded body.
-export function verifySource(root: string, projectId: string, relativePath: string, expected?: string): Entry {
+function sourceFile(root: string, relativePath: string) {
   const [folder,file,...rest] = relativePath.split('/')
   if (!folder || !file || rest.length || !Object.values(folders).some(x=>x===folder) ||
       !/^[0-9a-f-]{36}\.(json|md)$/.test(file) || !file.endsWith(extension(folder))) throw new RecallDrift()
@@ -82,12 +82,20 @@ export function verifySource(root: string, projectId: string, relativePath: stri
   const path = join(dir,file)
   const mark = stamp(path)
   const extra = process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0)|(constants.O_NONBLOCK ?? 0)
-  const fd = openSync(path,constants.O_RDONLY|extra)
+  return {path,folder,mark,flags:constants.O_RDONLY|extra}
+}
+
+export function verifySource(root: string, projectId: string, relativePath: string, expected?: string): Entry {
+  const file = sourceFile(root, relativePath)
+  return verifyOpen(file,openSync(file.path,file.flags),projectId,relativePath,expected)
+}
+
+function verifyOpen({path,folder,mark}:ReturnType<typeof sourceFile>, fd:number, projectId:string, relativePath:string, expected?:string):Entry {
   try {
-    const before = fstatSync(fd,{bigint:true})
-    if (!before.isFile() || fingerprint(before)!==mark || stamp(path)!==mark) throw new RecallDrift()
     const bytes = readFileSync(fd)
-    if (fingerprint(fstatSync(fd,{bigint:true}))!==mark || stamp(path)!==mark) throw new RecallDrift()
+    // The opened file is the one that was looked at, and it did not change while it was read.
+    const now = fstatSync(fd,{bigint:true})
+    if (!now.isFile() || fingerprint(now)!==mark) throw new RecallDrift()
     const digest = hash(bytes)
     if (expected!==undefined && digest!==expected) throw new RecallDrift()
     const record = decode(folder,new TextDecoder('utf8',{fatal:true}).decode(bytes))
@@ -135,6 +143,21 @@ class Superseded extends Set<string> {
 // 'verify' reads every file before the action runs. A search needs that once the index and a file disagree.
 type Rescan = boolean | 'verify'
 
+// Opening and closing the index costs more than most requests. A server keeps one connection of each kind for a burst
+// of calls and lets go of it when the calls stop, so that the file is not held by an idle session.
+const IDLE_MS = 30_000
+const idle = new Map<string,{db:DatabaseSync, file:string}>()
+let keeping = false, timer: NodeJS.Timeout|undefined
+const identityOf = (path: string) => {
+  const s = lstatSync(path,{bigint:true,throwIfNoEntry:false})
+  return s?.isFile() ? s.dev+':'+s.ino : ''
+}
+export function keepConnections(on = true) { keeping = on }
+export function closeConnections() {
+  for (const {db} of idle.values()) db.close()
+  idle.clear()
+}
+
 export class Project {
   readonly root: string
   readonly db: DatabaseSync
@@ -157,7 +180,24 @@ export class Project {
     }
     const path = join(this.root, 'index.sqlite')
     if (existsSync(path)) requireThat(lstatSync(path).isFile(), 'INVALID_STORE', 4)
-    this.db = new DatabaseSync(path,{readOnly})
+    this.key = (readOnly ? 'r' : 'w')+path
+    const kept = idle.get(this.key)
+    idle.delete(this.key)
+    if (kept && kept.file===identityOf(path)) this.db = kept.db
+    else {
+      kept?.db.close()
+      this.db = new DatabaseSync(path,{readOnly})
+    }
+  }
+
+  private readonly key: string
+  close() {
+    const {db,key} = this
+    if (!keeping || idle.has(key)) return db.close()
+    try { if (db.isTransaction) db.exec('ROLLBACK') } catch { return db.close() }
+    idle.set(key,{db,file:identityOf(key.slice(1))})
+    clearTimeout(timer)
+    timer = setTimeout(closeConnections,IDLE_MS).unref()
   }
 
   beginWrite(busyTimeoutMs = 2000) {
@@ -555,11 +595,16 @@ function hasAnySourceFiles(root: string): boolean {
   )
 }
 
-export function withReadOnlyProject<T>(
-  binding: Binding,
-  action: (p: Project) => T,
-  trace?: import('../diagnostics/timing.js').Timing
-): ReadOnlyProjectResult<T> {
+type Timing = import('../diagnostics/timing.js').Timing
+type Unavailable = {index_state:Exclude<IndexHealth,'ready'>}
+function unavailable(error: unknown): Unavailable {
+  if (error instanceof RecallDrift) return { index_state: 'stale' }
+  if (error instanceof Fault) throw error
+  if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
+  return { index_state: 'recovery_required' }
+}
+
+function openSnapshot(binding:Binding, trace?:Timing): Project | Unavailable {
   const root = join(home(), 'projects', binding.project_id)
   const rootStat = lstatSync(root, { throwIfNoEntry: false })
   if (!rootStat) return { index_state: 'empty' }
@@ -579,68 +624,115 @@ export function withReadOnlyProject<T>(
 
   let reader: Project | undefined
   try {
-    let state: IndexHealth
-    try {
-      const open = () => new Project(binding, true)
-      reader = trace ? trace.measure('open', open) : open()
-      const opened = reader
-      const probe = (): IndexHealth => {
-        opened.db.exec('PRAGMA busy_timeout=2000; BEGIN')
-        const version = opened.db.prepare('PRAGMA user_version').get()?.user_version
-        if (version === 0) return hasAnySourceFiles(root) ? 'recovery_required' : 'empty'
-        requireThat(version === 1, 'VERSION_CONFLICT', 3)
+    const open = () => new Project(binding, true)
+    reader = trace ? trace.measure('open', open) : open()
+    const opened = reader
+    const probe = (): IndexHealth => {
+      opened.db.exec('PRAGMA busy_timeout=2000; BEGIN')
+      const version = opened.db.prepare('PRAGMA user_version').get()?.user_version
+      if (version === 0) return hasAnySourceFiles(root) ? 'recovery_required' : 'empty'
+      requireThat(version === 1, 'VERSION_CONFLICT', 3)
 
-        const coverage = opened.db
-          .prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable')
-          .get()!
-        if (coverage.docs !== coverage.searchable) return 'stale'
-        if (Number(coverage.docs) > 0 && !currentSearchFormat(opened.db)) return 'stale'
+      const coverage = opened.db
+        .prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable')
+        .get()!
+      if (coverage.docs !== coverage.searchable) return 'stale'
+      if (Number(coverage.docs) > 0 && !currentSearchFormat(opened.db)) return 'stale'
 
-        const hasTable = (name: string) =>
-          !!opened.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
+      const hasTable = (name: string) =>
+        !!opened.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
 
-        if (hasTable('source_dirs')) {
-          if (changedFolders(opened.db, opened.root).length > 0) return 'stale'
-        } else if (Number(coverage.docs) > 0 || hasV1RecordFiles(root)) {
-          return 'stale'
-        }
-
-        const segCount = hasTable('session_segments')
-          ? Number(opened.db.prepare('SELECT count(*) n FROM session_segments').get()!.n)
-          : 0
-        if (segCount === 0 && hasSessionSegmentFiles(root)) return 'stale'
-
-        const epCount = hasTable('episodes')
-          ? Number(opened.db.prepare('SELECT count(*) n FROM episodes').get()!.n)
-          : 0
-        if (epCount === 0 && hasJsonFiles(join(root, 'episodes'))) return 'stale'
-
-        const rows = opened.db.prepare('SELECT id, relative_path, digest FROM docs').all()
-        for (const row of rows) {
-          const entry = verifySource(opened.root, binding.project_id, String(row.relative_path), String(row.digest))
-          if (entry.record.id !== String(row.id)) throw new RecallDrift()
-          opened.entries.set(entry.record.id, entry)
-          if (entry.record.kind === 'wiki') {
-            for (const ref of entry.record.refs) {
-              if (ref.relation === 'supersedes') opened.superseded.add(ref.dst)
-            }
-          }
-        }
-        return 'ready'
+      if (hasTable('source_dirs')) {
+        if (changedFolders(opened.db, opened.root).length > 0) return 'stale'
+      } else if (Number(coverage.docs) > 0 || hasV1RecordFiles(root)) {
+        return 'stale'
       }
-      state = trace ? trace.measure('reconcile', probe) : probe()
-    } catch (error) {
-      if (error instanceof RecallDrift) return { index_state: 'stale' }
-      if (error instanceof Fault) throw error
-      if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
-      return { index_state: 'recovery_required' }
+
+      const segCount = hasTable('session_segments')
+        ? Number(opened.db.prepare('SELECT count(*) n FROM session_segments').get()!.n)
+        : 0
+      if (segCount === 0 && hasSessionSegmentFiles(root)) return 'stale'
+
+      const epCount = hasTable('episodes')
+        ? Number(opened.db.prepare('SELECT count(*) n FROM episodes').get()!.n)
+        : 0
+      if (epCount === 0 && hasJsonFiles(join(root, 'episodes'))) return 'stale'
+
+      return 'ready'
     }
+    const state = trace ? trace.measure('reconcile', probe) : probe()
     if (state !== 'ready') return { index_state: state }
-    const result = trace ? trace.measure('service', () => action(reader!)) : action(reader!)
-    return { index_state: 'ready', result }
+    reader = undefined // The caller owns the open snapshot.
+    return opened
+  } catch (error) {
+    return unavailable(error)
   } finally {
-    reader?.db.close()
+    reader?.close()
   }
+}
+
+function snapshotRows(p:Project) {
+  return p.db.prepare('SELECT id, relative_path, digest FROM docs').all()
+}
+type SourceRow = ReturnType<typeof snapshotRows>[number]
+function include(p:Project,row:SourceRow,entry:Entry) {
+  if (entry.record.id !== String(row.id)) throw new RecallDrift()
+  p.entries.set(entry.record.id, entry)
+  if (entry.record.kind === 'wiki') {
+    for (const ref of entry.record.refs) if (ref.relation === 'supersedes') p.superseded.add(ref.dst)
+  }
+}
+
+export function withReadOnlyProject<T>(
+  binding: Binding,
+  action: (p: Project) => T,
+  trace?: import('../diagnostics/timing.js').Timing
+): ReadOnlyProjectResult<T> {
+  const p = openSnapshot(binding,trace)
+  if (!(p instanceof Project)) return p
+  try {
+    const load = () => {
+      for (const row of snapshotRows(p))
+        include(p,row,verifySource(p.root,binding.project_id,String(row.relative_path),String(row.digest)))
+    }
+    try { trace ? trace.measure('reconcile',load) : load() } catch (error) { return unavailable(error) }
+    return {index_state:'ready', result:trace ? trace.measure('service',()=>action(p)) : action(p)}
+  } finally { p.close() }
+}
+
+// Only opens overlap. Every descriptor is checked and closed even if another file fails.
+// Consume results in catalogue order so the first error and the order of records stay the same.
+export async function verifyRows(p:Project, rows:SourceRow[], accept:(row:SourceRow,entry:Entry)=>void) {
+  for (let i=0; i<rows.length; i+=16) {
+    const batch = rows.slice(i,i+16)
+    const results = await Promise.allSettled(batch.map(row=>new Promise<Entry>((resolve,reject)=>{
+      const path = String(row.relative_path)
+      const file = sourceFile(p.root,path)
+      open(file.path,file.flags,(error,fd)=>{
+        if (error) return reject(error)
+        try { resolve(verifyOpen(file,fd,p.binding.project_id,path,String(row.digest))) }
+        catch (err) { reject(err) }
+      })
+    })))
+    for (const [j,result] of results.entries()) {
+      if (result.status==='rejected') throw result.reason
+      const row = batch[j]!
+      if (result.value.record.id!==row.id) throw new RecallDrift()
+      accept(row,result.value)
+    }
+  }
+}
+
+export async function withSnapshot<T>(binding:Binding, action:(p:Project)=>T, trace?:Timing):Promise<ReadOnlyProjectResult<T>> {
+  const p = openSnapshot(binding,trace)
+  if (!(p instanceof Project)) return p
+  const load = () => verifyRows(p,snapshotRows(p),(row,entry)=>include(p,row,entry))
+  try {
+    try {
+      await (trace ? trace.measureAsync('reconcile',load) : load())
+    } catch (error) { return unavailable(error) }
+    return {index_state:'ready', result:trace ? trace.measure('service',()=>action(p)) : action(p)}
+  } finally { p.close() }
 }
 
 export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild: Rescan = false,
@@ -663,6 +755,6 @@ export function withProject<T>(binding: Binding, action: (p: Project) => T, rebu
     if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
     throw new Fault('STORE_ERROR', 4)
   } finally {
-    project?.db.close()
+    project?.close()
   }
 }

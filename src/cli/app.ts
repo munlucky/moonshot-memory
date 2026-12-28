@@ -4,10 +4,10 @@ import { readFileSync, accessSync, constants } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import { context, errorKind, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
-import { withProject, withReadOnlyProject } from '../store/project.js'
+import { withProject, withSnapshot } from '../store/project.js'
 import type { BatchReviewAction } from '../domain/knowledge.js'
 import { timing } from '../diagnostics/timing.js'
-import { withQuery } from '../store/recall-index.js'
+import { withBatchQuery, withQuery } from '../store/recall-index.js'
 
 // Each command loads only what it runs.
 const load = createRequire(import.meta.url)
@@ -303,7 +303,7 @@ async function main() {
     const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
     const {buildHeldFingerprint,decideAlert,deliverAlert,loadAlertWatermark}=await import('../adapters/sessions/alert-watermark.js')
     const {report,state}=syncStatusSnapshot(binding)
-    const ro=withReadOnlyProject(binding,p=>({pending:knowledge().projectStatus(p,environment).pending,candidates:knowledge().pendingIds(p)}),trace)
+    const ro=await withSnapshot(binding,p=>({pending:knowledge().projectStatus(p,environment).pending,candidates:knowledge().pendingIds(p)}),trace)
     const pending=ro.index_state==='ready'?ro.result.pending:ro.index_state==='empty'?0:null
     const candidates=ro.index_state==='ready'?ro.result.candidates:[]
     const summary=buildSyncSummary(report,ro.index_state,pending)
@@ -501,10 +501,10 @@ async function main() {
   if (cmd === 'resume') return withQuery(binding,p=>handoffs().resume(p, {...(task !== undefined && {task_id:task}),
         ...(values.run !== undefined && {run_id:values.run}),
         ...(head !== undefined && {handoff_id:head})}, environment),trace)
-  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(({syncStatus})=>{
+  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(async ({syncStatus})=>{
     const report=syncStatus(binding)
     const {approval,collection,derivation,schedule,next}=report
-    const ro=withReadOnlyProject(binding,p=>knowledge().projectStatus(p,environment),trace)
+    const ro=await withSnapshot(binding,p=>knowledge().projectStatus(p,environment),trace)
     const base=ro.index_state==='ready'
       ? {...ro.result,index_state:ro.index_state}
       : ro.index_state==='empty'
@@ -517,21 +517,24 @@ async function main() {
     return {...base,sync:{approval,collection,derivation,schedule,next}}
   })
   if (cmd === 'rules') {
-    const {body,count,lessons,side} = withQuery(binding,standing().ruleBlock,trace)
+    const {body,count,lessons,side} = await withBatchQuery(binding,standing().prepareRules,standing().ruleBlock,trace)
     const report = ruleFile().exportRules(binding.root,positionals[0]!,body,count,values,side)
     return lessons && 'rules' in report ? {...report,lessons} : report
   }
   if (cmd === 'hook-context') {
-    const {body,side,count,lessons} = withQuery(binding,standing().ruleBlock,trace)
     // Every agent gets the rules. Only a session a person may read gets questions, news and the request to save goals.
     const who = values.host ? autoLoop().reader(values.host,hookIn().byAgent(values.host,given)) : 'nobody'
     // Git answers in other processes, so ask before the rest of the work.
     const placed = values.host && who!=='nobody' ? cards().placeCards(binding,process.cwd()) : undefined
     placed?.catch(()=>{})
+    // One look at the store for everything that is said at the start.
+    const {rules:{body,side,count,lessons},open} = await withBatchQuery(binding,async p=>{
+      await Promise.all([standing().prepareRules(p),p.prefetch(handoffs().headIds(p))])
+    },p=>({rules:standing().ruleBlock(p),open:handoffs().openWork(p,undefined,undefined,values.host==='qwen')}),trace)
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     // Open work comes first, and rules get the room that is left.
-    const work = [who!=='nobody' && handoffs().KEEP_GOALS,values.host && remotes().remoteNote(who!=='nobody'),who!=='nobody' && help().commandHint(process.argv[1]!),withQuery(binding,p=>handoffs().openWork(p,undefined,undefined,values.host==='qwen'),trace)].filter(Boolean).join('\n\n')
+    const work = [who!=='nobody' && handoffs().KEEP_GOALS,values.host && remotes().remoteNote(who!=='nobody'),who!=='nobody' && help().commandHint(process.argv[1]!),open].filter(Boolean).join('\n\n')
     const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
     const budget = limit === 'claude' || limit === 'codex' ? extraction().HOOK_LIMITS[limit] : Infinity
     const room = budget-Buffer.byteLength(work)-(work ? 3 : 1)

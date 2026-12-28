@@ -28,13 +28,16 @@ function closed(p: Project, task: string) {
   return ids
 }
 export function heads(p: RecallView, task_id?: string, handoff_id?: string) {
+  return headIds(p,task_id,handoff_id).map(id=>p.lookup(id)?.record).filter((r):r is Handoff=>r?.kind==='handoff')
+}
+export function headIds(p: RecallView, task_id?: string, handoff_id?: string) {
   // Every ancestor of a closed head already has an incoming previous edge.
   return p.db.prepare(`SELECT h.id FROM docs h
     WHERE h.kind='handoff' AND (? IS NULL OR h.task_id=?) AND (? IS NULL OR h.id=?)
     AND NOT EXISTS (SELECT 1 FROM refs r JOIN docs d ON d.id=r.src
       WHERE r.dst=h.id AND d.task_id=h.task_id AND r.expected_digest=h.digest AND r.relation IN ('previous','closes'))
     ORDER BY h.recorded_at DESC,h.id`).all(task_id??null,task_id??null,handoff_id??null,handoff_id??null)
-    .map(row=>p.lookup(String(row.id))?.record).filter((r):r is Handoff=>r?.kind==='handoff')
+    .map(row=>String(row.id))
 }
 
 export function handoff(p: Project, data: unknown) {

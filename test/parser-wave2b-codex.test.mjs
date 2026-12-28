@@ -13,7 +13,7 @@ import {
   classifyPathAttribution,
   connectRun,
   isBindingSyncApproved,
-  listSiblingWorktrees,
+  listSiblingWorktrees, syncSiblings,
   loadBindingHistory,
   normalizeAttributionPath
 } from '../dist/store/bindings.js'
@@ -294,6 +294,7 @@ test('Wave 2B full attribution & approval matrix separates attribution from cons
 
   // Verify read-only sibling helper before sync
   const siblingsA = listSiblingWorktrees(bindingA)
+  assert.deepEqual(await syncSiblings(bindingA),siblingsA)
   const siblingByRoot = new Map(siblingsA.map(s => [normalizeAttributionPath(s.root), s]))
   assert.deepEqual(siblingByRoot.get(normalizeAttributionPath(wtApproved)), {
     root: wtApproved, binding_id: bindingB.binding_id, approved: true, conflict: false

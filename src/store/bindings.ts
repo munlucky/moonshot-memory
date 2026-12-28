@@ -395,7 +395,10 @@ type LiveGitFamily = {
 function readGitCommon(dir: string, all: Binding[]): string | undefined {
   const plain = knownLayout(dir, all)
   if (plain) return plain.common
-  const out = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], true)
+  return commonFromGit(dir,git(dir,locationArgs,true))
+}
+
+function commonFromGit(dir:string,out:string) {
   if (!out) return undefined
   const [top, shared] = out.split(/\r?\n/)
   if (!top || !shared || !same(top, dir) || !existsSync(shared)) return undefined
@@ -485,12 +488,33 @@ export function loadBindingHistory(binding: Binding): BindingHistory {
 
 export function listSiblingWorktrees(binding: Binding): SiblingWorktree[] {
   const all = loadBindingsReadOnly()
+  return siblings(binding,all,inspectGitFamilyReadOnly(binding.root,all),dir=>readGitCommon(dir,all))
+}
+
+// A sync may have several unregistered siblings. Git still decides each one.
+// Limit concurrent children and classify in worktree order, independent of completion order.
+export async function syncSiblings(binding: Binding) {
+  const all = loadBindingsReadOnly()
+  const family = inspectGitFamilyReadOnly(binding.root,all)
+  const common = new Map<string,string|undefined>()
+  if (family) {
+    const self = normalizeAttributionPath(binding.root)
+    const dirs = [...family.worktrees].filter(([key])=>key!==self)
+    for (let i=0; i<dirs.length; i+=4) {
+      await Promise.all(dirs.slice(i,i+4).map(async ([,dir])=>{
+        if (hasGit(dir)) common.set(dir,knownLayout(dir,all)?.common ?? commonFromGit(dir,await probeGit(dir,locationArgs)))
+      }))
+    }
+  }
+  return siblings(binding,all,family,dir=>common.get(dir))
+}
+
+function siblings(binding:Binding, all:Binding[], liveGit:LiveGitFamily|undefined, common:(dir:string)=>string|undefined) {
   const history = buildBindingHistory(binding, all)
   const selfKey = normalizeAttributionPath(binding.root)
   const pinnedProject = all.some(b => b.project_id === binding.project_id && Boolean(b.git)) || Boolean(binding.git)
   const result: SiblingWorktree[] = []
 
-  const liveGit = hasGit(binding.root) ? inspectGitFamilyReadOnly(binding.root, all) : undefined
   if (liveGit) {
     const familyConflict = Boolean(binding.git && binding.git.family !== liveGit.family)
     for (const [wtKey, wtRoot] of liveGit.worktrees) {
@@ -498,7 +522,7 @@ export function listSiblingWorktrees(binding: Binding): SiblingWorktree[] {
       const exact = all.filter(b => normalizeAttributionPath(b.root) === wtKey)
       const currentExact = exact.filter(b => b.project_id === binding.project_id)
       const otherExact = exact.filter(b => b.project_id !== binding.project_id)
-      const wtShared = hasGit(wtRoot) ? readGitCommon(wtRoot, all) : undefined
+      const wtShared = common(wtRoot)
       if (familyConflict || !wtShared || !same(wtShared, liveGit.shared) ||
           otherExact.length > 0 || history.other_roots.has(wtKey) || history.other_relay_paths.has(wtKey) ||
           history.overlapping_paths.has(wtKey) || exact.length > 1) {

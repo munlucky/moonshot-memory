@@ -5,7 +5,7 @@ import { Fault, requireThat } from '../../domain/records.js'
 import { clearText, safeMetadata, task, type SessionEvent } from '../../domain/session.js'
 import { home, type Binding } from '../../store/bindings.js'
 import { derive, extractDecisionClaims } from '../../store/episodes.js'
-import { loadLinkCatalog, type ProjectLinkCatalog } from './boundary-catalog.js'
+import { loadLinkCatalog, type LinkCatalogFilter, type ProjectLinkCatalog } from './boundary-catalog.js'
 import type { Project } from '../../store/project.js'
 import {
   count, load, sessionIds, state, transaction, valid,
@@ -116,6 +116,24 @@ type Turn = {
   task: string | 'ambiguous' | undefined
   evidenceByTask: Map<string, Set<string>>
   perSeqByTask: Map<string, SeqEvidence[]>
+}
+
+// Only what these sessions name can link them. Every other record stays unread.
+function collectCatalogFilter(items: Array<{ session_key: string, events: SessionEvent[] }>): LinkCatalogFilter {
+  const ids = new Set<string>()
+  const runIds = new Set<string>()
+  const sessionKeys = new Set<string>()
+  for (const item of items) {
+    sessionKeys.add(item.session_key)
+    for (const e of item.events) {
+      if (e.evidence_id) ids.add(e.evidence_id)
+      if (e.masking === 'clear' && e.body && (e.role === 'user' || e.role === 'assistant')) {
+        for (const match of e.body.matchAll(UUID_RE)) ids.add(match[0]!)
+        for (const match of e.body.matchAll(RUN_TAG_RE)) runIds.add(match[1]!)
+      }
+    }
+  }
+  return { ids, runIds, sessionKeys }
 }
 
 function detectSessionBoundaries(
@@ -523,7 +541,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
         remember?.(events.reduce((last,e)=>Math.max(last,Date.parse(e.observed_at)),0))
       items.push({ session_key: sk, events, existingLinks, hint, pending })
     }
-    return { catalog:items.length ? loadLinkCatalog(p) : undefined, items }
+    return { catalog:items.length ? loadLinkCatalog(p,collectCatalogFilter(items)) : undefined, items }
   }, busyTimeoutMs)
 
   const scans: SessionScan[] = rawScans.catalog

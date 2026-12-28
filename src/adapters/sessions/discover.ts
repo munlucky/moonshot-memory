@@ -66,7 +66,7 @@ export function discoverEntries(entries:ScopeEntry[]) {
   const candidates:Candidate[]=[]
   const seen=new Set<string>()
   const store=realpathSync.native(home())
-  function visit(entry:ScopeEntry,path:string) {
+  function visit(entry:ScopeEntry,path:string,parentCanonical=false) {
     const kind=entry.source
     const name=process.platform==='win32'?path.toLowerCase():path
     requireThat(!seen.has(name),'OVERLAPPING_SCOPE')
@@ -84,7 +84,8 @@ export function discoverEntries(entries:ScopeEntry[]) {
       const s=lstatSync(path,{bigint:true})
       item.mark=fingerprint(s)
       item.bytes=s.isFile()?Number(s.size):0
-      if (s.isSymbolicLink() || relative(path,realpathSync.native(path)) ||
+      const needsRealpath=!parentCanonical || s.isSymbolicLink() || !s.isFile()
+      if (s.isSymbolicLink() || (needsRealpath && relative(path,realpathSync.native(path))) ||
           !relative(store,path) || inside(store,path)) item.reason='UNSAFE_SOURCE'
       else if (s.isDirectory()) {
         if (route && !route.remaining.length) {
@@ -98,7 +99,7 @@ export function discoverEntries(entries:ScopeEntry[]) {
           if (host==='agy' && route && (next===null ? !uuid.safeParse(child).success : child!==next)) continue
           if (host==='agy' && !route && !entry.conversations &&
             lstatSync(join(path,child)).isDirectory()) continue
-          visit(entry,join(path,child))
+          visit(entry,join(path,child),true)
         }
         return
       } else if (!s.isFile() || s.nlink!==1n) item.reason='UNSAFE_SOURCE'

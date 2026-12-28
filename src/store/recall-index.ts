@@ -3,7 +3,7 @@ import type { Timing } from '../diagnostics/timing.js'
 import { type RecordV1 } from '../domain/records.js'
 import type { Binding } from './bindings.js'
 import { changedFolders, pathDelta, RecallDrift, saveMarks } from './recall-catalog.js'
-import { currentSearchFormat, upgradeRecallIndex, Project, verifySource, withProject, withReadOnlyProject, type Entry, type IndexHealth, type ReadOnlyProjectResult } from './project.js'
+import { currentSearchFormat, upgradeRecallIndex, Project, verifyRows, verifySource, withProject, withReadOnlyProject, type Entry, type IndexHealth, type ReadOnlyProjectResult } from './project.js'
 export { withReadOnlyProject, type IndexHealth, type ReadOnlyProjectResult }
 
 export type RecallView = {
@@ -19,14 +19,21 @@ function requireCoverage(db: DatabaseSync) {
   if (row.docs!==row.searchable) throw new RecallDrift()
 }
 
-function view(project: Project): RecallView {
+type BatchView = RecallView & {prefetch(ids:string[]):Promise<void>}
+function view(project: Project): BatchView {
   const db = project.db
-  const source = db.prepare('SELECT relative_path,digest,review FROM docs WHERE id=?')
+  const source = db.prepare('SELECT id,relative_path,digest,review FROM docs WHERE id=?')
   const consumed = new Map<string,{entry:Entry,review:string}>()
   return {
     binding: project.binding,
     db,
     checkSearch: () => requireCoverage(db),
+    async prefetch(ids) {
+      const rows = [...new Set(ids)].map(id=>consumed.has(id) ? undefined : source.get(id)).filter(row=>row!==undefined)
+      try {
+        await verifyRows(project,rows,(row,entry)=>consumed.set(entry.record.id,{entry,review:String(row.review)}))
+      } catch { throw new RecallDrift() }
+    },
     lookup(id) {
       if (consumed.has(id)) return consumed.get(id)!.entry
       const row = source.get(id)
@@ -43,33 +50,22 @@ function view(project: Project): RecallView {
   }
 }
 
-function indexed<T>(binding: Binding, action: (p: RecallView)=>T, trace?: Timing) {
+function openIndex(binding:Binding,trace?:Timing) {
   let reader: Project|undefined
-  let dirty: boolean
   try {
-    try {
-      const open = () => new Project(binding,true)
-      reader = trace ? trace.measure('open',open) : open()
-      const opened = reader
-      const probe = () => {
-        opened.db.exec('PRAGMA busy_timeout=2000; BEGIN')
-        if (opened.db.prepare('PRAGMA user_version').get()?.user_version!==1) throw new RecallDrift()
-        return !currentSearchFormat(opened.db) || changedFolders(opened.db,opened.root).length>0
-      }
-      dirty = trace ? trace.measure('reconcile',probe) : probe()
-    } catch {
-      return {mode:'strict'} as const
+    const open = () => new Project(binding,true)
+    const opened = reader = trace ? trace.measure('open',open) : open()
+    const probe = () => {
+      // Map at most 32 MiB of the read-only index for the duration of this request.
+      opened.db.exec('PRAGMA busy_timeout=2000; PRAGMA mmap_size=33554432; BEGIN')
+      if (opened.db.prepare('PRAGMA user_version').get()?.user_version!==1) throw new RecallDrift()
+      return !currentSearchFormat(opened.db) || changedFolders(opened.db,opened.root).length>0
     }
-    if (dirty) return {mode:'dirty'} as const
-    try {
-      const execute = () => action(view(reader!))
-      const result = trace ? trace.measure('service',execute) : execute()
-      return {mode:'cache',result} as const
-    } catch (e) {
-      if (e instanceof RecallDrift) return {mode:'strict'} as const
-      throw e
-    }
-  } finally { reader?.db.close() }
+    if (trace ? trace.measure('reconcile',probe) : probe()) return 'dirty'
+    reader = undefined
+    return opened
+  } catch { return 'strict' }
+  finally { reader?.close() }
 }
 
 // Ordinary, bounded changes update only affected derived rows. A full reconcile
@@ -104,16 +100,43 @@ function reconcileDelta<T>(binding: Binding, action: (p: RecallView)=>T, trace?:
       if(e instanceof RecallDrift) return {mode:'strict'} as const
       throw e
     }
-  } finally { writer?.db.close() }
+  } finally { writer?.close() }
+}
+
+function recover<T>(mode:'dirty'|'strict', binding:Binding, action:(p:RecallView)=>T, trace?:Timing):T {
+  if (mode==='dirty') {
+    const next = reconcileDelta(binding,action,trace)
+    if (next.mode==='cache') return next.result
+  }
+  return withProject(binding,action,'verify',trace)
 }
 
 export function withQuery<T>(binding: Binding, action: (p: RecallView)=>T, trace?: Timing): T {
   if (process.env.MOONSHOT_MEMORY_STRICT_RECALL==='1') return withProject(binding,action,'verify',trace)
-  const first = indexed(binding,action,trace)
-  if (first.mode==='cache') return first.result
-  if (first.mode==='dirty') {
-    const next = reconcileDelta(binding,action,trace)
-    if (next.mode==='cache') return next.result
-  }
+  const reader = openIndex(binding,trace)
+  if (typeof reader==='string') return recover(reader,binding,action,trace)
+  try {
+    const execute = () => action(view(reader))
+    return trace ? trace.measure('service',execute) : execute()
+  } catch (e) {
+    if (!(e instanceof RecallDrift)) throw e
+  } finally { reader.close() }
+  return withProject(binding,action,'verify',trace)
+}
+
+export async function withBatchQuery<T>(binding:Binding, prepare:(p:BatchView)=>Promise<void>, action:(p:RecallView)=>T, trace?:Timing):Promise<T> {
+  if (process.env.MOONSHOT_MEMORY_STRICT_RECALL==='1') return withProject(binding,action,'verify',trace)
+  const reader = openIndex(binding,trace)
+  if (typeof reader==='string') return recover(reader,binding,action,trace)
+  try {
+    const execute = async () => {
+      const p = view(reader)
+      await prepare(p)
+      return action(p)
+    }
+    return await (trace ? trace.measureAsync('service',execute) : execute())
+  } catch (e) {
+    if (!(e instanceof RecallDrift)) throw e
+  } finally { reader.close() }
   return withProject(binding,action,'verify',trace)
 }

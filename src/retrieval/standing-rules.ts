@@ -45,6 +45,23 @@ export function pendingCount(p: RecallView) {
 
 export type StandingRules = {instructions:string, description:(tool:string, client:string)=>string, target:(id:string)=>string}
 
+function ruleRows(p:RecallView) {
+  return p.db.prepare(`SELECT id FROM docs WHERE kind='wiki' AND
+    (review='approved' OR EXISTS(SELECT 1 FROM refs WHERE src=docs.id AND relation='supersedes'))
+    ORDER BY recorded_at DESC, id`).all()
+}
+
+// Only verified lessons can select their evidence for the second batch.
+export async function prepareRules(p:RecallView & {prefetch(ids:string[]):Promise<void>}) {
+  const ids = ruleRows(p).map(row=>String(row.id))
+  await p.prefetch(ids)
+  await p.prefetch(ids.flatMap(id=>{
+    const r = p.lookup(id)?.record
+    if (r?.kind!=='wiki' || r.type!=='lesson' || p.review(r)!=='approved') return []
+    return r.refs.filter(ref=>ref.relation==='evidence').map(ref=>ref.dst)
+  }))
+}
+
 // Hosts rarely search memory on their own. Current user decisions are few and short,
 // so state them once when the host connects. Everything else stays behind recall.
 export function currentRules(p: RecallView) {
@@ -52,9 +69,7 @@ export function currentRules(p: RecallView) {
   const seen = new Set<string>()
   // Read corrections in approval order too. A later correction of B must not
   // resurrect another copy of A after A -> B -> C.
-  const rows = p.db.prepare(`SELECT id FROM docs WHERE kind='wiki' AND
-    (review='approved' OR EXISTS(SELECT 1 FROM refs WHERE src=docs.id AND relation='supersedes'))
-    ORDER BY recorded_at DESC, id`).all()
+  const rows = ruleRows(p)
   for (const row of rows) {
     const record = p.lookup(String(row.id))?.record
     if (record?.kind!=='wiki' || !stated(p,record)) continue

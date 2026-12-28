@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import childProcess, { execFileSync, spawnSync } from 'node:child_process'
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process'
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { z as real } from 'zod'
 import { bind, forServer } from '../dist/store/bindings.js'
 import { cardBlock, saveCards } from '../dist/store/work-card.js'
-import { withProject } from '../dist/store/project.js'
+import { closeConnections, encode, keepConnections, withProject } from '../dist/store/project.js'
+import { base } from '../dist/domain/records.js'
 import { check } from '../dist/domain/check.js'
 import { close, handoff, resume } from '../dist/domain/handoffs.js'
 import { recall } from '../dist/retrieval/query.js'
@@ -71,6 +72,73 @@ test('a write reads the records it names, and a damaged one among them brings ba
   writeFileSync(foreign, '{}\n')
   assert.equal(opened(t, store, () => save(4)).filter(p => p.includes(join(store, 'evidence'))).length >= 12, true)
   assert.deepEqual(withProject(b, p => p.diagnostics), ['evidence/00000000-0000-4000-8000-000000000000.json'])
+})
+
+const foreign = (b, store, label) => {
+  const e = base(b.project_id, 'x', label)
+  writeFileSync(join(store, 'evidence', e.id + '.json'), encode({ ...e, kind: 'evidence', source: 'check', label, observed_at: e.recorded_at, observed: 'passed', exit_code: 0, watched: [], refs: [] }))
+}
+
+test('one server answers a search and writes at once while the index still has to catch up', async t => {
+  const dir = home(t), root = join(dir, 'work')
+  mkdirSync(root)
+  const b = bind(root), store = join(dir, 'home', 'projects', b.project_id)
+  withProject(b, p => handoff(p, { task_id: 'T', request_id: '0', progress: 'p', next_action: 'n', evidence_ids: [] }))
+  const env = { ...process.env, MOONSHOT_MEMORY_BINDING: b.binding_id, MOONSHOT_MEMORY_AUTO_CHILD: '1' }
+  const server = spawn(process.execPath, ['dist/cli/main.js', 'serve'], { env, stdio: ['pipe', 'pipe', 'ignore'] })
+  const closed = new Promise(done => server.once('close', done))
+  try {
+    const waiting = new Map(), send = m => server.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+    let text = '', id = 0
+    server.stdout.setEncoding('utf8').on('data', chunk => {
+      text += chunk
+      for (let end; (end = text.indexOf('\n')) >= 0;) {
+        const m = JSON.parse(text.slice(0, end))
+        text = text.slice(end + 1)
+        waiting.get(m.id)?.(m.result)
+      }
+    })
+    const ask = (method, params) => new Promise(done => { waiting.set(++id, done); send({ id, method, params }) })
+    const call = (name, args) => ask('tools/call', { name, arguments: args })
+    await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })
+    send({ method: 'notifications/initialized' })
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 60; i++) foreign(b, store, 'outside ' + round + ' ' + i)
+      const results = await Promise.all([call('memory_recall', { query: 'outside' }),
+        call('memory_handoff', { task_id: 'A', request_id: 'a' + round, progress: 'p', next_action: 'n', evidence_ids: [] }),
+        call('memory_propose', { task_id: 'A', request_id: 'b' + round, kind: 'decision', basis: 'user_statement', claim: 'rule ' + round, evidence_ids: [] })])
+      assert.deepEqual(results.map(r => r.isError ?? false), [false, false, false], JSON.stringify(results.map(r => r.content)))
+    }
+  } finally {
+    server.stdin.end()
+    await closed
+  }
+})
+
+test('a kept connection sees other writers, follows a replaced index and is let go', t => {
+  const dir = home(t), root = join(dir, 'work')
+  mkdirSync(root)
+  const b = bind(root), store = join(dir, 'home', 'projects', b.project_id), index = join(store, 'index.sqlite')
+  const save = id => withProject(b, p => handoff(p, { task_id: id, request_id: id, progress: 'p', next_action: 'n', evidence_ids: [] }))
+  const tasks = () => withQuery(b, p => resume(p, {})).task_ids
+  save('A')
+  keepConnections()
+  try {
+    assert.deepEqual(tasks(), ['A'])
+    foreign(b, store, 'other')
+    assert.deepEqual(withQuery(b, p => recall(p, { query: 'other' })).evidence.length, 1)
+    save('B')
+    assert.deepEqual(tasks(), ['A', 'B'])
+    assert.throws(() => withProject(b, () => { throw new Error('stop') }))
+    assert.deepEqual(tasks(), ['A', 'B'])
+    // Nothing holds the file after the connections are let go, and a new index is not read through an old one.
+    closeConnections()
+    for (const end of ['', '-wal', '-shm']) rmSync(index + end, { force: true })
+    assert.deepEqual(tasks(), ['A', 'B'])
+  } finally {
+    keepConnections(false)
+    closeConnections()
+  }
 })
 
 test('a damaged record found on the way gives the same result as a comparison before the write', t => {
