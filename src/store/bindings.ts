@@ -56,8 +56,9 @@ function knownLayout(dir:string, all:Binding[]) {
 
 // A copied .git pointer alone does not establish membership in a worktree family.
 function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?:GitProbe) {
+  const layout=probe ? undefined : knownLayout(root,all)
   const common=(dir:string,location?:string)=>{
-    const plain=location===undefined ? knownLayout(dir,all) : undefined
+    const plain=dir===root ? layout : knownLayout(dir,all)
     if (plain) return plain.common
     location ??= git(dir,locationArgs,true)
     const [top,shared]=location.split('\n')
@@ -67,7 +68,7 @@ function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?
   const shared=common(root,probe?.[0])
   const family=identity(shared)
   const stamp=(dir:string)=>({family,checkout:identity(join(dir,'.git'))})
-  const plain=probe ? undefined : knownLayout(root,all)?.worktrees
+  const plain=layout?.worktrees
   const roots=plain?.some(path=>same(root,path)) ? plain : (probe?.[1] ?? git(root,worktreeArgs,true)).split('\0')
     .filter(line=>line.startsWith('worktree ')).map(line=>line.slice(9))
   requireThat(roots.some(path=>same(root,path)),code,3)

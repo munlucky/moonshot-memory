@@ -37,7 +37,7 @@ function save(path:string, value:unknown) {
   mkdirSync(dirname(path),{recursive:true,mode:0o700})
   replaceFile(stage(path,JSON.stringify(value)+'\n'),path)
 }
-const state = (b:Binding) => load<State>(file(b),{seen:{},applied:[]})
+export const state = (b:Binding) => load<State>(file(b),{seen:{},applied:[]})
 
 // Keep JSON authoritative across processes. Never hold this lock across extraction or project I/O.
 function updateState(b:Binding, change:(current:State)=>State|undefined, timeout?:number) {
@@ -85,23 +85,23 @@ export function autoStatus(b?:Binding) {
 
 // Never blocks the session that starts it. A failed run also waits for the next day,
 // so a usage limit is not hit again at every start.
-export function startAuto(b:Binding, cli:string) {
+export function startAuto(b:Binding, cli:string, hook?:string) {
   try {
     if (process.env.NODE_TEST_CONTEXT || process.env.MOONSHOT_MEMORY_AUTO_CHILD || !due(b)) return false
     mkdirSync(folder(b),{recursive:true,mode:0o700})
     writeFileSync(join(folder(b),'auto-attempt'),new Date().toISOString()+'\n',{mode:0o600})
     spawn(process.execPath,[cli,'auto','run','--json'],{cwd:b.root,detached:true,stdio:'ignore',windowsHide:true,
-      env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1'}}).unref()
+      env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1',MOONSHOT_MEMORY_HOOK:hook}}).unref()
     return true
   } catch { return false }
 }
 
 // The work card of a session is made soon after it goes quiet, by a process of its own. The same process learns from it.
-export function startCard(b:Binding, cli:string, ended=false) {
+export function startCard(b:Binding, cli:string, ended=false, hook?:string) {
   try {
     if (process.env.NODE_TEST_CONTEXT || process.env.MOONSHOT_MEMORY_AUTO_CHILD || !autoOn() || excludedFolder(b.root)) return false
     spawn(process.execPath,[cli,'auto','card',...(ended ? ['ended'] : []),'--json'],{cwd:b.root,detached:true,stdio:'ignore',windowsHide:true,
-      env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1'}}).unref()
+      env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1',MOONSHOT_MEMORY_HOOK:hook}}).unref()
     return true
   } catch { return false }
 }

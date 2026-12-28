@@ -50,28 +50,38 @@ export function keepDeletion(project:string, id:string) {
 }
 
 // Several sessions share one attempt. The network is never waited for here.
-export function startRemote(b:Binding, cli:string, gapMs=30_000) {
+export function startRemote(b:Binding, cli:string, gapMs=30_000, hook?:string) {
   try {
     if (process.env.NODE_TEST_CONTEXT || process.env.MOONSHOT_MEMORY_AUTO_CHILD || !remoteConfig()?.on) return false
     const attempt = join(home(),'remote-attempt')
     if (Date.now()-(statSync(attempt,{throwIfNoEntry:false})?.mtimeMs ?? 0)<gapMs) return false
     writeFileSync(attempt,new Date().toISOString()+'\n',{mode:0o600})
     spawn(process.execPath,[cli,'remote','sync','--quiet','--json'],{cwd:b.root,detached:true,stdio:'ignore',windowsHide:true,
-      env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1'}}).unref()
+      env:{...process.env,MOONSHOT_MEMORY_AUTO_CHILD:'1',MOONSHOT_MEMORY_HOOK:hook}}).unref()
     return true
   } catch { return false }
 }
 
 const DAY = 86400_000
 // The start of a session does not wait for the network, so say that newer work may arrive a moment later.
-export function remoteNote(person:boolean, now=Date.now()) {
+export function nextWarning(error:NonNullable<RemoteConfig['error']>) {
+  const since=Date.parse(error.since)+DAY+1, told=Date.parse(error.told ?? '')
+  return Number.isFinite(told) ? Math.max(since,told+DAY) : since
+}
+
+export function remoteNote(person:boolean, now=Date.now()):string {
   try {
     const config = remoteConfig()
     if (!config?.on) return ''
     const {error} = config
-    if (person && error && now-Date.parse(error.since)>DAY && !(error.told && now-Date.parse(error.told)<DAY)) {
-      changeRemote(c=>({...c!,...(c!.error && {error:{...c!.error,told:new Date(now).toISOString()}})}))
-      return `The memory has not reached the user's private repository since ${error.since.slice(0,10)} (${error.code}). Tell the user once. Details: moonmem remote status`
+    if (person && error && now>=nextWarning(error)) {
+      return withFileLock(file(),()=>{
+        const latest=remoteConfig()
+        if (!latest?.on || !latest.error || !(now>=nextWarning(latest.error))) return remoteNote(false,now)
+        const error={...latest.error,told:new Date(now).toISOString()}
+        replaceFile(stage(file(),JSON.stringify({...latest,error})+'\n'),file())
+        return "The memory has not reached the user's private repository since "+error.since.slice(0,10)+' ('+error.code+'). Tell the user once. Details: moonmem remote status'
+      })
     }
     return config.others ? 'This memory is shared with the user\'s other computers and is being updated now. When the request continues earlier work, call memory_resume first: it may know a newer state than these notes.' : ''
   } catch { return '' }

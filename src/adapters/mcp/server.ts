@@ -9,7 +9,8 @@ import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
 import { safeAll } from '../../domain/screen.js'
 import { read, recall } from '../../retrieval/query.js'
-import { current, forMcp } from '../../store/bindings.js'
+import { schedulePreparation } from '../../store/schedule-preparation.js'
+import { current, forMcp, type Binding } from '../../store/bindings.js'
 import { autoOn, startCard } from '../../store/auto-loop.js'
 import { remoteConfig, startRemote } from '../../store/remote-config.js'
 import { prepareRules, standingRules } from '../../retrieval/standing-rules.js'
@@ -46,12 +47,20 @@ function launchFolder(bindings:string[]) {
 // This process lives as long as the host's session, so it can notice that work went quiet without a hook or a service.
 // Some hosts close the pipe at the end and some just stop the process, so both ways are used.
 const CARD_MS = 5*60_000
-function keepCards(bindings: string[]) {
+function keepCards(bindings: string[], writes:Map<string,Binding>) {
+  const cli=process.argv[1]!
+  let active:Binding|undefined
+  process.stdin.once('end',()=>{
+    if (active) {
+      const local=startCard(active,cli,true), remote=startRemote(active,cli,0)
+      if (local || remote) writes.delete(active.binding_id)
+    }
+    for (const b of writes.values()) schedulePreparation(b,cli)
+  })
   try {
     if (process.env.MOONSHOT_MEMORY_AUTO_CHILD || bindings.length || (!autoOn() && !remoteConfig()?.on)) return
-    const binding = current(true), cli = process.argv[1]!
+    const binding = active = current(true)
     setInterval(()=>{ startCard(binding,cli); startRemote(binding,cli,CARD_MS-30_000) },CARD_MS).unref()
-    process.stdin.once('end',()=>{ startCard(binding,cli,true); startRemote(binding,cli,0) })
   } catch { /* no project here */ }
 }
 
@@ -161,6 +170,7 @@ export async function serve(args: string[], observe?: Observer) {
     return {tools:tools.map(t=>t.name==='memory_recall' ? {...t,description:rules!.description(t.description ?? '',client)} : t)}
   }
   let pinned: Awaited<ReturnType<typeof forMcp>> | undefined
+  const writes=new Map<string,Binding>()
   let pending=Promise.resolve()
   const call = async (params:{name?:string,arguments?:Record<string,any>}):Promise<CallToolResult> => {
     const name = params.name!
@@ -195,6 +205,7 @@ export async function serve(args: string[], observe?: Observer) {
       const structuredContent = inspect ? validate(inspect(binding,data)) : query
         ? withQuery(binding,p=>validate(query(p,data)),trace)
         : withProject(binding,p=>validate(service!(p,data)),false,trace)
+      if (service) writes.set(binding.binding_id,binding)
       const response = trace.measure('response', () => ({content:[{type:'text' as const,text:JSON.stringify(structuredContent)}],structuredContent}))
       finish(structuredContent)
       return response
@@ -215,5 +226,5 @@ export async function serve(args: string[], observe?: Observer) {
     return send(text && 'result' in message ? {...message,result:{...message.result,instructions:text}} : message)
   }
   await server.connect(transport)
-  keepCards(bindings)
+  keepCards(bindings,writes)
 }

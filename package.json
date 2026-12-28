@@ -29,7 +29,7 @@
   "scripts": {
     "release": "node scripts/release.mjs",
     "typecheck": "tsc --noEmit",
-    "build": "tsc",
+    "build": "tsc && node scripts/bundle.mjs",
     "pretest": "npm run build",
     "test": "node --test test/*.test.mjs && npm run test:timing",
     "test:timing": "node --test test/sync-contention.mjs",
@@ -45,6 +45,7 @@
   },
   "devDependencies": {
     "@types/node": "24.13.3",
+    "esbuild": "0.27.7",
     "typescript": "7.0.2"
   }
 }

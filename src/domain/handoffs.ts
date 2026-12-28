@@ -194,14 +194,17 @@ const RECENT_MS = 14*86400_000
 
 // Goals belong to a task, not to the project. Closing the task removes the block.
 // Qwen's memory_resume takes no arguments, so there the command reads one task.
-export function openWork(p: RecallView, limit = 2500, now = Date.now(), byCommand = false) {
+export function openWork(p: RecallView, limit = 2500, now = Date.now(), byCommand = false, expires?:(at:number)=>void) {
   const how = byCommand ? 'moonmem resume --task and the name after ##' : 'memory_resume and this task_id'
   const blocks: string[] = []
   const shown = new Set<string>()
   let hidden = false
   let left = limit-Buffer.byteLength(OPEN_WORK)
   const open=heads(p), counts=new Map<string,number>()
-  for (const head of open) counts.set(head.task_id,(counts.get(head.task_id) ?? 0)+1)
+  for (const head of open) {
+    counts.set(head.task_id,(counts.get(head.task_id) ?? 0)+1)
+    expires?.(Date.parse(head.recorded_at)+RECENT_MS+1)
+  }
   for (const head of open) {
     if (shown.has(head.task_id) || now-Date.parse(head.recorded_at)>RECENT_MS) continue
     shown.add(head.task_id)

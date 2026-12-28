@@ -11,7 +11,6 @@ import { withBatchQuery, withQuery } from '../store/recall-index.js'
 
 // Each command loads only what it runs.
 const load = createRequire(import.meta.url)
-const hookIn = () => load('./hook-input.js') as typeof import('./hook-input.js')
 const checks = () => load('../domain/check.js') as typeof import('../domain/check.js')
 const handoffs = () => load('../domain/handoffs.js') as typeof import('../domain/handoffs.js')
 const knowledge = () => load('../domain/knowledge.js') as typeof import('../domain/knowledge.js')
@@ -23,13 +22,11 @@ const setups = () => load('./setup.js') as typeof import('./setup.js')
 const launcher = () => load('./launch.js') as typeof import('./launch.js')
 const gitRemote = () => load('../adapters/git/remote.js') as typeof import('../adapters/git/remote.js')
 const gitShare = () => load('../adapters/git/share.js') as typeof import('../adapters/git/share.js')
-const cards = () => load('../store/work-card.js') as typeof import('../store/work-card.js')
 const personal = () => load('../store/everywhere.js') as typeof import('../store/everywhere.js')
 const standing = () => load('../retrieval/standing-rules.js') as typeof import('../retrieval/standing-rules.js')
 const extraction = () => load('../domain/session-extract.js') as typeof import('../domain/session-extract.js')
 const bridge = () => load('../store/session-extract-bridge.js') as typeof import('../store/session-extract-bridge.js')
 const autoLoop = () => load('../store/auto-loop.js') as typeof import('../store/auto-loop.js')
-const usage = () => load('../store/usage-log.js') as typeof import('../store/usage-log.js')
 const autoProject = () => load('./auto-project.js') as typeof import('./auto-project.js')
 const help = () => load('./help.js') as typeof import('./help.js')
 const remotes = () => load('../store/remote-config.js') as typeof import('../store/remote-config.js')
@@ -39,6 +36,8 @@ const sessionIndex = () => load('../store/session-index.js') as typeof import('.
 
 const isRecallMode = (arg:string) => ['--korean','--literal'].includes(arg.split('=',1)[0]!)
 const [cmd, ...args] = process.argv.slice(2)
+const hookRequest=process.env.MOONSHOT_MEMORY_HOOK
+delete process.env.MOONSHOT_MEMORY_HOOK
 const allowed: Record<string, string[]> = {
     install:['yes','dry-run'], uninstall:['yes','dry-run'],
     session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','target','root','dry-run','diagnose','summary','quiet'],
@@ -220,7 +219,7 @@ async function interactiveReview(
   return asJson ? {...result,...rules} : [result.summary_line,...(rules?.rule_files ?? []).map(f=>f.file+' 규칙 블록: '+f.status)].join('\n')
 }
 
-const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'serve' || cmd === 'launch') ? cmd : 'unknown')
+const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'launch') ? cmd : 'unknown')
 
 async function main() {
   requireThat(cmd && Object.hasOwn(allowed, cmd))
@@ -292,13 +291,8 @@ async function main() {
     const binding = trace.measure('binding', () => bind(root, project))
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
-  const given = cmd==='hook-context' && (values.host==='agy' || values.host==='codex') ? await hookIn().hookInput() : {}
-  if (cmd==='hook-context' && values.host==='agy') {
-    const folder=hookIn().agyFolder(given)
-    if (!folder) return {}
-    process.chdir(folder)
-  }
-  const binding = trace.measure('binding', () => cmd==='hook-context' && values.host ? autoProject().hookBinding() : current())
+  if (cmd==='hook-context') return load('./hook.js').runHook(values.host,values.json,trace)
+  const binding = trace.measure('binding', current)
   async function showSummary() {
     const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
     const {buildHeldFingerprint,decideAlert,deliverAlert,loadAlertWatermark}=await import('../adapters/sessions/alert-watermark.js')
@@ -521,46 +515,6 @@ async function main() {
     const report = ruleFile().exportRules(binding.root,positionals[0]!,body,count,values,side)
     return lessons && 'rules' in report ? {...report,lessons} : report
   }
-  if (cmd === 'hook-context') {
-    // Every agent gets the rules. Only a session a person may read gets questions, news and the request to save goals.
-    const who = values.host ? autoLoop().reader(values.host,hookIn().byAgent(values.host,given)) : 'nobody'
-    // Git answers in other processes, so ask before the rest of the work.
-    const placed = values.host && who!=='nobody' ? cards().placeCards(binding,process.cwd()) : undefined
-    placed?.catch(()=>{})
-    // One look at the store for everything that is said at the start.
-    const {rules:{body,side,count,lessons},open} = await withBatchQuery(binding,async p=>{
-      await Promise.all([standing().prepareRules(p),p.prefetch(handoffs().headIds(p))])
-    },p=>({rules:standing().ruleBlock(p),open:handoffs().openWork(p,undefined,undefined,values.host==='qwen')}),trace)
-    // The hook does not export files. Above the file limit, body is only a pointer.
-    const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
-    // Open work comes first, and rules get the room that is left.
-    const work = [who!=='nobody' && handoffs().KEEP_GOALS,values.host && remotes().remoteNote(who!=='nobody'),who!=='nobody' && help().commandHint(process.argv[1]!),open].filter(Boolean).join('\n\n')
-    const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
-    const budget = limit === 'claude' || limit === 'codex' ? extraction().HOOK_LIMITS[limit] : Infinity
-    const room = budget-Buffer.byteLength(work)-(work ? 3 : 1)
-    const known = [work, extraction().formatHookContext(bullets.slice(0, count), bullets.slice(count),
-      room)].filter(Boolean).join('\n\n')
-    // Only a real host start tells the user and starts background work. A manual look changes nothing.
-    const newsRoom = budget-Buffer.byteLength(known)-(known ? 3 : 1)
-    const project = values.host ? [known, autoLoop().autoNews(binding,who,newsRoom)].filter(Boolean).join('\n\n') : known
-    const confirmed = personal().appendPersonal(project,budget-1)
-    // What nobody confirmed gets the room that is left: first where the last work stands, then temporary memory.
-    let text = confirmed
-    if (values.host && who!=='nobody') {
-      const room = () => budget-Buffer.byteLength(text)-3
-      for (const add of [()=>cards().cardBlock(binding,process.cwd(),room(),undefined,placed).catch(()=>''),()=>autoLoop().autoProvisional(binding,who,room())])
-        text = [text,await add()].filter(Boolean).join('\n\n')
-    }
-    if (values.host) {
-      if (who!=='nobody') usage().logUsage(binding.project_id,{type:'start',host:values.host})
-      if (!autoLoop().startAuto(binding,process.argv[1]!)) autoLoop().startCard(binding,process.argv[1]!)
-      remotes().startRemote(binding,process.argv[1]!)
-    }
-    // Qwen Code 0.21 shows plain text to the user only. The JSON form reaches the model in every version.
-    if (values.host==='qwen') return text ? {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:text}} : undefined
-    if (values.host==='agy') return text ? {injectSteps:[{systemMessage:{systemMessage:text}}]} : {}
-    return values.json ? {count, lessons, text} : text
-  }
   if (cmd === 'answer') {
     requireThat(positionals.length === 2)
     return {...autoLoop().answer(binding,positionals[0]!,positionals[1]!),...standing().refreshed(binding)}
@@ -647,12 +601,7 @@ async function main() {
 }
 
 try {
-  if (process.argv[2] === 'serve') {
-    requireThat(!args.some(isRecallMode))
-    requireThat(!args.includes('--current'))
-    const { serve } = await import('../adapters/mcp/server.js')
-    await trace.measureAsync('startup', () => serve(process.argv.slice(3)))
-  } else if (process.argv[2] === 'launch') {
+  if (process.argv[2] === 'launch') {
     requireThat(args[1] === '--' || (!args.includes('--current') && !args.some(isRecallMode)))
     trace.measure('service', () => launcher().launch(args))
   } else {
@@ -675,4 +624,10 @@ try {
   if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({code:fault.code,retryable:true}))
   else console.log(JSON.stringify({code:fault.code, record_id:fault.record_id, detail:fault.detail,
     retryable:['BUSY','INDEX_PENDING'].includes(fault.code)}))
+} finally {
+  if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !process.env.NODE_TEST_CONTEXT &&
+      ((cmd==='auto' && ['card','run'].includes(args[0]!)) || (cmd==='remote' && args[0]==='sync'))) {
+    try { await import('./hook.js').then(api=>api.prepareKnown(process.argv[1]!,hookRequest)) }
+    catch { /* optional, including when the checkout was removed */ }
+  }
 }
