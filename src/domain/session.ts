@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from './z.js'
 import { hasValue, screen, screenParts } from './screen.js'
 import { hash, inputDigest, requireThat, uuid } from './records.js'
 

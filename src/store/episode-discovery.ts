@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '../domain/z.js'
 import { compareClaims, findClaimConflicts, normalizeClaim, type ClaimConflict } from '../domain/knowledge.js'
 import { requestId, requireThat, uuid } from '../domain/records.js'
 import { clearText, type SessionEvent } from '../domain/session.js'

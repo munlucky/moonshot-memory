@@ -1,7 +1,7 @@
 import { rebuildLinks } from './session-links.js'
 import { join } from 'node:path'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
-import { z } from 'zod'
+import { z } from '../domain/z.js'
 import { errorKind, Fault, hash, requireThat, uuid } from '../domain/records.js'
 import { cursor, host, key, parserContext, segmentKey, stored, task, type SessionEvent } from '../domain/session.js'
 import { replaceFile, stage } from './files.js'
@@ -33,10 +33,17 @@ export type State=z.infer<typeof stateSchema>
 export function valid(value:unknown):asserts value {
   requireThat(value,'RECOVERY_REQUIRED',4)
 }
-export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,busyTimeoutMs=2000):T {
+// Many short reads in a row may keep one connection open. Each still has a transaction of its own, so it sees the latest commit.
+export type Kept={reader?:Project}
+export function release(kept:Kept) {
+  kept.reader?.db.close()
+  kept.reader=undefined
+}
+export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,busyTimeoutMs=2000,kept?:Kept):T {
   let p:Project|undefined, step='open'
   try {
-    p=new Project(binding,!write)
+    p=kept?.reader ?? new Project(binding,!write)
+    if (kept) kept.reader=undefined
     step='begin'
     if (write) {
       p.beginWrite(busyTimeoutMs)
@@ -50,13 +57,17 @@ export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,
     const result=run(p)
     step='commit'
     if (write) p.commit()
+    else if (kept) {
+      p.db.exec('COMMIT')
+      kept.reader=p
+    }
     return result
   } catch (e) {
     if (p?.published) throw new Fault('INDEX_PENDING',4,p.published)
     if (e instanceof Fault) throw e
     if (isSqliteBusy(e)) throw new Fault('BUSY',4)
     throw new Fault('RECOVERY_REQUIRED',4,undefined,step+':'+errorKind(e))
-  } finally {p?.db.close()}
+  } finally {if (!kept?.reader) p?.db.close()}
 }
 function directory(path:string,create=false) {
   if (create && !lstatSync(path,{throwIfNoEntry:false})) mkdirSync(path,{mode:0o700})

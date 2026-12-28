@@ -132,23 +132,32 @@ const BYTES = 2600
 const SECOND = 450
 
 // The commit tells how old a note is better than its date.
-async function place(root:string, {branch,head,remote}:AnyCard, now:string) {
+async function place(root:string, {branch,head,remote}:AnyCard, current:Promise<string>) {
+  // Both questions run at once. HEAD may move between them, so an answer that takes the card away is asked again for the named commit.
+  const since = head ? probeGit(root,['rev-list','--count','--ancestry-path',head+'..HEAD']) : ''
+  const now = await current
   if (!head || !now) return {here:true,note:branch ? 'branch '+branch : ''}
   if (head===now) return {here:true,note:`branch ${branch ?? '(none)'}, no commit since`}
-  const count = await probeGit(root,['rev-list','--count','--ancestry-path',head+'..'+now])
+  const count = /^[1-9]\d*$/.test(await since) ? await since : await probeGit(root,['rev-list','--count','--ancestry-path',head+'..'+now])
   // The work itself comes with git, not with the memory.
   if (remote && !count) return {here:true,note:`branch ${branch ?? '(none)'} at ${head.slice(0,8)}, which this computer does not have. Get it with git before you use Next`}
   if (!/^[1-9]\d*$/.test(count)) return {here:false,note:`on ${branch ?? 'another commit'}, not part of the current branch`}
   return {here:true,note:`branch ${branch ?? '(none)'} at ${head.slice(0,8)}, ${count} commit${count==='1' ? '' : 's'} since. Check git log before you use Next`}
 }
 
-export async function cardBlock(b:Binding, cwd:string, room:number, now=Date.now()) {
+// Asks Git where each card stands. The start of a session begins this first and does its other work meanwhile.
+export async function placeCards(b:Binding, cwd:string, now=Date.now()) {
   const all: AnyCard[] = [...loadCards(b).cards,...remoteCards(b)]
   const cards = all.filter(c=>now-Date.parse(c.at)<=RECENT_MS).sort((x,y)=>Date.parse(y.at)-Date.parse(x.at)).slice(0,4)
-  if (!cards.length) return ''
-  const head = await probeGit(cwd,['rev-parse','HEAD'])
-  const placed = (await Promise.all(cards.map(async card=>({card,...await place(cwd,card,head)}))))
+  if (!cards.length) return []
+  const head = probeGit(cwd,['rev-parse','HEAD'])
+  return (await Promise.all(cards.map(async card=>({card,...await place(cwd,card,head)}))))
     .sort((x,y)=>Number(y.here)-Number(x.here)).slice(0,2)
+}
+
+export async function cardBlock(b:Binding, cwd:string, room:number, now=Date.now(), cards=placeCards(b,cwd,now)) {
+  const placed = await cards
+  if (!placed.length) return ''
   const blocks: string[] = []
   let left = Math.min(BYTES,room)-Buffer.byteLength(HEAD)
   for (const [i,{card,here,note}] of placed.entries()) {

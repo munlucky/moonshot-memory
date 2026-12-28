@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { z } from 'zod'
+import { z } from '../../domain/z.js'
 import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { clearText, task, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import { current, home, listSiblingWorktrees, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
@@ -9,7 +9,7 @@ import { derive, evidence } from '../../store/episodes.js'
 import { replaceFile, stage } from '../../store/files.js'
 import type { Project } from '../../store/project.js'
 import { RecallDrift, stamp } from '../../store/recall-catalog.js'
-import { transaction } from '../../store/session-index.js'
+import { release, transaction, type Kept } from '../../store/session-index.js'
 import { advanceCursor, checkpoint, checkStoredPrefix, importSession, previewSession, storeSession, type PreviewOverlay } from '../../store/sessions.js'
 import { discoverEntries } from './discover.js'
 import { activeSyncWithProof, blockedSources, createActiveGuard, emptySources, enableSync, saveSyncState, type SyncSourceStatus, type SyncState, type TrackedFile } from './sync-state.js'
@@ -120,6 +120,13 @@ function statMark(path:string):string {
   return `${kind}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
 }
 
+// Git creates and removes lock files in .git all the time, so its times say nothing about which repository it is.
+// A replaced directory has another identity. A pointer file keeps its content mark.
+function gitMark(path:string):string {
+  const stat=lstatSync(path,{bigint:true,throwIfNoEntry:false})
+  return stat?.isDirectory() ? `D:${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : statMark(path)
+}
+
 // The same file with more in it. A host appends to a session while it is open.
 function grew(path:string,mark:string) {
   const stat=lstatSync(path,{bigint:true,throwIfNoEntry:false})
@@ -141,7 +148,7 @@ function computeAttributionContext(binding:Binding,saved:SyncState):AttributionC
     saved.scope_digest??null,
     saved.agy_support??null
   ])
-  const rootGitMark=statMark(join(binding.root,'.git'))
+  const rootGitMark=gitMark(join(binding.root,'.git'))
   const historyFingerprint=inputDigest('fastpath history v2',[
     binding.binding_id,
     binding.project_id,
@@ -159,7 +166,7 @@ function computeAttributionContext(binding:Binding,saved:SyncState):AttributionC
     binding_id:s.binding_id??null,
     approved:s.approved,
     conflict:s.conflict,
-    git_mark:statMark(join(s.root,'.git'))
+    git_mark:gitMark(join(s.root,'.git'))
   }))
   const worktreeFingerprint=inputDigest('fastpath worktrees',[
     historyFingerprint,
@@ -174,7 +181,7 @@ function isCachedExistingPathValid(cached:FastPathEntry):boolean {
   try {
     const liveCanonical=realpathSync.native(cached.cwd)
     if (normalizeAttributionPath(liveCanonical)!==normalizeAttributionPath(cached.canonical_cwd)) return false
-    return statMark(join(liveCanonical,'.git'))===(cached.git_mark??'')
+    return gitMark(join(liveCanonical,'.git'))===(cached.git_mark??'')
   } catch {
     return false
   }
@@ -196,6 +203,11 @@ export async function startSync(binding:Binding,source:string,apply?:string) {
 }
 
 export async function runSync(binding:Binding,raw:object={},trigger:'start'|'manual'|'scheduled'='manual',hooks?:SyncHooks) {
+  const kept:Kept={}
+  try { return await runCycles(binding,raw,trigger,hooks,kept) } finally { release(kept) }
+}
+
+async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'scheduled',hooks:SyncHooks|undefined,kept:Kept) {
   const startedAt=performance.now()
   const parsed=runOptions.safeParse(Object.fromEntries(Object.entries(raw).filter(([,v])=>v!==undefined)))
   requireThat(parsed.success)
@@ -392,7 +404,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       if (prior && prior.status==='synced' && prior.mark===item.mark && prior.session_key) {
         let sessionState:ReturnType<typeof checkpoint>
         try {
-          sessionState=checkpoint(binding,prior.session_key,busyTimeoutMs)
+          sessionState=checkpoint(binding,prior.session_key,busyTimeoutMs,kept)
         } catch (error) {
           if (scheduled && error instanceof Fault && error.code==='BUSY') {
             cycleDeferred++
@@ -421,7 +433,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
       if (prior && prior.status==='excluded' && prior.reason==='EXCLUDED' && prior.mark===item.mark && prior.session_key) {
         let sessionState:ReturnType<typeof checkpoint>
         try {
-          sessionState=checkpoint(binding,prior.session_key,busyTimeoutMs)
+          sessionState=checkpoint(binding,prior.session_key,busyTimeoutMs,kept)
         } catch (error) {
           if (scheduled && error instanceof Fault && error.code==='BUSY') {
             cycleDeferred++
@@ -568,7 +580,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
                 mark:item.mark,
                 cwd:observedCwd,
                 canonical_cwd:canonicalCwd,
-                git_mark:statMark(join(canonicalCwd,'.git')),
+                git_mark:gitMark(join(canonicalCwd,'.git')),
                 worktree_fingerprint:ctx.worktreeFingerprint,
                 approval_stamp:ctx.approvalStamp
               }
@@ -854,6 +866,7 @@ export async function runSync(binding:Binding,raw:object={},trigger:'start'|'man
         }
       }
     }
+    release(kept)
     if (collectionYielded) {
       finalizeYield(true)
       break

@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { z } from 'zod'
+import { z } from '../domain/z.js'
 import { key,host } from '../domain/session.js'
 import { home } from './bindings.js'
 import { stage, replaceFile } from './files.js'

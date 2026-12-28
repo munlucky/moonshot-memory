@@ -1,8 +1,23 @@
 import { DatabaseSync } from 'node:sqlite'
 import { dirname } from 'node:path'
 import { Fault } from '../domain/records.js'
-import { mkdirSync, openSync, closeSync, fsyncSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync, fsyncSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+
+// One run asks the same few small settings files many times. Read one again only when its size, times or identity changed.
+const texts = new Map<string,{mark:string,text:string}>()
+export function readSettled(path: string) {
+  const mark = () => {
+    const s = lstatSync(path, {bigint:true})
+    return s.isFile() ? [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':') : undefined
+  }
+  const before = mark(), known = texts.get(path)
+  if (before && known?.mark === before) return known.text
+  const text = readFileSync(path, 'utf8')
+  if (texts.size > 256) texts.clear()
+  if (before && mark() === before) texts.set(path, {mark:before,text})
+  return text
+}
 
 export function stage(file: string, data: string) {
   const temp = file + '.' + randomUUID() + '.tmp'

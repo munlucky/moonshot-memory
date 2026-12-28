@@ -2,10 +2,15 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { relative, resolve, sep, basename, extname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { discoverImports } from './watch-imports.js'
+import { createRequire } from 'node:module'
+import type { discoverImports as Discover } from './watch-imports.js'
 import { context, inputDigest, requestId, type Context, base, hash, requireThat, Fault, type Check, type RelayCheck } from './records.js'
 import { inside, type Binding } from '../store/bindings.js'
 import { withProject } from '../store/project.js'
+
+// The JavaScript parser is large. Load it only for a check that follows imports.
+const discoverImports: typeof Discover = (...args) =>
+  (createRequire(import.meta.url)('./watch-imports.js') as typeof import('./watch-imports.js')).discoverImports(...args)
 
 function read(root: string, path: string) {
   try {

@@ -15,7 +15,7 @@ export type RecallView = {
 }
 
 function requireCoverage(db: DatabaseSync) {
-  const row = db.prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable').get()!
+  const row = db.prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search_docsize) AS searchable').get()!
   if (row.docs!==row.searchable) throw new RecallDrift()
 }
 
@@ -108,12 +108,12 @@ function reconcileDelta<T>(binding: Binding, action: (p: RecallView)=>T, trace?:
 }
 
 export function withQuery<T>(binding: Binding, action: (p: RecallView)=>T, trace?: Timing): T {
-  if (process.env.MOONSHOT_MEMORY_STRICT_RECALL==='1') return withProject(binding,action,false,trace)
+  if (process.env.MOONSHOT_MEMORY_STRICT_RECALL==='1') return withProject(binding,action,'verify',trace)
   const first = indexed(binding,action,trace)
   if (first.mode==='cache') return first.result
   if (first.mode==='dirty') {
     const next = reconcileDelta(binding,action,trace)
     if (next.mode==='cache') return next.result
   }
-  return withProject(binding,action,false,trace)
+  return withProject(binding,action,'verify',trace)
 }

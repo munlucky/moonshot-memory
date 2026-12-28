@@ -1,10 +1,10 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { z } from 'zod'
+import { z } from '../../domain/z.js'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, inside } from '../../store/bindings.js'
 import { fingerprint } from '../../store/recall-catalog.js'
-import { maxDecoded } from './read.js'
+import { maxDecoded } from './limits.js'
 import { agyPath, agyReasons, agyScopeBlocks, agyTarget, conversations, type AgyAccess } from './agy-scope.js'
 
 export const scopeSchema=z.array(z.strictObject({

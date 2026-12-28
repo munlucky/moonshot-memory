@@ -2,10 +2,11 @@ import { existsSync, lstatSync, realpathSync, readFileSync, mkdirSync, statSync 
 import { resolve, dirname, basename, join, relative, isAbsolute, sep } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { z } from 'zod'
+import { z } from '../domain/z.js'
 import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
-import { replaceFile, stage, withFileLock } from './files.js'
+import { readSettled, replaceFile, stage, withFileLock } from './files.js'
 import { commitIds, git, probeGit } from '../adapters/git/checkout.js'
+import { gitLayout } from '../adapters/git/layout.js'
 import { sharedProject } from './remote-config.js'
 
 export function home() {
@@ -27,7 +28,7 @@ const file = () => join(home(), 'bindings.json')
 const registryLock = () => join(tmpdir(),'moonmem-bindings-'+inputDigest('home',normalizeAttributionPath(home())).slice(0,2))
 function load() {
   if (!existsSync(file())) return []
-  const result = bindings.safeParse(JSON.parse(readFileSync(file(), 'utf8')))
+  const result = bindings.safeParse(JSON.parse(readSettled(file())))
   requireThat(result.success, 'CONFLICT', 3)
   return result.data
 }
@@ -46,9 +47,19 @@ const locationArgs=['rev-parse','--path-format=absolute','--show-toplevel','--gi
 const worktreeArgs=['worktree','list','--porcelain','-z']
 type GitProbe = [location:string, worktrees:string]
 
+// Git itself accepted this checkout when it was registered. While the same .git is still in place,
+// the files say what Git would say. Any other checkout, layout or refusal is decided by Git.
+function knownLayout(dir:string, all:Binding[]) {
+  const b=all.find(b=>same(b.root,dir))
+  try { return b?.git && identity(join(dir,'.git'))===b.git.checkout ? gitLayout(dir) : undefined } catch { return }
+}
+
 // A copied .git pointer alone does not establish membership in a worktree family.
 function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?:GitProbe) {
-  const common=(dir:string,location=git(dir,locationArgs,true))=>{
+  const common=(dir:string,location?:string)=>{
+    const plain=location===undefined ? knownLayout(dir,all) : undefined
+    if (plain) return plain.common
+    location ??= git(dir,locationArgs,true)
     const [top,shared]=location.split('\n')
     requireThat(top && shared && same(top,dir) && existsSync(shared),code,3)
     return realpathSync.native(shared)
@@ -56,7 +67,8 @@ function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?
   const shared=common(root,probe?.[0])
   const family=identity(shared)
   const stamp=(dir:string)=>({family,checkout:identity(join(dir,'.git'))})
-  const roots=(probe?.[1] ?? git(root,worktreeArgs,true)).split('\0')
+  const plain=probe ? undefined : knownLayout(root,all)?.worktrees
+  const roots=plain?.some(path=>same(root,path)) ? plain : (probe?.[1] ?? git(root,worktreeArgs,true)).split('\0')
     .filter(line=>line.startsWith('worktree ')).map(line=>line.slice(9))
   requireThat(roots.some(path=>same(root,path)),code,3)
   const pinned=new Set(all.filter(b=>b.git).map(b=>b.project_id))
@@ -227,7 +239,8 @@ export async function forMcp(...args:Parameters<typeof selectServerBinding>) {
       hasGit(root) && !load().some(b=>same(b.root,root))) bindLinked(root)
   const {binding,all}=selectServerBinding(...args)
   if (!hasGit(binding.root)) return verified(binding,all)
-  const probe=await Promise.all([probeGit(binding.root,locationArgs),probeGit(binding.root,worktreeArgs)])
+  const plain=knownLayout(binding.root,all)?.worktrees.some(path=>same(path,binding.root))
+  const probe:GitProbe|undefined=await (plain ? undefined : Promise.all([probeGit(binding.root,locationArgs),probeGit(binding.root,worktreeArgs)]))
   // Re-read ownership after yielding. Never apply a probe to a replacement binding.
   const live=selectServerBinding(...args)
   requireThat(live.binding.root===binding.root && live.binding.binding_id===binding.binding_id &&
@@ -295,7 +308,7 @@ export function normalizeAttributionPath(p: string): string {
 function loadBindingsReadOnly(): Binding[] {
   if (!existsSync(file())) return []
   try {
-    const result = bindings.safeParse(JSON.parse(readFileSync(file(), 'utf8')))
+    const result = bindings.safeParse(JSON.parse(readSettled(file())))
     return result.success ? result.data : []
   } catch {
     return []
@@ -357,6 +370,8 @@ export function uniqueCommits(binding:Binding,ids:string[]) {
       same(b.root,binding.root)) && hasGit(binding.root),'UNBOUND',3)
     verified(binding,all)
     const matches=commitIds(binding.root,ids)
+    // The other projects can only take commits away.
+    if (!matches.size) return matches
     const others=Map.groupBy(all.filter(b=>b.project_id!==binding.project_id),b=>b.project_id)
     for (const peers of others.values()) {
       const live=peers.find(b=>hasGit(b.root))
@@ -378,6 +393,8 @@ type LiveGitFamily = {
 }
 
 function readGitCommon(dir: string): string | undefined {
+  const plain = gitLayout(dir)
+  if (plain) return plain.common
   const out = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], true)
   if (!out) return undefined
   const [top, shared] = out.split(/\r?\n/)
@@ -399,12 +416,11 @@ function inspectGitFamilyReadOnly(root: string): LiveGitFamily | undefined {
   } catch {
     return undefined
   }
-  const out = git(root, ['worktree', 'list', '--porcelain', '-z'], true)
-  if (!out) return undefined
+  const plain = gitLayout(root)?.worktrees
+  const listed = plain?.some(wt => same(wt, root)) ? plain : git(root, worktreeArgs, true).split('\0')
+    .filter(line => line.startsWith('worktree ')).map(line => line.slice(9))
   const worktrees = new Map<string, string>()
-  for (const line of out.split('\0')) {
-    if (!line.startsWith('worktree ')) continue
-    const wt = line.slice(9)
+  for (const wt of listed) {
     if (!wt) continue
     try {
       const canonical = realpathSync.native(wt)

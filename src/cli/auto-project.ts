@@ -1,17 +1,21 @@
+import { createRequire } from 'node:module'
 import { lstatSync, realpathSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { onboardingRoots, writeScopeManifest } from '../adapters/sessions/onboarding-scope.js'
-import { enableSync, loadSyncState, pauseSync, saveSyncState } from '../adapters/sessions/sync-state.js'
 import { Fault, requireThat } from '../domain/records.js'
 import { addNote, type HostRun } from '../store/usage-log.js'
-import { refreshed } from '../retrieval/standing-rules.js'
-import { autoReport } from './auto-report.js'
 import { autoSettings, autoStatus, excludedFolder, learnNew, runAuto, setAuto } from '../store/auto-loop.js'
 import { bind, boundRoots, current, forServer, normalizeAttributionPath, type Binding } from '../store/bindings.js'
 
+// Each command loads only what it runs.
+const load = createRequire(import.meta.url)
+const onboarding = () => load('../adapters/sessions/onboarding-scope.js') as typeof import('../adapters/sessions/onboarding-scope.js')
+const syncState = () => load('../adapters/sessions/sync-state.js') as typeof import('../adapters/sessions/sync-state.js')
+const standing = () => load('../retrieval/standing-rules.js') as typeof import('../retrieval/standing-rules.js')
+const reports = () => load('./auto-report.js') as typeof import('./auto-report.js')
+
 // What was learned without asking also changes the rules in a file the user exported.
 function follow<T extends {hosts?:HostRun[]}>(binding:Binding, result:T) {
-  return result.hosts?.some(h=>h.applied) ? {...result,...refreshed(binding)} : result
+  return result.hosts?.some(h=>h.applied) ? {...result,...standing().refreshed(binding)} : result
 }
 
 export function checkout() {
@@ -24,15 +28,15 @@ export function checkout() {
   }
 }
 
-export function enroll(root:string, entries=onboardingRoots().entries) {
+export function enroll(root:string, entries=onboarding().onboardingRoots().entries) {
   const binding=bind(root)
-  const previous=loadSyncState(binding)
+  const previous=syncState().loadSyncState(binding)
   if (previous) return {binding,status:previous.status}
   if (!entries.length) return {binding,status:'no_sources'}
-  const file=writeScopeManifest(binding,entries)
-  const plan=enableSync(binding,file,undefined,false,entries)
+  const file=onboarding().writeScopeManifest(binding,entries)
+  const plan=syncState().enableSync(binding,file,undefined,false,entries)
   requireThat(plan.status==='preview','CONFLICT',3)
-  enableSync(binding,file,plan.digest,false,entries)
+  syncState().enableSync(binding,file,plan.digest,false,entries)
   return {binding,status:'enabled'}
 }
 
@@ -48,7 +52,7 @@ export function hookBinding() {
   const registered=boundRoots().some(b=>!relative(b.root,git.root))
   if (registered) {
     const binding=current()
-    if (loadSyncState(binding)) return binding
+    if (syncState().loadSyncState(binding)) return binding
   }
   return enroll(git.root).binding
 }
@@ -62,7 +66,7 @@ function here():Binding|undefined {
 export function pauseByUser(binding:Binding) {
   const {on,paused}=autoSettings()
   if (paused.includes(binding.binding_id)) setAuto(on,{paused:paused.filter(id=>id!==binding.binding_id)})
-  return pauseSync(binding)
+  return syncState().pauseSync(binding)
 }
 
 function changeExclusion(folder:string, exclude:boolean) {
@@ -77,12 +81,12 @@ function changeExclusion(folder:string, exclude:boolean) {
     if (!excludedFolder(root,[target]) || (!exclude && excludedFolder(root,next))) continue
     try {
       const binding=forServer(undefined,root)
-      const state=loadSyncState(binding)
+      const state=syncState().loadSyncState(binding)
       if (exclude && state?.status==='active') {
-        pauseSync(binding)
+        syncState().pauseSync(binding)
         stopped.add(binding.binding_id)
       } else if (!exclude && stopped.delete(binding.binding_id) && state?.status==='paused') {
-        saveSyncState(binding,{...state,status:'active',updated_at:new Date().toISOString()},state)
+        syncState().saveSyncState(binding,{...state,status:'active',updated_at:new Date().toISOString()},state)
       } else continue
       changed.push(root)
     } catch { failed.push(root) }
@@ -115,7 +119,7 @@ export function autoCommand([sub,folder,...extra]:string[], values:{days?:string
     if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !autoSettings().on) return {ran:false,reason:'disabled'}
     return runAuto(current()).then(result=>follow(current(),result))
   }
-  if (sub==='report') return autoReport(values,values.json)
+  if (sub==='report') return reports().autoReport(values,values.json)
   requireThat(sub==='status')
   return autoStatus(here())
 }

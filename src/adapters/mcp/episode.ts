@@ -1,9 +1,9 @@
-import { z } from 'zod'
+import { z } from '../../domain/z.js'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { requireThat } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
 import { transaction } from '../../store/session-index.js'
-import { episodeSummary, episodeSummaryByRecords } from '../../store/episodes.js'
+import { createRequire } from 'node:module'
 
 const recordIdsSchema = {
   type: 'array',
@@ -86,6 +86,7 @@ const episodeInput = z.union([
 export function queryEpisode(binding: Binding, data: unknown) {
   const input = episodeInput.safeParse(data)
   requireThat(input.success)
+  const {episodeSummary,episodeSummaryByRecords} = createRequire(import.meta.url)('../../store/episodes.js') as typeof import('../../store/episodes.js')
   return transaction(binding, false, p =>
     'task_id' in input.data
       ? episodeSummary(p, input.data.task_id)

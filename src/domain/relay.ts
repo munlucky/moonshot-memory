@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from './z.js'
 
 const id = z.string().min(1).max(128)
 export const sha = z.string().regex(/^[0-9a-f]{40}$/)

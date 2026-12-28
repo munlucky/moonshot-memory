@@ -1,6 +1,6 @@
 import { lstatSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { z } from 'zod'
+import { z } from '../domain/z.js'
 import { normalizeClaim, propose } from '../domain/knowledge.js'
 import { Fault, hash, inputDigest, requireThat } from '../domain/records.js'
 import { clearText, task, type SessionEvent } from '../domain/session.js'

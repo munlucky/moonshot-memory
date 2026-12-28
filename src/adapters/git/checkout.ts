@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { requireThat } from '../../domain/records.js'
+import { gitLayout, wholeHistory } from './layout.js'
 
 function options() {
   return {encoding:'utf8' as const,timeout:15000,windowsHide:true,maxBuffer:16*1024*1024,
@@ -26,7 +27,8 @@ export function fullObjectId(value:unknown):value is string {
 
 // No revision expressions, replacement refs or network fetches for transcript metadata.
 export function commitIds(root:string,ids:string[]) {
-  const shape=git(root,['rev-parse','--is-shallow-repository','--show-object-format'])
+  const plain=gitLayout(root)
+  const shape=plain && wholeHistory(plain) ? 'false\nsha1' : git(root,['rev-parse','--is-shallow-repository','--show-object-format'])
   requireThat(shape==='false\nsha1' || shape==='false\nsha256','INVALID_CHECKOUT',3)
   const input=ids.filter(id=>fullObjectId(id) && id.length===(shape.endsWith('sha1')?40:64))
   const commits=new Set<string>()

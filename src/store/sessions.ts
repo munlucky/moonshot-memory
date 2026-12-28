@@ -9,7 +9,7 @@ import { sameButPasswords, screenParts } from '../domain/screen.js'
 import type { Binding } from './bindings.js'
 import { stage } from './files.js'
 import { verifySource, type Project } from './project.js'
-import { count, hasFolder, isCollectionMetaFile, load, prepareSegments, publish, publishPrepared, purge, restore, save, segments, serializeState, sessionIds, state, transaction, valid, type PreparedSegment, type State } from './session-index.js'
+import { count, hasFolder, isCollectionMetaFile, load, prepareSegments, publish, publishPrepared, purge, restore, save, segments, serializeState, sessionIds, state, transaction, valid, type Kept, type PreparedSegment, type State } from './session-index.js'
 
 function hasUnindexedSessionFiles(root: string): boolean {
   if (existsSync(join(root, 'sessions'))) return true
@@ -30,12 +30,12 @@ function ready(p:Project,id:string) {
   valid(!s.dirty && s.count===count(p,id))
   return s
 }
-export function checkpoint(binding:Binding,id:string,busyTimeoutMs=2000) {
+export function checkpoint(binding:Binding,id:string,busyTimeoutMs=2000,kept?:Kept) {
   return transaction(binding,false,p=>{
     const s=state(p,id)
     if (!s || s.excluded) return s
     return ready(p,id)
-  },busyTimeoutMs)
+  },busyTimeoutMs,kept)
 }
 
 export function sessionStatus(binding:Binding) {

@@ -1,5 +1,5 @@
 import { localExtraction } from '../../store/extraction-source.js'
-import { z } from 'zod'
+import { z } from '../../domain/z.js'
 import { handoffDigest, hash, inputDigest, requestId, requireThat, reviewDigest, schema, uuid,
   type Check, type Handoff, type RecordV1, type Wiki } from '../../domain/records.js'
 import { hasValue, safeAll } from '../../domain/screen.js'

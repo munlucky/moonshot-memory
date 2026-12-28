@@ -2,8 +2,8 @@ import { realpathSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js'
-import { Ajv2020 } from 'ajv/dist/2020.js'
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
+import { compile } from '../../domain/json-schema.js'
 import { catalog, Fault, requestId, requireThat } from '../../domain/records.js'
 import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
@@ -90,23 +90,24 @@ export async function serve(args: string[], observe?: Observer) {
   const loadRules = (binding:NonNullable<typeof cwd>)=>{
     try { return withQuery(binding,p=>standingRules(p,!learning())) } catch { return }
   }
-  // Only the initialize response can carry instructions. The SDK has negotiated the client's capabilities by now.
-  const send = transport.send.bind(transport)
-  transport.send = message=>{
-    if (episodes && 'result' in message && 'protocolVersion' in message.result && !server.getClientCapabilities()?.roots &&
-        cwd && bindings.length<2 && (!id || id===cwd.binding_id) &&
+  const instructions = () => {
+    if (episodes && !server.getClientCapabilities()?.roots && cwd && bindings.length<2 && (!id || id===cwd.binding_id) &&
         (!process.env.MOONSHOT_MEMORY_BINDING || process.env.MOONSHOT_MEMORY_BINDING===cwd.binding_id)) {
       rules = loadRules(cwd)
-      if (rules) return send({...message,result:{...message.result,instructions:rules.instructions}})
+      return rules?.instructions
     }
-    return send(message)
+    return undefined
   }
-  const ajv = new Ajv2020({strict:false,ownProperties:true})
-  const inputs = new Map<string, ReturnType<typeof ajv.compile>>()
-  const outputs = new Map<string, ReturnType<typeof ajv.compile>>()
+  // Most connections use few tools, so a contract is prepared at its first use.
+  const later = (schema:Record<string,unknown>) => {
+    let test:ReturnType<typeof compile>|undefined
+    return (value:unknown) => (test ??= compile(schema))(value)
+  }
+  const inputs = new Map<string, ReturnType<typeof later>>()
+  const outputs = new Map<string, ReturnType<typeof later>>()
   const tools: Tool[] = []
   for (const t of catalog) {
-    outputs.set(t.name,ajv.compile(t.outputSchema))
+    outputs.set(t.name,later(t.outputSchema))
     if (!qwen || !queries.has(t.name)) {
       tools.push(advertised(t))
       continue
@@ -114,7 +115,7 @@ export async function serve(args: string[], observe?: Observer) {
     const {required,properties} = t.inputSchema
     const inputSchema = {type:'object',required,additionalProperties:false,
       properties:Object.fromEntries(required.map((key:string) => [key,properties[key]]))}
-    inputs.set(t.name,ajv.compile(inputSchema))
+    inputs.set(t.name,later(inputSchema))
     const description = t.name === 'memory_resume'
       ? 'For the current next action, start here with empty arguments. Use an open handoff or report the next step unknown. When it lists several tasks, read one with the shell command: moonmem resume --task ID. For past decisions use memory_recall. Relay snapshots are historical. Never control Relay from memory.'
       : t.description
@@ -123,8 +124,8 @@ export async function serve(args: string[], observe?: Observer) {
   if (extra) {
     const tool = qwen ? extra.qwenEpisodeTool : extra.episodeTool
     tools.push(tool)
-    inputs.set(tool.name,ajv.compile(tool.inputSchema))
-    outputs.set(tool.name,ajv.compile(tool.outputSchema!))
+    inputs.set(tool.name,later(tool.inputSchema))
+    outputs.set(tool.name,later(tool.outputSchema!))
   }
   async function resolveBinding(trace:ReturnType<typeof timing>,fail:(reason:Failure)=>void) {
     requireThat(bindings.length < 2 && !bindings[0]?.startsWith('-'),'UNBOUND',3)
@@ -158,7 +159,7 @@ export async function serve(args: string[], observe?: Observer) {
       binding.root === pinned.root,'UNBOUND',3)
     return binding
   }
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  const list = async () => {
     const trace = timing('mcp','tools/list')
     if (episodes && server.getClientCapabilities()?.roots) {
       try { const binding=await resolveBinding(trace,()=>{}); rules ??= loadRules(binding) }
@@ -168,14 +169,15 @@ export async function serve(args: string[], observe?: Observer) {
     if (!rules) return {tools}
     const client = server.getClientVersion()?.name ?? ''
     return {tools:tools.map(t=>t.name==='memory_recall' ? {...t,description:rules!.description(t.description ?? '',client)} : t)}
-  })
+  }
   let pinned: Awaited<ReturnType<typeof forMcp>> | undefined
   let pending=Promise.resolve()
-  server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
-    const query = !episodes && params.name==='memory_recall'
+  const call = async (params:{name?:string,arguments?:Record<string,any>}):Promise<CallToolResult> => {
+    const name = params.name!
+    const query = !episodes && name==='memory_recall'
       ? (p:RecallView,data:unknown)=>recall(p,data,undefined,false)
-      : queries.get(params.name)
-    const op = query || services.has(params.name) || params.name===extra?.episodeTool.name ? params.name : 'unknown'
+      : queries.get(name)
+    const op = query || services.has(name) || name===extra?.episodeTool.name ? name : 'unknown'
     const trace = timing('mcp',op)
     let failure: Failure = 'arguments'
     const finish = (result?:Record<string,unknown>)=>{
@@ -186,26 +188,26 @@ export async function serve(args: string[], observe?: Observer) {
     try {
       const binding = await resolveBinding(trace,reason=>{failure=reason})
       failure='service'
-      const service = services.get(params.name)
-      const inspect=extra && params.name===extra.episodeTool.name ? extra.queryEpisode : undefined
+      const service = services.get(name)
+      const inspect=extra && name===extra.episodeTool.name ? extra.queryEpisode : undefined
       requireThat(query || service || inspect)
       let data = params.arguments ?? {}
-      if (rules && params.name==='memory_propose' && typeof data.target_id==='string')
+      if (rules && name==='memory_propose' && typeof data.target_id==='string')
         data = {...data,target_id:rules.target(data.target_id)}
-      const input = inputs.get(params.name)
+      const input = inputs.get(name)
       if (input) requireThat(input(data))
       const validate = (raw: Record<string,unknown>) => {
         // Records saved before values were replaced on the way in may still hold one.
         const result = safeAll(raw)
-        trace.measure('schema', () => requireThat(outputs.get(params.name)?.(result),'STORE_ERROR',4))
+        trace.measure('schema', () => requireThat(outputs.get(name)?.(result),'STORE_ERROR',4))
         return result
       }
       const structuredContent = inspect ? validate(inspect(binding,data)) : query
         ? withQuery(binding,p=>validate(query(p,data)),trace)
-        : params.name === 'memory_propose'
+        : name === 'memory_propose'
           ? withProjectFast(binding,proposeFastIds(binding.project_id,data),p=>validate(service!(p,data)),trace)
           : withProject(binding,p=>validate(service!(p,data)),false,trace)
-      const response = trace.measure('response', () => ({structuredContent,content:[{type:'text' as const,text:JSON.stringify(structuredContent)}]}))
+      const response = trace.measure('response', () => ({content:[{type:'text' as const,text:JSON.stringify(structuredContent)}],structuredContent}))
       finish(structuredContent)
       return response
     } catch (error) {
@@ -213,9 +215,17 @@ export async function serve(args: string[], observe?: Observer) {
       const fault = error instanceof Fault ? error : new Fault('STORE_ERROR',4)
       const detail = {code:fault.code,message:fault.message,record_id:fault.record_id,
         retryable:['BUSY','INDEX_PENDING'].includes(fault.code)}
-      return {isError:true,content:[{type:'text',text:JSON.stringify(detail)}]}
+      return {content:[{type:'text',text:JSON.stringify(detail)}],isError:true}
     }
-  })
+  }
+  server.setRequestHandler(ListToolsRequestSchema, list)
+  server.setRequestHandler(CallToolRequestSchema, ({params}) => call(params))
+  // Only the initialize response can carry instructions. The SDK has negotiated the client's capabilities by now.
+  const send = transport.send.bind(transport)
+  transport.send = message=>{
+    const text = 'result' in message && 'protocolVersion' in message.result ? instructions() : undefined
+    return send(text && 'result' in message ? {...message,result:{...message.result,instructions:text}} : message)
+  }
   await server.connect(transport)
   keepCards(bindings)
 }

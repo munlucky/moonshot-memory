@@ -1,6 +1,6 @@
 import { lstatSync } from 'node:fs'
 import { relative, resolve, sep } from 'node:path'
-import { z } from 'zod'
+import { z } from './z.js'
 import { inside, type Binding } from '../store/bindings.js'
 import type { Check } from './records.js'
 

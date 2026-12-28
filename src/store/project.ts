@@ -101,12 +101,51 @@ export function isSqliteBusy(error: unknown): boolean {
   return typeof code === 'number' && (code === 5 || (code & 0xff) === 5)
 }
 
+// Every record a write names is read from its own file and checked. The others stay unread
+// until something walks all of them, and that walk is the full scan.
+type Source<T> = {find(id: string): T | undefined, all(): void}
+class Entries extends Map<string, Entry> {
+  source?: Source<Entry>
+  override get(id: string) {
+    const known = super.get(id)
+    if (known || !this.source) return known
+    const found = this.source.find(id)
+    if (found && this.source) super.set(id, found)
+    return found
+  }
+  override has(id: string) { return !!this.get(id) }
+  override get size() { this.source?.all(); return super.size }
+  override keys() { this.source?.all(); return super.keys() }
+  override values() { this.source?.all(); return super.values() }
+  override entries() { this.source?.all(); return super.entries() }
+  override [Symbol.iterator]() { return this.entries() }
+  override forEach(...args: Parameters<Map<string, Entry>['forEach']>) { this.source?.all(); super.forEach(...args) }
+}
+class Superseded extends Set<string> {
+  source?: Source<true>
+  override has(id: string) { return super.has(id) || !!this.source?.find(id) }
+  override get size() { this.source?.all(); return super.size }
+  override keys() { this.source?.all(); return super.keys() }
+  override values() { this.source?.all(); return super.values() }
+  override entries() { this.source?.all(); return super.entries() }
+  override [Symbol.iterator]() { return this.values() }
+  override forEach(...args: Parameters<Set<string>['forEach']>) { this.source?.all(); super.forEach(...args) }
+}
+
+// 'verify' reads every file before the action runs. A search needs that once the index and a file disagree.
+type Rescan = boolean | 'verify'
+
 export class Project {
   readonly root: string
   readonly db: DatabaseSync
-  readonly entries = new Map<string, Entry>()
-  readonly diagnostics: string[] = []
-  readonly superseded = new Set<string>()
+  readonly entries = new Entries()
+  readonly superseded = new Superseded()
+  private readonly problems: string[] = []
+  // Only a full scan knows every damaged file.
+  get diagnostics() {
+    this.entries.source?.all()
+    return this.problems
+  }
   published?: string
 
   constructor(readonly binding: Binding, readOnly = false) {
@@ -147,42 +186,54 @@ export class Project {
     if (version === 0) db.exec(ddl)
   }
 
-  sync(rebuild: boolean, busyTimeoutMs = 2000) {
+  sync(rebuild: Rescan, busyTimeoutMs = 2000) {
     this.beginWrite(busyTimeoutMs)
-    this.scan(rebuild)
+    if (rebuild || !this.attach()) this.scan(rebuild === true)
   }
 
   // Hydrate only specific records when source_dirs is clean; fall back to full scan otherwise.
   syncFast(ids: Iterable<string>, busyTimeoutMs = 2000): boolean {
     this.beginWrite(busyTimeoutMs)
-    const hasMarks = !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_dirs'").get()
-    const coverage = this.db.prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search) AS searchable').get()!
-    if (hasMarks && coverage.docs === coverage.searchable && currentSearchFormat(this.db)) {
-      try {
-        if (changedFolders(this.db, this.root).length === 0) {
-          const marks = directoryMarks(this.root)
-          this.entries.clear()
-          this.superseded.clear()
-          this.diagnostics.length = 0
-          const lookupDoc = this.db.prepare('SELECT id, relative_path, digest FROM docs WHERE id=?')
-          const isSuperseded = this.db.prepare("SELECT 1 FROM refs WHERE relation='supersedes' AND dst=?")
-          for (const id of new Set(ids)) {
-            const row = lookupDoc.get(id)
-            if (!row) continue
-            const entry = verifySource(this.root, this.binding.project_id, String(row.relative_path), String(row.digest))
-            if (entry.record.id !== id) throw new RecallDrift()
-            this.entries.set(id, entry)
-            if (entry.record.kind === 'wiki' && isSuperseded.get(id)) this.superseded.add(id)
-          }
-          this.marks = marks
-          return true
-        }
-      } catch (error) {
-        if (!(error instanceof RecallDrift)) throw error
-      }
+    if (this.attach()) {
+      for (const id of new Set(ids)) this.entries.get(id)
+      if (this.entries.source) return true
+      return false
     }
     this.scan(false)
     return false
+  }
+
+  // Use the index as the catalogue while every folder still has its recorded mark. Anything unusual is for the scan.
+  private attach(): boolean {
+    const db = this.db
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_dirs'").get() || !currentSearchFormat(db)) return false
+      // One row per indexed text, without reading the texts.
+      const coverage = db.prepare('SELECT (SELECT count(*) FROM docs) AS docs, (SELECT count(*) FROM search_docsize) AS searchable').get()!
+      if (coverage.docs !== coverage.searchable) return false
+      const marks = directoryMarks(this.root)
+      if (changedFolders(db, this.root).length) return false
+      this.marks = marks
+    } catch (error) {
+      if (error instanceof RecallDrift) return false
+      throw error
+    }
+    db.exec('DROP TABLE IF EXISTS recall_files_v1')
+    const doc = db.prepare('SELECT relative_path, digest FROM docs WHERE id=?')
+    const replaced = db.prepare("SELECT 1 FROM refs WHERE relation='supersedes' AND dst=?")
+    const all = () => this.scan(false)
+    this.entries.source = {all, find: id => {
+      const row = doc.get(id)
+      if (!row) return undefined
+      try {
+        const entry = verifySource(this.root, this.binding.project_id, String(row.relative_path), String(row.digest))
+        if (entry.record.id === id) return entry
+      } catch { /* a changed or missing file: look at all of them */ }
+      all()
+      return this.entries.get(id)
+    }}
+    this.superseded.source = {all, find: id => replaced.get(id) ? true : undefined}
+    return true
   }
 
   rescan(rebuild = false) {
@@ -196,9 +247,10 @@ export class Project {
       ensureCheckHistory(db)
       rebuild = true
     }
+    this.entries.source = this.superseded.source = undefined
     this.entries.clear()
     this.superseded.clear()
-    this.diagnostics.length = 0
+    this.problems.length = 0
     const marks = directoryMarks(this.root)
     const rows = db.prepare('SELECT id,digest,relative_path,rid FROM docs').all()
     const old = new Map(rows.map(r => [r.id, r.digest]))
@@ -217,7 +269,7 @@ export class Project {
           requireThat(!old.has(record.id) || old.get(record.id) === digest)
           entry = {record, digest}
         } catch {
-          this.diagnostics.push(path)
+          this.problems.push(path)
           continue
         }
         this.entries.set(entry.record.id, entry)
@@ -234,7 +286,7 @@ export class Project {
       // No body or outgoing reference from these rows remains searchable.
       const remove = db.prepare('DELETE FROM docs WHERE rid=?')
       for (const row of rows) {
-        if (!this.diagnostics.includes(String(row.relative_path))) remove.run(row.rid!)
+        if (!this.problems.includes(String(row.relative_path))) remove.run(row.rid!)
       }
       const linked = new Set<string>()
       for (const entry of this.entries.values()) {
@@ -245,7 +297,7 @@ export class Project {
       saveSearchFormat(db)
     }
     db.exec('DROP TABLE IF EXISTS recall_files_v1')
-    if (this.diagnostics.length || [...marks].some(([folder,mark])=>directoryMark(this.root,folder)!==mark)) {
+    if (this.problems.length || [...marks].some(([folder,mark])=>directoryMark(this.root,folder)!==mark)) {
       db.exec('DROP TABLE IF EXISTS source_dirs')
       this.marks = undefined
     } else {
@@ -254,6 +306,9 @@ export class Project {
   }
 
   private marks?: Map<string,string>
+
+  // True once every record was read. Rows chosen from the index before that may name a damaged record.
+  get whole() { return !this.entries.source }
 
   commit() {
     if (this.marks) saveMarks(this.db,this.marks)
@@ -355,20 +410,24 @@ export class Project {
   // Delta reconciliation has no in-memory catalogue. Hydrate only affected sources.
   private refreshTopics(ids:Set<string>) {
     if (!ids.size) return
+    const lazy = !this.whole
     const source = this.db.prepare("SELECT rid,id,relative_path,digest FROM docs WHERE id=? AND kind='evidence'")
     const contributors = this.db.prepare(`SELECT d.id,d.relative_path,d.digest FROM refs r JOIN docs d ON d.id=r.src
       WHERE r.dst=? AND r.relation='evidence' AND r.expected_digest=?
       AND (d.kind='handoff' OR (d.kind='wiki' AND d.review='approved')) ORDER BY d.id`)
     const update = this.db.prepare('UPDATE search SET body=? WHERE rowid=?')
     const load = (row:Record<string,unknown>) =>
-      this.entries.get(String(row.id)) ?? verifySource(this.root,this.binding.project_id,String(row.relative_path),String(row.digest))
+      this.entries.get(String(row.id)) ?? (lazy && this.whole ? undefined : verifySource(this.root,this.binding.project_id,String(row.relative_path),String(row.digest)))
     for (const id of ids) {
       const row = source.get(id)
-      if (!row || this.diagnostics.includes(String(row.relative_path))) continue
-      const record = load(row).record
+      if (!row || this.problems.includes(String(row.relative_path))) continue
+      const record = load(row)?.record
+      // A damaged source was found on the way. The full scan that followed has refreshed every topic.
+      if (!record) return
       const terms = new Set('topics' in record ? record.topics : [])
       for (const link of contributors.all(id,row.digest!)) {
-        const r = load(link).record
+        const r = load(link)?.record
+        if (!r) return
         if ('topics' in r) for (const topic of r.topics ?? []) terms.add(topic)
       }
       update.run(searchBody(record,[...terms]),row.rid!)
@@ -397,8 +456,11 @@ export class Project {
 
   requireFreshEvent({event}:Context, kind?: RecordV1['kind']) {
     if (event) {
-      for (const {record:prior} of this.entries.values()) {
-        if (prior.kind === 'wiki' || !('event' in prior) || !prior.event) continue
+      // Records of one event share the session in the index.
+      const rows = this.db.prepare("SELECT id FROM docs WHERE session_id=? AND kind<>'wiki'").all(JSON.stringify([event.host,event.session_id]))
+      for (const {id} of rows) {
+        const prior = this.entries.get(String(id))?.record
+        if (!prior || prior.kind === 'wiki' || !('event' in prior) || !prior.event) continue
         if (kind === 'note' && prior.kind === 'note') continue
         requireThat(prior.event.host !== event.host || prior.event.session_id !== event.session_id ||
           prior.event.event_id !== event.event_id,'CONFLICT',3)
@@ -605,7 +667,7 @@ export function withProjectFast<T>(binding: Binding, ids: Iterable<string> | und
   }
 }
 
-export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild = false,
+export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild: Rescan = false,
   trace?: import('../diagnostics/timing.js').Timing, busyTimeoutMs = 2000): T {
   let project: Project | undefined
   try {

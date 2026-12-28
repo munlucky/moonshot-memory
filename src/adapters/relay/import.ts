@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { z } from 'zod'
+import { z } from '../../domain/z.js'
 import { connectRun, type Binding } from '../../store/bindings.js'
 import { withProject, type Project } from '../../store/project.js'
 import { base, Fault, hash, inputDigest, requestId, requireThat, schema,

@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '../../domain/z.js'
 import { requireThat } from '../../domain/records.js'
 import { agyPublicBody, agyRequest, agyReply, agyStep, agyUser } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'

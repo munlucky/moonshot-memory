@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { z } from 'zod'
+import { z } from './z.js'
 import { snapshotFields, relayFields } from './relay.js'
-import { Ajv2020 } from 'ajv/dist/2020.js'
+import { compile } from './json-schema.js'
 
 export class Fault extends Error {
   constructor(public code: string, public exit = 2, public record_id?: string, public detail?: string) {
@@ -142,11 +142,11 @@ export function inputDigest(tool: string, input: unknown) {
 
 export const catalog = JSON.parse(readFileSync(
   new URL('../../docs/sot/mcp-tools.v1.json', import.meta.url), 'utf8')).tools
-const ajv = new Ajv2020({strict: false, ownProperties: true})
 export function validator<T>(name: string) {
-  const valid = ajv.compile<T>(catalog.find((t: {name: string}) => t.name === name).inputSchema)
+  let valid: ReturnType<typeof compile>|undefined
   return (value: unknown) => {
+    valid ??= compile(catalog.find((t: {name: string}) => t.name === name).inputSchema)
     requireThat(valid(value))
-    return value
+    return value as T
   }
 }

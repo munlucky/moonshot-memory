@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import { z } from 'zod'
+import { z } from '../../domain/z.js'
 import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { agySource, cursor, key, parserContext } from '../../domain/session.js'
 import { forServer, home, type Binding } from '../../store/bindings.js'

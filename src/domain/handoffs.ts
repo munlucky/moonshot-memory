@@ -10,10 +10,12 @@ const validate = validator<Context & {
 }>('memory_handoff')
 const selection = validator<{task_id?:string, handoff_id?:string, run_id?:string}>('memory_resume')
 
-function closed(p: Project) {
+// A closure ends only handoffs of its own task.
+function closed(p: Project, task: string) {
   const ids = new Set<string>()
-  for (const {record} of p.entries.values()) {
-    if (record.kind !== 'closure') continue
+  for (const row of p.db.prepare("SELECT id FROM docs WHERE kind='closure' AND task_id=?").all(task)) {
+    const record = p.lookup(String(row.id))?.record
+    if (record?.kind !== 'closure') continue
     let ref:Handoff['refs'][number]|undefined = record.refs[0]
     while (ref && !ids.has(ref.dst)) {
       const entry = p.lookup(ref.dst)
@@ -52,7 +54,7 @@ export function handoff(p: Project, data: unknown) {
     if (input.previous_id !== undefined) {
       const parent = p.lookup(input.previous_id)
       requireThat(parent?.record.kind === 'handoff' && parent.record.task_id === input.task_id &&
-        !closed(p).has(input.previous_id), 'INVALID_REFERENCE')
+        !closed(p,input.task_id).has(input.previous_id), 'INVALID_REFERENCE')
       refs.push({relation:'previous', dst:input.previous_id, expected_digest:parent.digest})
     }
     for (const dst of input.evidence_ids) {
@@ -69,7 +71,10 @@ export function handoff(p: Project, data: unknown) {
 }
 
 export function close(p: Project, task: string, head?: string) {
-  const choices = heads(p,task,head)
+  const lazy = !p.whole
+  let choices = heads(p,task,head)
+  // A damaged handoff brought the full scan. An earlier one may be open again.
+  if (lazy && p.whole) choices = heads(p,task,head)
   requireThat(choices.length, 'INVALID_REFERENCE')
   requireThat(choices.length === 1, 'CONFLICT', 3)
   const id = choices[0]!.id

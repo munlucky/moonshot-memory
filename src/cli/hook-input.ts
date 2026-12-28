@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { startedByProgram } from '../adapters/sessions/codex.js'
+import { createRequire } from 'node:module'
 
 type Input = Record<string,unknown>
 
@@ -47,6 +47,7 @@ function firstLine(path:string) {
 export function byAgent(host:string, input:Input):boolean {
   try {
     if (host==='codex' && typeof input.transcript_path==='string') {
+      const {startedByProgram}=createRequire(import.meta.url)('../adapters/sessions/codex.js') as typeof import('../adapters/sessions/codex.js')
       const row=JSON.parse(firstLine(input.transcript_path))
       return row.type==='session_meta' && startedByProgram(row.payload)
     }
