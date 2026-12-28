@@ -70,7 +70,7 @@ moonmem install
 
 - Antigravity는 기억을 받지만 그 대화에서는 배우지 않습니다. Qwen Code 대화는 저장만 하고 아직 배우지 않습니다.
 - 시험은 Windows, macOS, Linux에서 돌립니다. 실제 에이전트와의 일상 사용은 Windows에서만 확인했습니다.
-- 한 사람, 한 컴퓨터용입니다. 고른 기억만 [개인 Git 원격](COMMANDS.ko.md#선택적-개인-git-공유)으로 다른 PC에 옮길 수 있습니다.
+- 한 사람용입니다. PC가 여럿이면 `moonmem remote connect URL`로 내 비공개 Git 저장소를 거쳐 기억을 맞춥니다. 규칙, 목표, 계획, 작업 카드만 오가고 대화는 보내지 않습니다. [여러 PC에서 이어 쓰기](COMMANDS.ko.md#여러-pc에서-이어-쓰기)
 - 아직 어립니다. 자동 적용은 2026년 12월에 시작했고 장기 정확도는 재는 중입니다.
 
 ## 더 보기

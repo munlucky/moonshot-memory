@@ -70,7 +70,7 @@ If one project with one well-kept `CLAUDE.md` is all you have, you may not need 
 
 - Antigravity gets the memory but its conversations are not learned from. Qwen Code conversations are stored but not learned from yet.
 - Tests run on Windows, macOS and Linux. Daily use with real agents has been checked on Windows only.
-- It is for one person on one computer. An [optional private Git remote](docs/COMMANDS.ko.md#선택적-개인-git-공유) carries chosen memories to a second one.
+- It is for one person. With several computers, `moonmem remote connect URL` keeps their memory the same through a private Git repository of yours. Rules, goals, plans and work cards travel, conversations do not. [How it works](docs/COMMANDS.ko.md#여러-pc에서-이어-쓰기) (Korean).
 - It is young. Rules are applied automatically since December 2026, and long-term accuracy is still being measured.
 
 ## More

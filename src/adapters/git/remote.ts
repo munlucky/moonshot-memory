@@ -1,10 +1,10 @@
-import { isAbsolute, join, resolve } from 'node:path'
-import { existsSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { join, resolve } from 'node:path'
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
 import { encode, withProject } from '../../store/project.js'
+import { endpoint } from './endpoint.js'
 import { relativeFile } from './packet.js'
 import { blob, validatePacket, checkout, git, implementation, importPackets, previewPacket, runGit } from './share.js'
 
@@ -13,24 +13,7 @@ function clean(root:string) {
     'DIRTY_CHECKOUT',3)
 }
 
-function endpoint(root:string, address:string) {
-  if (!isAbsolute(address)) {
-    if (/^file:\/\//i.test(address)) address = fileURLToPath(address)
-    else {
-      const scp = /^(?:[^/@:]+@)?([^/:]+):(?!\/\/)(.+)$/.exec(address)
-      const url = scp ? new URL('ssh://'+scp[1]+'/'+scp[2]) : URL.parse(address)
-      if (url) {
-        const port = url.protocol==='ssh:' && url.port==='22' ? '' : url.port
-        return ['git',url.hostname.toLowerCase(),port,url.pathname.replace(/\/$/,'').replace(/\.git$/,'')].join('|')
-      }
-    }
-  }
-  const path = resolve(root,address)
-  const canonical = existsSync(path) ? realpathSync.native(path) : path
-  return process.platform==='win32' ? canonical.toLowerCase() : canonical
-}
-
-function separate(root:string, url:string, project:string) {
+export function separate(root:string, url:string, project:string) {
   const selected = endpoint(root,url)
   for (const source of new Set([implementation,project])) {
     if (!existsSync(join(source,'.git'))) continue

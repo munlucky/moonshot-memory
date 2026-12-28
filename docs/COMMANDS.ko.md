@@ -313,7 +313,27 @@ memory_recall, memory_read, memory_resume은 SQLite에서 조회 대상을 고�
 
 삭제한 근거의 ID는 참조한 기록에 남는다. Git 이력, 원격, 백업 사본은 별도로 관리해야 한다. 삭제 후 INDEX_PENDING이면 원본 삭제는 끝났지만 색인 갱신이 실패한 상태다. `moonmem reindex`로 복구하고 조회 결과를 확인한다.
 
+## 여러 PC에서 이어 쓰기
+
+비공개 Git 저장소 하나로 내 PC들의 기억을 자동으로 맞춘다. 빈 비공개 저장소를 만들고 각 PC에서 한 번씩 연결한다. Git 로그인은 미리 되어 있어야 한다.
+
+```text
+moonmem remote connect https://github.com/<나>/<비공개 저장소>.git --dry-run
+moonmem remote connect https://github.com/<나>/<비공개 저장소>.git
+```
+
+새 PC에서는 `moonmem install`을 마친 뒤 같은 `remote connect`를 실행하고 프로젝트를 평소처럼 clone해서 연다. Git `origin`이 같으면 같은 프로젝트로 이어진다. 이후에는 세션 시작, 세션 중, 종료 때 백그라운드에서 주고받는다.
+
+- 규칙, 열린 작업의 목표와 계획, 작업 카드, 개인 규칙을 보낸다. 자동으로 배운 규칙에는 내가 한 말이 인용되어 있다. 대화 원본과 승인 전 제안은 보내지 않는다.
+- `moonmem remote status`는 마지막 성공 시각과 오류를, `remote sync`는 지금 맞춘 결과를 보여 준다. `remote off`는 멈춘다. 다시 켜려면 `connect`를 실행한다.
+- `no_origin`은 Git 원격이 없는 프로젝트다. `other_id`는 두 PC가 연결 전에 따로 배운 프로젝트이며 자동으로 합치지 않는다.
+- `PUBLIC_REMOTE`는 누구나 읽을 수 있는 저장소라는 뜻이다. 비공개로 바꾼 뒤 다시 연결한다.
+- 한 PC에서 지운 기록은 다른 PC에서도 지운다. 원격의 Git 이력에는 남는다.
+- 코드는 옮기지 않는다. 작업 카드가 이 PC에 없는 커밋을 가리키면 먼저 Git으로 받으라고 알린다.
+
 ## 선택적 개인 Git 공유
+
+자동 동기화 없이 고른 기록만 검토해 옮기는 방법이다.
 
 별도의 개인 Git checkout을 준비한다. 원본 바이트를 보존하도록 공유 저장소의 .gitattributes에 `projects/** -text`를 지정한다. 작업 프로젝트에서 다음 명령을 실행한다. --to 생략 시 MOONSHOT_MEMORY_SHARE를 사용한다.
 

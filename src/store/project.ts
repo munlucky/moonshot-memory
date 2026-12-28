@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, unlinkSync
 import { type Context, sessionKey, Fault, hash, inputDigest, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { replaceFile, stage } from './files.js'
+import { keepDeletion } from './remote-config.js'
 import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, changedFolders, RecallDrift } from './recall-catalog.js'
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
@@ -297,7 +298,7 @@ export class Project {
     this.refreshTopics(linked)
   }
 
-  deleteRecord(id: string, confirm?: string) {
+  deleteRecord(id: string, confirm?: string, everywhere = true) {
     const entry = this.entries.get(id)
     requireThat(entry,'INVALID_REFERENCE')
     const r = entry.record
@@ -327,6 +328,7 @@ export class Project {
     requireThat(confirm===digest,'CONFLICT',3)
     const path = join(this.root,pathOf(r))
     requireThat(lstatSync(path).isFile() && hash(readFileSync(path))===entry.digest,'CONFLICT',3)
+    if (everywhere) keepDeletion(r.project_id,id)
     unlinkSync(path)
     this.published = id
     this.scan(true)
@@ -404,13 +406,13 @@ export class Project {
     }
   }
 
-  save(record: RecordV1) {
+  // A copy from another computer keeps its bytes, because references name their hash.
+  save(record: RecordV1, data = encode(record)) {
     schema.parse(record)
     requireThat(record.project_id === this.binding.project_id)
     if ('event' in record && record.kind !== 'wiki') this.requireFreshEvent(record,record.kind)
     const path = join(this.root, pathOf(record))
     requireThat(!existsSync(path), 'CONFLICT', 3)
-    const data = encode(record)
     replaceFile(stage(path, data), path)
     this.published = record.id
     const folder = folders[record.kind]

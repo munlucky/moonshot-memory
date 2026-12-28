@@ -11,6 +11,7 @@ import { safeAll } from '../../domain/screen.js'
 import { read, recall } from '../../retrieval/query.js'
 import { current, forMcp } from '../../store/bindings.js'
 import { autoOn, startCard } from '../../store/auto-loop.js'
+import { remoteConfig, startRemote } from '../../store/remote-config.js'
 import { standingRules } from '../../retrieval/standing-rules.js'
 import { withProject, withProjectFast, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
@@ -59,10 +60,10 @@ function launchFolder(bindings:string[]) {
 const CARD_MS = 5*60_000
 function keepCards(bindings: string[]) {
   try {
-    if (process.env.MOONSHOT_MEMORY_AUTO_CHILD || bindings.length || !autoOn()) return
+    if (process.env.MOONSHOT_MEMORY_AUTO_CHILD || bindings.length || (!autoOn() && !remoteConfig()?.on)) return
     const binding = current(true), cli = process.argv[1]!
-    setInterval(()=>startCard(binding,cli),CARD_MS).unref()
-    process.stdin.once('end',()=>startCard(binding,cli,true))
+    setInterval(()=>{ startCard(binding,cli); startRemote(binding,cli,CARD_MS-30_000) },CARD_MS).unref()
+    process.stdin.once('end',()=>{ startCard(binding,cli,true); startRemote(binding,cli,0) })
   } catch { /* no project here */ }
 }
 

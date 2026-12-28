@@ -16,6 +16,9 @@ export const HELP = `moonmem - long-term memory for coding agents, kept on this 
   moonmem auto exclude FOLDER  never learn in this folder (include: again)
   moonmem auto off             stop learning (on: again)
 
+  moonmem remote connect URL   share this memory between your computers through a private Git repository
+  moonmem remote status        when it was last shared (sync: now, off: stop)
+
   moonmem recall "words"       search what is remembered
   moonmem review --interactive approve or reject proposals by hand
   moonmem doctor               check the store

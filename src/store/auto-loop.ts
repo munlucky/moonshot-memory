@@ -519,8 +519,18 @@ export function autoProvisional(b:Binding, who:Reader, room:number) {
   try { return who==='nobody' ? '' : provisionalBlock(b,state(b).provisional ?? [],room) } catch { return '' }
 }
 
+// A rule that another computer of the user applied is not in the state of this one.
+function learnedElsewhere(b:Binding, id:string): Applied[] {
+  return id.length<8 ? [] : withProject(b,p=>[...p.entries.values()].flatMap(({record:r})=>{
+    if (r.kind!=='wiki' || !r.id.startsWith(id) || r.verified[0]!.by!=='moonmem-auto') return []
+    const proposal_id = r.refs.find(ref=>ref.relation==='proposal')!.dst
+    return p.lookup(proposal_id)?.record.kind==='note' ? [{wiki_id:r.id,proposal_id,text:r.body,at:r.recorded_at,told:true}] : []
+  }))
+}
+
 export function undoAuto(b:Binding, id:string) {
   const s = state(b), hit = s.applied.filter(a=>id.length>=8 && a.wiki_id.startsWith(id))
+  if (!hit.length) hit.push(...learnedElsewhere(b,id))
   if (!hit.length && (s.provisional ?? []).some(i=>id.length>=8 && i.proposal_id.startsWith(id))) return answer(b,id,'no')
   requireThat(hit.length===1,'INVALID_REFERENCE')
   const {wiki_id,proposal_id,text} = hit[0]!

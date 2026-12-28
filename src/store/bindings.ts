@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
 import { replaceFile, stage, withFileLock } from './files.js'
 import { commitIds, git, probeGit } from '../adapters/git/checkout.js'
+import { sharedProject } from './remote-config.js'
 
 export function home() {
   return resolve(process.env.MOONSHOT_MEMORY_HOME || join(homedir(), '.moonshot-memory'))
@@ -105,6 +106,11 @@ function bindLocked(root:string|undefined, project:string|undefined, linkedOnly:
   }
   requireThat(!project || !inferred || project===inferred,'CONFLICT',3)
   project ??= inferred ?? found?.project_id
+  if (!project && family) {
+    // Another computer of the user may know this repository already. A second clone here stays a project of its own.
+    const shared=sharedProject(root)
+    if (projectId.safeParse(shared).success && all.every(b=>b.project_id!==shared)) project=shared
+  }
   if (project && !inferred) requireThat(all.every(b=>b.project_id!==project ||
     (!family && !b.git && !hasGit(b.root))),'CONFLICT',3)
   requireThat(!found || project===found.project_id,'CONFLICT',3)
@@ -121,6 +127,17 @@ function bindLocked(root:string|undefined, project:string|undefined, linkedOnly:
   replaceFile(stage(file(), JSON.stringify(all) + '\n'), file())
   return binding
 }
+// Only for a project that has learned nothing yet. The caller has checked that.
+export function adoptProject(from:string, to:string) {
+  requireThat(projectId.safeParse(to).success)
+  return withFileLock(registryLock(),()=>{
+    const all=load()
+    if (all.some(b=>b.project_id===to)) return false
+    replaceFile(stage(file(),JSON.stringify(all.map(b=>b.project_id===from ? {...b,project_id:to} : b))+'\n'),file())
+    return true
+  })
+}
+export const verifiedBinding = (binding:Binding) => verified(binding,load())
 function verified(binding:Binding,all:Binding[],probe?:GitProbe) {
   requireThat(all.filter(b=>same(b.root,binding.root) || b.binding_id===binding.binding_id).length===1,'UNBOUND',3)
   if (hasGit(binding.root)) {

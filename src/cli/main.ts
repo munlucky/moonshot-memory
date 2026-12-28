@@ -36,6 +36,7 @@ import { answer, autoNews, autoProvisional, reader, startAuto, startCard, undoAu
 import { logUsage } from '../store/usage-log.js'
 import { autoCommand, hookBinding, pauseByUser } from './auto-project.js'
 import { commandHint, HELP, version } from './help.js'
+import { remoteNote, startRemote } from '../store/remote-config.js'
 import { exportRules } from '../retrieval/rule-file.js'
 import { showSession, deleteSession, sessionStatus } from '../store/sessions.js'
 import { rebuildSessions, transaction } from '../store/session-index.js'
@@ -54,7 +55,7 @@ const allowed: Record<string, string[]> = {
     resume:['task','head','environment','run'], close:['task','head'],
     relay:['run','task','confirm'], delete:['digest'],
     send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
-    export:['ids','to','dry-run','digest'], import:['from','trust'],
+    remote:['dry-run','quiet'], export:['ids','to','dry-run','digest'], import:['from','trust'],
     status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
     everywhere:['remove'], rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:['days','text'], undo:[], answer:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
 }
@@ -234,7 +235,7 @@ async function main() {
   const split = args.indexOf('--')
   requireThat((cmd === 'check') === (split >= 0))
   const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['everywhere','session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer','recall'].includes(cmd)
+  const targeted = ['remote','everywhere','session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer','recall'].includes(cmd)
   const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
     interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
     host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
@@ -249,11 +250,11 @@ async function main() {
     summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
     undo:{type:'boolean'}, remove:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
   }}))
-  requireThat(!targeted || cmd==='session' || (cmd==='recall' && !positionals.length) || cmd==='answer' || cmd==='auto' || (cmd==='everywhere' && !positionals.length) || (cmd==='setup' && !positionals.length) ||
+  requireThat(!targeted || cmd==='session' || (cmd==='recall' && !positionals.length) || cmd==='answer' || cmd==='auto' || cmd==='remote' || (cmd==='everywhere' && !positionals.length) || (cmd==='setup' && !positionals.length) ||
     (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
   for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
   if (values.korean || values.literal) requireThat(values.current && !(values.korean && values.literal))
-  requireThat(!values.quiet || values.summary)
+  requireThat(!values.quiet || values.summary || cmd==='remote')
   const {root, project, task, head, environment} = values
   if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
   if (cmd==='install' || cmd==='uninstall') return import('./install.js').then(api=>api.installCommand(cmd,values))
@@ -274,7 +275,13 @@ async function main() {
     })
     return promote(binding.project_id,wiki.id,wiki.body)
   }
-  if (cmd==='auto') return autoCommand(positionals,values)
+  if (cmd==='remote') return import('./remote.js').then(api=>api.remoteCommand(positionals,values))
+  if (cmd==='auto') {
+    const result = await autoCommand(positionals,values)
+    if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !process.env.NODE_TEST_CONTEXT && (positionals[0]==='card' || positionals[0]==='run'))
+      await import('./remote.js').then(api=>api.syncQuietly())
+    return result
+  }
   if (cmd === 'setup') {
     if (positionals.length) {
       requireThat(!values.interactive)
@@ -381,6 +388,7 @@ async function main() {
           return import('../adapters/sessions/sync.js').then(async ({runSync})=>{
             const synced = await runSync(binding,{},'scheduled')
             startAuto(binding,process.argv[1]!)
+            startRemote(binding,process.argv[1]!)
             return synced
           })
         }
@@ -528,7 +536,7 @@ async function main() {
     // The hook does not export files. Above the file limit, body is only a pointer.
     const bullets = (side ?? body).split(/\r?\n/).filter(l => l.startsWith('- '))
     // Open work comes first, and rules get the room that is left.
-    const work = [who!=='nobody' && KEEP_GOALS,who!=='nobody' && commandHint(process.argv[1]!),withQuery(binding,p=>openWork(p,undefined,undefined,values.host==='qwen'),trace)].filter(Boolean).join('\n\n')
+    const work = [who!=='nobody' && KEEP_GOALS,values.host && remoteNote(who!=='nobody'),who!=='nobody' && commandHint(process.argv[1]!),withQuery(binding,p=>openWork(p,undefined,undefined,values.host==='qwen'),trace)].filter(Boolean).join('\n\n')
     const limit = values.host==='qwen' ? 'claude' : values.host==='agy' ? 'codex' : values.host
     const budget = limit === 'claude' || limit === 'codex' ? HOOK_LIMITS[limit] : Infinity
     const room = budget-Buffer.byteLength(work)-(work ? 3 : 1)
@@ -548,6 +556,7 @@ async function main() {
     if (values.host) {
       if (who!=='nobody') logUsage(binding.project_id,{type:'start',host:values.host})
       if (!startAuto(binding,process.argv[1]!)) startCard(binding,process.argv[1]!)
+      startRemote(binding,process.argv[1]!)
     }
     // Qwen Code 0.21 shows plain text to the user only. The JSON form reaches the model in every version.
     if (values.host==='qwen') return text ? {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:text}} : undefined
