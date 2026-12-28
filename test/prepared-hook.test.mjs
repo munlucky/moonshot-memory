@@ -22,16 +22,18 @@ const save=(file,value)=>writeFileSync(file,JSON.stringify(value))
 const read=file=>JSON.parse(readFileSync(file,'utf8'))
 function setup(t) {
   const dir=realpathSync.native(mkdtempSync(join(tmpdir(),'moonmem-ready-')))
-  const root=join(dir,'repo'), home=join(dir,'home'), old=process.cwd(), env=process.env, arg=process.argv[1]
+  const root=join(dir,'repo'), home=join(dir,'home'), old=process.cwd(), env={...process.env}, arg=process.argv[1]
   t.after(()=>{
     process.chdir(old)
-    process.env=env
+    for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key]
+    Object.assign(process.env,env)
     process.argv[1]=arg
     rmSync(dir,{recursive:true,force:true,maxRetries:3})
   })
   process.argv[1]=cli
-  process.env={...env,MOONSHOT_MEMORY_HOME:home,HOME:dir,USERPROFILE:dir,CI:'',CLAUDECODE:'',
-    CLAUDE_CODE_ENTRYPOINT:'',CLAUDE_CODE_SESSION_ATTENDED:'',MOONSHOT_MEMORY_BINDING:''}
+  // Change the values, not the object. A child started without env does not see a replaced object in every Node 24 release.
+  Object.assign(process.env,{MOONSHOT_MEMORY_HOME:home,HOME:dir,USERPROFILE:dir,CI:'',CLAUDECODE:'',
+    CLAUDE_CODE_ENTRYPOINT:'',CLAUDE_CODE_SESSION_ATTENDED:'',MOONSHOT_MEMORY_BINDING:''})
   mkdirSync(root)
   process.chdir(root)
   const git=(...args)=>execFileSync('git',['-c','user.name=t','-c','user.email=t@t',...args],{encoding:'utf8'}).trim()
