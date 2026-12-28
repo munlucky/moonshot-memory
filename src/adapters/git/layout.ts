@@ -18,29 +18,21 @@ const folder = (path:string) => plain(lstatSync(path,{throwIfNoEntry:false})?.is
 function head(dir:string) {
   plain(/^(?:ref: refs\/\S+|[0-9a-f]{40})\s*$/.test(small(join(dir,'HEAD'))))
 }
-const CORE = new Set(['repositoryformatversion','filemode','bare','logallrefupdates','symlinks','ignorecase','precomposeunicode'])
+// Git refuses a repository when it cannot read one of its settings. Only the settings that Git and the usual tools
+// write themselves are read here, in the form in which they write them. Everything else is for Git.
+const KEYS:Record<string,RegExp> = {
+  core:/^(?:repositoryformatversion = [01]|bare = false|(?:filemode|logallrefupdates|symlinks|ignorecase|precomposeunicode|longpaths) = (?:true|false)|autocrlf = (?:true|false|input)|hookspath = [^"\\#;]+)$/i,
+  user:/^(?:name|email) = [^"\\#;]+$/i,
+  remote:/^(?:url|pushurl|fetch|gh-resolved) = [^"\\#;]+$/i,
+  branch:/^(?:remote|merge|vscode-merge-base|gh-merge-base|github-pr-owner-number) = [^"\\#;]+$/i
+}
 function config(path:string) {
-  let section = ''
-  for (const raw of small(path).split('\n')) {
-    const line = raw.trim()
-    if (!line || line[0]==='#' || line[0]===';') continue
-    const header = /^\[([A-Za-z0-9.-]+)(?:\s+"(?:[^"\\]|\\.)*")?\]$/.exec(line)
-    if (header) {
-      section = header[1]!.toLowerCase()
-      plain(!/^(?:include|includeif|extensions)(?:\.|$)/.test(section))
-      continue
-    }
-    const pair = /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$/.exec(line)
-    plain(section && pair && !line.endsWith('\\'))
-    const key = pair[1]!.toLowerCase(), value = pair[2]
-    // Git refuses a repository with a value that it cannot read. Leave quotes, escapes and rare settings to it.
-    plain(!value || !/["\\]/.test(value))
-    if (section==='core') {
-      plain(key==='hookspath' ? value : CORE.has(key) && (key==='repositoryformatversion' || value==='true' || value==='false'))
-      if (key==='bare') plain(value==='false')
-      if (key==='repositoryformatversion') plain(value==='0' || value==='1')
-    }
-    if (section==='remote' || section.startsWith('remote.')) plain(key!=='promisor' && key!=='partialclonefilter')
+  let allowed:RegExp|undefined
+  for (const line of small(path).split(/\r?\n/)) {
+    if (!line) continue
+    const header = /^\[(?:(core|user)|(remote|branch) "[^"\\]+")\]$/.exec(line)
+    if (header) allowed = KEYS[header[1] ?? header[2]!]
+    else plain(line[0]==='\t' && allowed?.test(line.slice(1)))
   }
 }
 

@@ -392,8 +392,8 @@ type LiveGitFamily = {
   worktrees: Map<string, string>
 }
 
-function readGitCommon(dir: string): string | undefined {
-  const plain = gitLayout(dir)
+function readGitCommon(dir: string, all: Binding[]): string | undefined {
+  const plain = knownLayout(dir, all)
   if (plain) return plain.common
   const out = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], true)
   if (!out) return undefined
@@ -406,9 +406,9 @@ function readGitCommon(dir: string): string | undefined {
   }
 }
 
-function inspectGitFamilyReadOnly(root: string): LiveGitFamily | undefined {
+function inspectGitFamilyReadOnly(root: string, all: Binding[]): LiveGitFamily | undefined {
   if (!hasGit(root)) return undefined
-  const shared = readGitCommon(root)
+  const shared = readGitCommon(root, all)
   if (!shared) return undefined
   let family: string
   try {
@@ -416,7 +416,7 @@ function inspectGitFamilyReadOnly(root: string): LiveGitFamily | undefined {
   } catch {
     return undefined
   }
-  const plain = gitLayout(root)?.worktrees
+  const plain = knownLayout(root, all)?.worktrees
   const listed = plain?.some(wt => same(wt, root)) ? plain : git(root, worktreeArgs, true).split('\0')
     .filter(line => line.startsWith('worktree ')).map(line => line.slice(9))
   const worktrees = new Map<string, string>()
@@ -490,7 +490,7 @@ export function listSiblingWorktrees(binding: Binding): SiblingWorktree[] {
   const pinnedProject = all.some(b => b.project_id === binding.project_id && Boolean(b.git)) || Boolean(binding.git)
   const result: SiblingWorktree[] = []
 
-  const liveGit = hasGit(binding.root) ? inspectGitFamilyReadOnly(binding.root) : undefined
+  const liveGit = hasGit(binding.root) ? inspectGitFamilyReadOnly(binding.root, all) : undefined
   if (liveGit) {
     const familyConflict = Boolean(binding.git && binding.git.family !== liveGit.family)
     for (const [wtKey, wtRoot] of liveGit.worktrees) {
@@ -498,7 +498,7 @@ export function listSiblingWorktrees(binding: Binding): SiblingWorktree[] {
       const exact = all.filter(b => normalizeAttributionPath(b.root) === wtKey)
       const currentExact = exact.filter(b => b.project_id === binding.project_id)
       const otherExact = exact.filter(b => b.project_id !== binding.project_id)
-      const wtShared = hasGit(wtRoot) ? readGitCommon(wtRoot) : undefined
+      const wtShared = hasGit(wtRoot) ? readGitCommon(wtRoot, all) : undefined
       if (familyConflict || !wtShared || !same(wtShared, liveGit.shared) ||
           otherExact.length > 0 || history.other_roots.has(wtKey) || history.other_relay_paths.has(wtKey) ||
           history.overlapping_paths.has(wtKey) || exact.length > 1) {
@@ -596,7 +596,7 @@ export function classifyPathAttribution(binding: Binding, rawPath: unknown): Pat
   const otherExact = exact.filter(b => b.project_id !== binding.project_id)
 
   const bindingHasGit = hasGit(binding.root)
-  const liveGit = bindingHasGit ? inspectGitFamilyReadOnly(binding.root) : undefined
+  const liveGit = bindingHasGit ? inspectGitFamilyReadOnly(binding.root, all) : undefined
 
   if (binding.git && (!liveGit || liveGit.family !== binding.git.family)) {
     return 'PROJECT_CONFLICT'
@@ -604,7 +604,7 @@ export function classifyPathAttribution(binding: Binding, rawPath: unknown): Pat
 
   if (liveGit) {
     if (liveGit.worktrees.has(key)) {
-      const wtShared = hasGit(canonical) ? readGitCommon(canonical) : undefined
+      const wtShared = hasGit(canonical) ? readGitCommon(canonical, all) : undefined
       if (!wtShared || !same(wtShared, liveGit.shared)) {
         return 'PROJECT_CONFLICT'
       }
@@ -640,7 +640,7 @@ export function classifyPathAttribution(binding: Binding, rawPath: unknown): Pat
             if (same(realpathSync.native(dotGit), liveGit.shared)) return 'PROJECT_CONFLICT'
           } catch { /* ignore */ }
         } else {
-          const candidateShared = readGitCommon(canonical)
+          const candidateShared = readGitCommon(canonical, all)
           if (candidateShared && same(candidateShared, liveGit.shared)) {
             return 'PROJECT_CONFLICT'
           }

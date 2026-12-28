@@ -52,7 +52,10 @@ class Schema {
   default(value:unknown) { return new Schema(v=>v===undefined ? structuredClone(value) : this.read(v),{inner:this,absent:true}) }
   transform(change:(value:any)=>unknown) { return new Schema(v=>{ const out=this.read(v); return out===BAD ? BAD : change(out) },{absent:this.absent}) }
   pipe(next:Schema) { return new Schema(v=>{ const out=this.read(v); return out===BAD ? BAD : next.read(out) },{absent:this.absent}) }
-  extend(more:Record<string,Schema>) { return object({...this.extra.shape,...more},this.extra.strict) }
+  extend(more:Record<string,Schema>) {
+    if (this.checks.length) throw new Error('extend would drop a check')
+    return object({...this.extra.shape,...more},this.extra.strict)
+  }
 }
 
 // Text is measured in characters, not in UTF-16 units.
@@ -130,7 +133,8 @@ const impl = {
   },{absent:choices.some(choice=>choice.absent)}),
   iso:{datetime}
 }
-export const z = impl as unknown as typeof zod
+// Only the forms above exist, so a new one fails in the type check and not at run time.
+export const z = impl as unknown as Pick<typeof zod,Exclude<keyof typeof impl,'iso'>> & {iso:Pick<typeof zod.iso,'datetime'>}
 export declare namespace z {
   type infer<T> = zod.infer<T>
   type input<T> = zod.input<T>

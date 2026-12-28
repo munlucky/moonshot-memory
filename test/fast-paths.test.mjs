@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import childProcess, { execFileSync, spawnSync } from 'node:child_process'
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z as real } from 'zod'
-import { bind } from '../dist/store/bindings.js'
+import { bind, forServer } from '../dist/store/bindings.js'
+import { cardBlock, saveCards } from '../dist/store/work-card.js'
 import { withProject } from '../dist/store/project.js'
 import { check } from '../dist/domain/check.js'
 import { close, handoff, resume } from '../dist/domain/handoffs.js'
@@ -96,15 +97,64 @@ test('a damaged record found on the way gives the same result as a comparison be
   assert.deepEqual(search('oldtopic'), [])
 })
 
-test('a repository that Git refuses to open is not read from its files', t => {
+test('a registered repository that Git refuses to open is refused here too', t => {
   const root = join(home(t), 'work')
   mkdirSync(root)
   execFileSync('git', ['-C', root, 'init', '-q'])
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://example.invalid/r.git'])
+  execFileSync('git', ['-C', root, 'config', 'user.name', '홍 길동'])
   assert.ok(gitLayout(root))
+  const b = bind(root)
   const file = join(root, '.git', 'config'), text = readFileSync(file, 'utf8')
   for (const extra of ['[a]\n\tx = "abc\n', '[core]\n\tignorecase = maybe\n', '[core]\n\tworktree = ../x\n', '[extensions]\n\tworktreeConfig = true\n', '[include]\n\tpath = x\n']) {
     writeFileSync(file, text + extra)
     assert.equal(gitLayout(root), undefined, extra)
+  }
+  // Values that only Git can judge, and white space that only JavaScript trims.
+  for (const extra of ['[advice]\n\tdetachedHead = invalid\n', '[user]\n\u00a0name = x\n', '[user]\n\tname\n']) {
+    writeFileSync(file, text + extra)
+    assert.notEqual(spawnSync('git', ['-C', root, 'rev-parse', '--show-toplevel']).status, 0, extra)
+    assert.throws(() => forServer(b.binding_id), { code: 'UNBOUND' }, extra)
+  }
+  writeFileSync(file, text)
+  assert.equal(forServer(b.binding_id).project_id, b.project_id)
+})
+
+test('work cards are placed against one commit, also when the branch changes meanwhile', async t => {
+  const root = join(home(t), 'work'), real = childProcess.execFile
+  mkdirSync(root)
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=f', '-c', 'user.email=f@example.invalid', ...args], { stdio: 'pipe' }).toString().trim()
+  git('init', '-qb', 'main')
+  git('commit', '--allow-empty', '-qm', 'init')
+  const b = bind(root), cards = []
+  for (const branch of ['A', 'B']) {
+    git('switch', '-qc', branch, 'main')
+    git('commit', '--allow-empty', '-qm', branch + '1')
+    cards.push({ session_key: branch, host: 'codex', at: new Date(Date.now() - cards.length * 1000).toISOString(), head: git('rev-parse', 'HEAD'),
+      branch, goal: 'goal ' + branch, next: ['next ' + branch], dead_ends: [], decided: [], done: [] })
+    git('commit', '--allow-empty', '-qm', branch + '2')
+  }
+  git('switch', '-q', 'A')
+  saveCards(b, { cards, read: [], made: [] })
+  let calls = 0
+  childProcess.execFile = (...args) => {
+    const done = args.pop()
+    calls++
+    return real(...args, (...result) => {
+      // The first answer names a commit of A. From here on HEAD is on B.
+      if (git('branch', '--show-current') === 'A') git('switch', '-q', 'B')
+      done(...result)
+    })
+  }
+  syncBuiltinESMExports()
+  try {
+    const text = await cardBlock(b, root, 2600)
+    assert.match(text, /Next: next A/)
+    assert.doesNotMatch(text, /Next: next B/)
+    assert.equal(calls, 3)
+  } finally {
+    childProcess.execFile = real
+    syncBuiltinESMExports()
   }
 })
 

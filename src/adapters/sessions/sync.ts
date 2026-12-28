@@ -124,7 +124,8 @@ function statMark(path:string):string {
 // A replaced directory has another identity. A pointer file keeps its content mark.
 function gitMark(path:string):string {
   const stat=lstatSync(path,{bigint:true,throwIfNoEntry:false})
-  return stat?.isDirectory() ? `D:${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : statMark(path)
+  // Some file systems do not keep the time of creation. There the older mark stays.
+  return stat?.isDirectory() && stat.birthtimeNs ? `D:${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : statMark(path)
 }
 
 // The same file with more in it. A host appends to a session while it is open.

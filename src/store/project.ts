@@ -643,30 +643,6 @@ export function withReadOnlyProject<T>(
   }
 }
 
-export function withProjectFast<T>(binding: Binding, ids: Iterable<string> | undefined, action: (p: Project) => T,
-  trace?: import('../diagnostics/timing.js').Timing, busyTimeoutMs = 2000): T {
-  let project: Project | undefined
-  try {
-    const open = () => new Project(binding)
-    const opened = project = trace ? trace.measure('open', open) : open()
-    const sync = () => ids !== undefined ? opened.syncFast(ids, busyTimeoutMs) : opened.sync(false, busyTimeoutMs)
-    if (trace) trace.measure('reconcile', sync)
-    else sync()
-    const result = trace ? trace.measure('service', () => action(opened)) : action(opened)
-    const commit = () => opened.commit()
-    if (trace) trace.measure('commit', commit)
-    else commit()
-    return result
-  } catch (error) {
-    if (project?.published) throw new Fault('INDEX_PENDING', 4, project.published)
-    if (error instanceof Fault) throw error
-    if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
-    throw new Fault('STORE_ERROR', 4)
-  } finally {
-    project?.db.close()
-  }
-}
-
 export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild: Rescan = false,
   trace?: import('../diagnostics/timing.js').Timing, busyTimeoutMs = 2000): T {
   let project: Project | undefined
