@@ -105,11 +105,19 @@ const texts = (r:RecordV1) => [r.task_id,r.summary,...(r.kind==='wiki' ? [r.body
 // runs, settings and the index stay on this computer.
 function wanted(p:Project) {
   const keep = new Map<string,{path:string,bytes:Buffer}>()
-  let held = 0
+  // Values were replaced when it was stored. An old record may still hold one that is found today.
+  const unsafe = new Set([...p.entries.values()].filter(({record:r})=>texts(r).some(hasValue)).map(({record:r})=>r.id)), hidden = new Set(unsafe)
+  // Without the record that replaced it, an old rule would hold again and a finished step would look open.
+  const next = new Map<string,string[]>()
+  for (const {record:r} of p.entries.values()) for (const ref of r.refs)
+    if (ref.relation==='previous' || ref.relation==='supersedes') next.set(ref.dst,[...(next.get(ref.dst) ?? []),r.id])
+  for (let size=-1; size!==hidden.size;) {
+    size = hidden.size
+    for (const [id,later] of next) if (later.every(x=>hidden.has(x))) hidden.add(id)
+  }
+  const held = [...unsafe].filter(id=>['wiki','handoff','closure'].includes(p.lookup(id)!.record.kind)).length
   const add = (r:RecordV1|undefined) => {
-    if (!r || keep.has(r.id)) return
-    // Values were replaced when it was stored. An old record may still hold one that is found today.
-    if (texts(r).some(hasValue)) { held++; return }
+    if (!r || keep.has(r.id) || hidden.has(r.id)) return
     const path = folders[r.kind]+'/'+r.id+extension(folders[r.kind]), bytes = readFileSync(join(p.root,path))
     requireThat(hash(bytes)===p.lookup(r.id)!.digest,'BUSY',4)
     keep.set(r.id,{path,bytes})
@@ -136,6 +144,7 @@ const RECORD = /^(evidence|handoffs|closures|notes|wiki)\/([0-9a-f-]{36})\.(?:js
 type Report = {project_id:string, root?:string, status:string, received:number, sent:number, deleted:number, held:number}
 
 function exchange(b:Binding, device:string, tree:Map<string,string>, changes:Changes) {
+  const alone = ![...tree.keys()].some(p=>p.startsWith('devices/') && p!=='devices/'+device)
   const report: Report = {project_id:b.project_id,...(b.project_id!==PERSONAL_ID && {root:b.root}),status:'synced',received:0,sent:0,deleted:0,held:0}
   const top = 'projects/'+b.project_id+'/', dir = join(home(),'projects',b.project_id)
   const remote = new Map<string,{path:string,blob:string}>(), dead = new Map<string,string>(), cards: string[] = []
@@ -205,8 +214,9 @@ function exchange(b:Binding, device:string, tree:Map<string,string>, changes:Cha
     if (remote.has(id)) report.sent++
     put('deleted/'+id,Buffer.from(at+'\n'))
   }
-  // Proposals and checks go when nothing points to them any more, everything else only with its deletion.
-  for (const [id,{path}] of remote) if (!keep.has(id) && (dead.has(id) || mine.has(id) || /^(?:notes|evidence)\//.test(path) && (known.has(id) || !held && !report.held)))
+  // Proposals and checks go when nothing points to them any more, everything else only with its deletion. What is held back
+  // here is still sent by a computer that has a copy, so it is taken out only while there is no other one.
+  for (const [id,{path}] of remote) if (!keep.has(id) && (dead.has(id) || mine.has(id) || alone && known.has(id) || /^(?:notes|evidence)\//.test(path) && (known.has(id) || !held && !report.held)))
     changes.set(top+'records/'+path,undefined)
 
   const now = Date.now(), recent = (c:Card) => now-Date.parse(c.at)<=RECENT_MS

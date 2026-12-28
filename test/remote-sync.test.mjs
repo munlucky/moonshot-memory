@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { item } from './auto-setup.mjs'
 import { checkPrivate, checkUrl, connectRemote, remoteStatus, syncRemote } from '../dist/adapters/git/auto-remote.js'
-import { base, handoffDigest, requestId } from '../dist/domain/records.js'
+import { base, handoffDigest, requestId, reviewDigest } from '../dist/domain/records.js'
 import { handoff, openWork, resume } from '../dist/domain/handoffs.js'
 import { approve, pendingReviews, propose, review } from '../dist/domain/knowledge.js'
 import { currentRules } from '../dist/retrieval/standing-rules.js'
@@ -275,4 +275,35 @@ test('connect refuses the wrong places, and nothing happens without it',t=>{
   assert.equal(JSON.parse(cli('off').stdout).status,'off')
   assert.deepEqual(JSON.parse(cli('sync').stdout),{ran:false,reason:'off'})
   assert.equal(cli('connect').status,2)
+})
+
+test('what a held record replaced is held too, so nothing old comes back',t=>{
+  const {url,pc,bare} = world(t), a = pc('A'), b = pc('B')
+  const first = a.on(()=>bind(a.root)), value = 'password: Zx9!kfow22Lq'
+  const h1 = a.on(()=>save(first,'h1'))
+  const old = a.on(()=>rule(first,'r1','Use port 3000.'))
+  a.on(()=>rule(first,'keep','Answer briefly.'))
+  assert.equal(a.on(()=>connectRemote(url,false)).projects[0].sent,5)
+  // Both were stored by a release that did not find the value yet.
+  a.on(()=>withProject(first,p=>{
+    const parent = p.lookup(h1), raw = {...base(first.project_id,'T',value),kind:'handoff',request_id:'raw',progress:value,next_action:'n',failed_attempts:[],
+      refs:[{relation:'previous',dst:h1,expected_digest:parent.digest}],id:requestId(first.project_id,'memory_handoff','raw')}
+    p.save({...raw,input_digest:handoffDigest(raw)})
+    const proposal = p.lookup(p.lookup(old).record.refs[0].dst), body = 'Use '+value
+    const refs = [{relation:'proposal',dst:proposal.record.id,expected_digest:proposal.digest},{relation:'supersedes',dst:old,expected_digest:p.lookup(old).digest}]
+    p.save({...base(first.project_id,'R',body),kind:'wiki',type:'correction',title:body,body,refs,basis:'user_statement',
+      verified:[{by:'user',at:new Date().toISOString()}],review_digest:reviewDigest(refs,body)})
+  }))
+  a.on(()=>save(first,'h3',{previous_id:requestId(first.project_id,'memory_handoff','raw')}))
+  assert.equal(a.on(syncRemote).projects[0].held,2)
+  assert.doesNotMatch(files(bare).join('\n'),new RegExp(h1+'|'+old))
+  b.on(()=>connectRemote(url,false))
+  const second = b.on(()=>bind(b.root))
+  b.on(syncRemote)
+  assert.deepEqual(b.on(()=>rules(second)),['Answer briefly.'])
+  const work = b.on(()=>withQuery(second,p=>resume(p,{})))
+  assert.deepEqual([work.status,work.handoffs[0].next_action],['ready','다음 h3'])
+  const tip = bare('rev-parse','moonmem-sync')
+  a.on(syncRemote); b.on(syncRemote)
+  assert.equal(bare('rev-parse','moonmem-sync'),tip)
 })
