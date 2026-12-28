@@ -26,6 +26,14 @@ const queries = new Map<string, (p:RecallView,data:unknown) => Record<string,unk
   ['memory_read',read], ['memory_recall',recall]
 ])
 
+// Use the same restricted shape for the advertised tool and the standalone validator.
+export function qwenQuerySchema(t: Tool) {
+  if (!queries.has(t.name)) return
+  const {required,properties} = t.inputSchema
+  return {type:'object' as const,required,additionalProperties:false,
+    properties:Object.fromEntries(required!.map(key => [key,properties![key]]))}
+}
+
 // Codex loses the argument names of a tool whose input schema has a top-level
 // allOf, and then guesses them. List the plain shape and say the condition in
 // words. The service still validates every call against the full contract.
@@ -107,13 +115,11 @@ export async function serve(args: string[], observe?: Observer) {
   const tools: Tool[] = []
   for (const t of catalog) {
     outputs.set(t.name,later(t.outputSchema))
-    if (!qwen || !queries.has(t.name)) {
+    const inputSchema = qwen && qwenQuerySchema(t)
+    if (!inputSchema) {
       tools.push(advertised(t))
       continue
     }
-    const {required,properties} = t.inputSchema
-    const inputSchema = {type:'object',required,additionalProperties:false,
-      properties:Object.fromEntries(required.map((key:string) => [key,properties[key]]))}
     inputs.set(t.name,later(inputSchema))
     const description = t.name === 'memory_resume'
       ? 'For the current next action, start here with empty arguments. Use an open handoff or report the next step unknown. When it lists several tasks, read one with the shell command: moonmem resume --task ID. For past decisions use memory_recall. Relay snapshots are historical. Never control Relay from memory.'

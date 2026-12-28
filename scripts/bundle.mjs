@@ -1,5 +1,31 @@
 import { build } from 'esbuild'
 import { readFileSync } from 'node:fs'
+import { Ajv2020 } from 'ajv/dist/2020.js'
+import standaloneCode from 'ajv/dist/standalone/index.js'
+import { ajvOptions } from '../dist/domain/json-schema.js'
+import { catalog } from '../dist/domain/records.js'
+import { episodeTool, qwenEpisodeTool } from '../dist/adapters/mcp/episode.js'
+import { qwenQuerySchema } from '../dist/adapters/mcp/server.js'
+
+// Key by the complete schema so a changed catalog never uses a stale validator.
+const ajv = new Ajv2020({...ajvOptions,code:{source:true}})
+const validators = {}
+for (const tool of [...catalog,episodeTool,qwenEpisodeTool]) {
+  for (const schema of [tool.inputSchema,tool.outputSchema,qwenQuerySchema(tool)]) {
+    if (!schema) continue
+    const key = JSON.stringify(schema)
+    if (Object.hasOwn(validators,key)) continue
+    const id = 'schema' + Object.keys(validators).length
+    ajv.addSchema(schema,id)
+    validators[key] = id
+  }
+}
+// Ajv emits CommonJS. Ship the validators and their runtime helpers as one package ESM file.
+await build({
+  stdin:{contents:standaloneCode(ajv,validators),sourcefile:'validators.cjs',resolveDir:process.cwd()},
+  outfile:'dist/domain/validators.js',
+  bundle:true, platform:'node', target:'node24', format:'esm', minify:true
+})
 
 // Keep entry points at dist/cli depth for package.json and docs/sot URLs.
 // Make literal lazy dependencies visible to esbuild without eagerly calling them.
@@ -17,12 +43,12 @@ const lazy = {
 }
 const result = await build({
   metafile:true,
-  entryPoints:['dist/cli/serve.js','dist/cli/start.js','dist/cli/prepare.js'], outdir:'dist/cli', allowOverwrite:true,
+  entryPoints:['dist/cli/serve.js','dist/cli/start.js','dist/cli/prepare.js','dist/cli/app.js'], outdir:'dist/cli', allowOverwrite:true,
   bundle:true, platform:'node', target:'node24', format:'esm', minify:true,
-  plugins:[lazy],
+  external:['@babel/parser'], plugins:[lazy],
   banner:{js:"import {createRequire as __cr} from 'node:module';const require=__cr(import.meta.url);"}
 })
 
-for (const path of ['dist/store/episodes.js','node_modules/ajv/dist/2020.js']) {
+for (const path of ['dist/store/episodes.js']) {
   if (!result.metafile.inputs[path]) throw Error('Missing lazy dependency: '+path)
 }

@@ -5,7 +5,7 @@ import { z } from '../domain/z.js'
 import { errorKind, Fault, hash, requireThat, uuid } from '../domain/records.js'
 import { cursor, host, key, parserContext, segmentKey, stored, task, type SessionEvent } from '../domain/session.js'
 import { replaceFile, stage } from './files.js'
-import { isSqliteBusy, Project, sessionDDL } from './project.js'
+import { identityOf, isSqliteBusy, Project, sessionDDL } from './project.js'
 import type { Binding } from './bindings.js'
 
 const maxBytes=256*1024
@@ -34,15 +34,23 @@ export function valid(value:unknown):asserts value {
   requireThat(value,'RECOVERY_REQUIRED',4)
 }
 // Many short reads in a row may keep one connection open. Each still has a transaction of its own, so it sees the latest commit.
-export type Kept={reader?:Project}
+export type Kept={reader?:Project,file?:string}
 export function release(kept:Kept) {
   kept.reader?.close()
   kept.reader=undefined
+  kept.file=undefined
 }
 export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,busyTimeoutMs=2000,kept?:Kept):T {
   let p:Project|undefined, step='open'
   try {
+    if (kept) {
+      valid(!write)
+      if (kept.reader && (kept.reader.binding!==binding || !kept.file ||
+          identityOf(join(kept.reader.root,'index.sqlite'))!==kept.file)) release(kept)
+      kept.reader?.checkFolders()
+    }
     p=kept?.reader ?? new Project(binding,!write)
+    if (kept && !kept.reader) kept.file=identityOf(join(p.root,'index.sqlite'))
     if (kept) kept.reader=undefined
     step='begin'
     if (write) {

@@ -4,7 +4,7 @@ import { Fault, hash, requireThat } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
 import type { Project } from '../../store/project.js'
 import { fingerprint } from '../../store/recall-catalog.js'
-import { state, transaction, type State } from '../../store/session-index.js'
+import { state, transaction, type Kept, type State } from '../../store/session-index.js'
 import { storeSession } from '../../store/sessions.js'
 import { readCompletedPrefix } from './completed-prefix.js'
 import type { ValidatedSource } from './read.js'
@@ -23,8 +23,8 @@ export function checkSyncReplay(base:State|undefined,batch:Prefix['batch']) {
   }
 }
 
-function candidate(saved:SyncState,host:Host,path:string) {
-  const matches=discoverEntries(saved.entries).filter(item=>item.path===path)
+function candidate(saved:SyncState,host:Host,path:string,discovered?:boolean) {
+  const matches=discoverEntries(saved.entries,discovered?path:undefined).filter(item=>item.path===path)
   requireThat(matches.length===1,'OUT_OF_SCOPE',3)
   const item=matches[0]!
   requireThat(!item.reason,item.reason,3)
@@ -67,19 +67,19 @@ function verifyCursor(path:string,result:Prefix,base?:Pick<State,'cursor'|'next'
 }
 
 export async function prepareCheckpoint(binding:Binding,host:Host,path:string,saved:SyncState,active:()=>void,
-  opts:{busyTimeoutMs?:number,onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>}) {
-  const item=candidate(saved,host,path)
+  opts:{cycle?:{kept:Kept},busyTimeoutMs?:number,onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>}) {
+  const item=candidate(saved,host,path,!!opts.cycle)
   const prior=saved.files[item.file_key]
   const guard=()=>{
     active()
     result.recheckRoot?.()
-    const live=candidate(saved,host,path)
+    const live=candidate(saved,host,path,!!opts.cycle)
     requireThat(live.file_key===item.file_key && live.source===item.source && live.mark===item.mark,
       'SOURCE_CHANGED',3)
   }
   const checkExcluded=(key:string)=>transaction(binding,false,p=>{
     requireThat(!state(p,key)?.excluded,'EXCLUDED',3)
-  },opts.busyTimeoutMs)
+  },opts.busyTimeoutMs,opts.cycle?.kept)
   if (prior?.session_key) checkExcluded(prior.session_key)
   active()
   const result=await readCompletedPrefix(binding,host,path,opts.onRead,opts.validated,opts.accepted)

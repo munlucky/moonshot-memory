@@ -1,6 +1,6 @@
 import { EXTRACT, missingExtraction } from '../store/extraction-source.js'
 import { localKey, hostEventKey } from './session.js'
-import { compare } from './check.js'
+import { compare, statusComparator } from './check.js'
 import { safeText } from './screen.js'
 import { heads } from './handoffs.js'
 import { episodeId, noteRequest, readLinks, type Part } from '../store/session-links.js'
@@ -10,7 +10,7 @@ import {
 } from '../store/rejected.js'
 import { Fault, metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
   type Note, type Wiki } from './records.js'
-import type { Project } from '../store/project.js'
+import type { Entry, Project } from '../store/project.js'
 
 const tool = 'memory_propose'
 const validate = validator<Context & {
@@ -191,11 +191,11 @@ function provenance(p:Project,note:Note) {
 }
 
 type Group = { notes:Note[], activeNotes:Note[], wiki?:Wiki, rejected:boolean }
-function groups(p:Project,task?:string) {
+function groups(p:Project,task?:string,entries:Iterable<Entry> = p.entries.values()) {
   const rejectedIds=loadRejectedIds(p.root,p.binding.project_id)
   const approved=new Map<string,Wiki>()
   const notes:Note[]=[]
-  for (const {record:r} of p.entries.values()) {
+  for (const {record:r} of entries) {
     if (task!==undefined && r.task_id!==task) continue
     if (r.kind==='note') notes.push(r)
     if (r.kind==='wiki') {
@@ -394,7 +394,8 @@ export function pendingIds(p:Project,task_id?:string) {
 }
 
 export function pendingReviews(p:Project,environment?:string) {
-  const {pending}=groups(p)
+  const entries=p.reviewEntries()
+  const {pending}=groups(p,undefined,entries)
   const copies=new Map<string,Map<string,string[]>>()
   for (const {activeNotes:[n]} of pending) {
     if (!n) continue
@@ -403,7 +404,7 @@ export function pendingReviews(p:Project,environment?:string) {
     copies.set(n.task_id,claims)
   }
   if (copies.size) {
-    for (const {record:r} of p.entries.values()) {
+    for (const {record:r} of entries) {
       if (r.kind!=='wiki' || p.superseded.has(r.id)) continue
       const ids=copies.get(r.task_id)?.get(normalizeClaim(r.body))
       // Two IDs suffice to find one other than the correction target.
@@ -428,23 +429,30 @@ export function pendingReviews(p:Project,environment?:string) {
   return {project_id:p.binding.project_id,pending:items.map(i=>i.proposal_id),items}
 }
 
-export function projectStatus(p:Project,environment?:string) {
-  const {pending}=groups(p)
-  const records=[...p.entries.values()].map(e=>e.record)
-  const checks=records.filter(r=>r.kind==='evidence')
-  const comparisons:Record<string,number>={matched:0,changed:0,unknown:0}
-  for (const check of checks) {
-    const {comparison}=compare(check,p.binding.root,environment)
-    comparisons[comparison]=(comparisons[comparison]??0)+1
-  }
+// Summary and full status check the same index tables. Only full status needs watched files.
+export function statusOverview(p:Project) {
+  const candidates=pendingIds(p)
   const open_handoffs=heads(p).map(({id,task_id})=>({id,task_id}))
   const sessions=p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()
     ? p.db.prepare('SELECT count(DISTINCT session_key) sessions,count(*) events FROM session_events').get()
     : {sessions:0,events:0}
+  const episodes=p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes'").get()
+    ? p.db.prepare('SELECT count(*) n FROM episodes').get()!.n : 0
+  return {candidates,open_handoffs,sessions,episodes}
+}
+
+export function projectStatus(p:Project,environment?:string) {
+  const {candidates,open_handoffs,sessions,episodes}=statusOverview(p)
+  const records=[...p.entries.values()].map(e=>e.record)
+  const checks=records.filter(r=>r.kind==='evidence')
+  const comparisons:Record<string,number>={matched:0,changed:0,unknown:0}
+  const compareCheck=statusComparator(p.binding.root,environment)
+  for (const check of checks) {
+    const {comparison}=compareCheck(check)
+    comparisons[comparison]=(comparisons[comparison]??0)+1
+  }
   return {project_id:p.binding.project_id,binding_id:p.binding.binding_id,...sessions,
-    checks:checks.length,comparisons,pending:pending.length,open_handoffs,
-    episodes:p.db.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes'").get()
-      ? p.db.prepare('SELECT count(*) n FROM episodes').get()!.n : 0,
+    checks:checks.length,comparisons,pending:candidates.length,open_handoffs,episodes,
     approved:records.filter(r=>r.kind==='wiki' && !p.superseded.has(r.id)).length,
     superseded:p.superseded.size,diagnostics:p.diagnostics}
 }

@@ -522,7 +522,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           [...syncedSessionsBySource.values()].some(keys=>keys.has(sessionKey))
         let sessionState:ReturnType<typeof checkpoint>|undefined
         try {
-          sessionState=previewAdvanced ? undefined : checkpoint(binding,sessionKey,busyTimeoutMs)
+          sessionState=previewAdvanced ? undefined : checkpoint(binding,sessionKey,busyTimeoutMs,kept)
         } catch (error) {
           if (scheduled && error instanceof Fault && error.code==='BUSY') {
             cycleDeferred++
@@ -720,14 +720,14 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           requireThat(checkedBindings===statMark(join(home(),'bindings.json')),'SYNC_STATE_CHANGED',3)
         try { recheckRoot?.() } catch { throw new Fault('SYNC_STATE_CHANGED',3) }
       }
-      const writeOpts={busyTimeoutMs,beforeCommit:()=>hooks?.onStage?.('before_session_commit')}
+      const writeOpts={kept,busyTimeoutMs,beforeCommit:()=>hooks?.onStage?.('before_session_commit')}
       const terminalReason=!result.parser && sourceCategory==='claude_subagents' && decision.terminal
         ? TERMINAL_CONFIRMED_REASON
         : undefined
       try {
         const prefix=collectPrefix && (item.host==='codex'||item.host==='claude')
           ? await prepareCheckpoint(binding,item.host,item.path,saved,checkApproval,{
-              busyTimeoutMs,accepted,validated:'completedPosition' in result?result:undefined,
+              cycle:{kept},busyTimeoutMs,accepted,validated:'completedPosition' in result?result:undefined,
               onRead:bytes=>{readBytes+=bytes;hooks?.onFileRead?.(item.path,bytes)}
             })
           : undefined
@@ -736,11 +736,11 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
         const batch=prefix?.result.batch??result.batch
         if ((decision.canStore || prefix) && batch) {
           if (dryRun && prefix) {
-            prefix.checkBase(checkpoint(binding,result.session_key,busyTimeoutMs))
+            prefix.checkBase(checkpoint(binding,result.session_key,busyTimeoutMs,kept))
             prefix.guard()
           }
           const savedResult=dryRun
-            ? previewSession(binding,batch,dryRunOverlay)
+            ? previewSession(binding,batch,dryRunOverlay,kept)
             : storeSession(binding,batch,prefix?.parser??result.parser,prefix?.guard??checkApproval,
                 {...writeOpts,checkBase:base=>{
                   if (prefix) readBytes+=prefix.checkBase(base)
@@ -766,7 +766,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
             if (!dryRun) prefixChecks.push(prefix.checkCurrent)
             continue
           }
-          const confirmed=dryRun?undefined:checkpoint(binding,result.session_key,busyTimeoutMs)
+          const confirmed=dryRun?undefined:checkpoint(binding,result.session_key,busyTimeoutMs,kept)
           observedTerminalByFile.set(item.file_key,decision.terminal)
           nextFiles[item.file_key]=dryRun
             ? {file_key:item.file_key,host:item.host,source:sourceCategory,mark:result.mark,

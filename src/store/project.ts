@@ -148,7 +148,7 @@ type Rescan = boolean | 'verify'
 const IDLE_MS = 30_000
 const idle = new Map<string,{db:DatabaseSync, file:string}>()
 let keeping = false, timer: NodeJS.Timeout|undefined
-const identityOf = (path: string) => {
+export const identityOf = (path: string) => {
   const s = lstatSync(path,{bigint:true,throwIfNoEntry:false})
   return s?.isFile() ? s.dev+':'+s.ino : ''
 }
@@ -173,11 +173,7 @@ export class Project {
 
   constructor(readonly binding: Binding, readOnly = false) {
     this.root = join(home(), 'projects', binding.project_id)
-    for (const dir of [join(home(), 'projects'), this.root,
-      ...Object.values(folders).map(f => join(this.root, f))]) {
-      if (!readOnly && !existsSync(dir)) mkdirSync(dir, {recursive: true, mode: 0o700})
-      requireThat(lstatSync(dir).isDirectory(), 'INVALID_STORE', 4)
-    }
+    this.checkFolders(readOnly)
     const path = join(this.root, 'index.sqlite')
     if (existsSync(path)) requireThat(lstatSync(path).isFile(), 'INVALID_STORE', 4)
     this.key = (readOnly ? 'r' : 'w')+path
@@ -187,6 +183,14 @@ export class Project {
     else {
       kept?.db.close()
       this.db = new DatabaseSync(path,{readOnly})
+    }
+  }
+
+  checkFolders(readOnly = true) {
+    for (const dir of [join(home(), 'projects'), this.root,
+      ...Object.values(folders).map(f => join(this.root, f))]) {
+      if (!readOnly && !existsSync(dir)) mkdirSync(dir, {recursive: true, mode: 0o700})
+      requireThat(lstatSync(dir).isDirectory(), 'INVALID_STORE', 4)
     }
   }
 
@@ -357,6 +361,34 @@ export class Project {
 
   lookup(id: string) {
     return this.entries.get(id)
+  }
+
+  // Pending reviews need every proposal and wiki, including corrections from other tasks.
+  // Iterate the actual directories in scan order. Referenced evidence still goes through lookup.
+  reviewEntries(): Entry[] {
+    if (this.whole) return [...this.entries.values()]
+    const selected: Entry[] = []
+    for (const folder of [folders.note,folders.wiki]) {
+      const suffix = extension(folder)
+      for (const file of readdirSync(join(this.root,folder),{withFileTypes:true})) {
+        if (!file.name.endsWith(suffix)) continue
+        const entry = this.lookup(file.name.slice(0,-suffix.length))
+        if (this.whole || !file.isFile() || !entry || pathOf(entry.record)!==folder+'/'+file.name)
+          return [...this.entries.values()]
+        selected.push(entry)
+      }
+    }
+    // The directory marks cannot detect an index row whose ID was changed.
+    // Resolve missing references by walking the originals before computing a review digest.
+    for (const {record} of selected) if (record.kind==='note') {
+      if (record.refs.some(ref=>!this.lookup(ref.dst)) || this.whole) return [...this.entries.values()]
+    }
+    this.superseded.clear()
+    for (const {record} of selected) if (record.kind==='wiki') {
+      for (const ref of record.refs) if (ref.relation==='supersedes') this.superseded.add(ref.dst)
+    }
+    this.superseded.source = undefined
+    return selected
   }
 
   applyRecallDelta(removed: string[], reads: Entry[]) {

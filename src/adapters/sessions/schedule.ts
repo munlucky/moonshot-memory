@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { cliEntry } from '../../store/package-paths.js'
 import { join } from 'node:path'
 import { inputDigest, requireThat } from '../../domain/records.js'
 import { home, type Binding } from '../../store/bindings.js'
@@ -7,11 +7,10 @@ import { activeSync, loadSyncState, saveSyncState, verifyBinding } from './sync-
 
 type Operation='schedule'|'unschedule'
 function action(binding:Binding) {
-  const entry=fileURLToPath(new URL('../../cli/main.js',import.meta.url))
   return {
     name:'Moonmem-'+binding.binding_id,
     program:process.execPath,
-    args:'"'+entry+'" session sync scheduled '+binding.binding_id,
+    args:'"'+cliEntry+'" session sync scheduled '+binding.binding_id,
     cwd:binding.root,
     time:'00:00'
   }

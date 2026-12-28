@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from '../../domain/z.js'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, inside } from '../../store/bindings.js'
@@ -61,7 +61,17 @@ export function readManifest(manifest:string) {
   return {file,stat,raw,entries,manifestDigest:inputDigest('batch manifest',[raw,entries])}
 }
 
-export function discoverEntries(entries:ScopeEntry[]) {
+// After full discovery in this cycle, recheck only the path being checkpointed.
+// Overlapping scopes still require the full walk to reject duplicate candidates.
+export function discoverEntries(entries:ScopeEntry[], recheck?:string) {
+  if (recheck) {
+    const roots=entries.map(e=>resolve(e.root))
+    const disjoint=roots.every((root,i)=>roots.every((other,j)=>i===j ||
+      (relative(root,other)!=='' && !inside(root,other))))
+    const target=recheck
+    if (disjoint) entries=entries.filter(e=>!relative(e.root,target) || inside(e.root,target))
+    else recheck=undefined
+  }
   const blocked=agyScopeBlocks(entries)
   const candidates:Candidate[]=[]
   const seen=new Set<string>()
@@ -94,7 +104,14 @@ export function discoverEntries(entries:ScopeEntry[]) {
           return
         }
         const next=route?.remaining[0]
-        const names=readdirSync(path).sort()
+        // Re-read every directory on the way to the file, preserving exact spelling.
+        let names=readdirSync(path)
+        if (recheck && inside(path,recheck)) {
+          const child=relative(path,recheck).split(sep,1)[0]!
+          const key=process.platform==='win32'?child.toLowerCase():child
+          names=names.filter(n=>(process.platform==='win32'?n.toLowerCase():n)===key)
+        }
+        names.sort()
         for (const child of names) {
           if (host==='agy' && route && (next===null ? !uuid.safeParse(child).success : child!==next)) continue
           if (host==='agy' && !route && !entry.conversations &&

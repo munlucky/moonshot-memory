@@ -33,6 +33,17 @@ function revision(root: string, path: string) {
 }
 
 export function compare(check: Check | RelayCheck, root: string, environment?: string) {
+  return compareEvidence(check, root, environment)
+}
+
+// Share only file observations for one projectStatus call, never the verdict for a check.
+export function statusComparator(root: string, environment?: string) {
+  const observations = new Map<string, string>()
+  return (check: Check | RelayCheck) => compareEvidence(check, root, environment, observations)
+}
+
+function compareEvidence(check: Check | RelayCheck, root: string, environment?: string,
+  observations?: Map<string, string>) {
   if (check.source === 'relay') return {comparison:'unknown',reason:'감시 해시 미제공',
     run_id:check.run_id,attempt_id:check.attempt_id,slice_id:check.slice_id,phase:check.phase}
   let unknown = !check.watched.length
@@ -41,7 +52,11 @@ export function compare(check: Check | RelayCheck, root: string, environment?: s
     else if (environment !== check.environment_digest) return {comparison:'changed', reason:'환경 변경'}
   }
   for (const w of check.watched) {
-    const now = read(root, w.path)
+    let now = observations?.get(w.path)
+    if (now === undefined) {
+      now = read(root, w.path)
+      observations?.set(w.path, now)
+    }
     if (now === 'unknown') unknown = true
     else if (now !== w.sha256) return {comparison:'changed', reason:'감시 파일 변경 또는 삭제'}
   }

@@ -9,7 +9,12 @@ import { z as real } from 'zod'
 import { bind, forServer } from '../dist/store/bindings.js'
 import { cardBlock, saveCards } from '../dist/store/work-card.js'
 import { closeConnections, encode, keepConnections, withProject } from '../dist/store/project.js'
-import { base } from '../dist/domain/records.js'
+import { base, catalog } from '../dist/domain/records.js'
+import { Ajv2020 } from 'ajv/dist/2020.js'
+import { compile } from '../dist/domain/json-schema.js'
+import { pendingReviews, projectStatus, propose, review, reviewTask } from '../dist/domain/knowledge.js'
+import { release, transaction } from '../dist/store/session-index.js'
+import { discoverEntries } from '../dist/adapters/sessions/discover.js'
 import { check } from '../dist/domain/check.js'
 import { close, handoff, resume } from '../dist/domain/handoffs.js'
 import { recall } from '../dist/retrieval/query.js'
@@ -305,4 +310,129 @@ test('the small schema reader gives the results of zod for every form in use', (
     }
   }
   assert.ok(valid > 5000)
+})
+
+test('status shares a file read only for this snapshot and still compares each digest', t => {
+  const dir = home(t), root = join(dir, 'work'), file = join(root, 'watch.js')
+  mkdirSync(root)
+  const b = bind(root)
+  for (const body of ['before', 'after']) {
+    writeFileSync(file, body)
+    check(b, 'T', [file], [process.execPath, '-e', '0'])
+  }
+  const spy = t.mock.method(fs, 'readFileSync')
+  syncBuiltinESMExports()
+  try {
+    const status = () => withProject(b, p => projectStatus(p).comparisons)
+    assert.deepEqual(status(), {matched:1, changed:1, unknown:0})
+    assert.equal(spy.mock.calls.filter(c => c.arguments[0] === file).length, 1)
+    writeFileSync(file, 'new')
+    assert.deepEqual(status(), {matched:0, changed:2, unknown:0})
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('pending review opens referenced evidence, detail and task still use original records', t => {
+  const dir = home(t), root = join(dir, 'work')
+  mkdirSync(root)
+  const b = bind(root), store = join(dir,'home','projects',b.project_id)
+  const make = task => check(b, task, [], [process.execPath,'-e','0'], undefined, 'shared').evidence_id
+  const a = make('A'), other = make('B')
+  const {proposal_id:id} = withProject(b, p => propose(p, {
+    task_id:'A', request_id:'draft', kind:'decision', basis:'user_statement', claim:'shared', evidence_ids:[a]
+  }))
+  const list = p => pendingReviews(p)
+  const full = withProject(b, list, 'verify')
+  const paths = opened(t, store, () => assert.deepEqual(withProject(b, list), full))
+  assert.ok(paths.some(f => f.includes(a)))
+  assert.ok(!paths.some(f => f.includes(other)))
+
+  // A derived task identifier or search term cannot hide evidence from a review.
+  withProject(b, p => {
+    p.db.prepare('UPDATE docs SET task_id=? WHERE id=?').run('Z',a)
+    p.db.prepare('UPDATE search SET body=? WHERE rowid=(SELECT rid FROM docs WHERE id=?)').run('other passed 통과',other)
+  })
+  const detail = withProject(b, p => review(p,id))
+  assert.deepEqual(new Set(detail.related.map(r=>r.id)), new Set([a,other]))
+  assert.ok(withProject(b, p => reviewTask(p,'A')).events.some(e => e.id === a))
+
+  writeFileSync(join(store, 'evidence', a+'.json'), '{}')
+  const damaged = withProject(b, list)
+  assert.equal(damaged.items[0].evidence[0].unavailable, true)
+  assert.deepEqual(damaged, withProject(b, list, 'verify'))
+})
+
+test('checkpoint discovery revisits the approved path and rejects overlap or new links', t => {
+  const dir = home(t), root = join(dir,'logs'), sub = join(root,'day'), other = join(dir,'other')
+  for (const path of [root,sub,other]) mkdirSync(path)
+  bind(dir)
+  const entries = [{source:'codex',root},{source:'claude',root:other}]
+  const file = join(sub,'a.jsonl'), sibling = join(other,'b.jsonl')
+  writeFileSync(file,'{}\n')
+  writeFileSync(sibling,'{}\n')
+  const all = discoverEntries(entries)
+  assert.equal(all.length,2)
+  assert.deepEqual(discoverEntries(entries,file), all.filter(c=>c.path===file))
+  assert.throws(() => discoverEntries([...entries,{source:'codex',root:sub}],file), {code:'OVERLAPPING_SCOPE'})
+  fs.linkSync(file,join(dir,'second-link'))
+  assert.equal(discoverEntries(entries,file)[0].reason,'UNSAFE_SOURCE')
+  renameSync(sub,join(dir,'moved'))
+  assert.deepEqual(discoverEntries(entries,file),[])
+})
+
+test('the precompiled validators match Ajv and a modified schema is compiled on demand', () => {
+  const ajv = new Ajv2020({strict:false,ownProperties:true})
+  for (const tool of catalog) {
+    for (const schema of [tool.inputSchema,tool.outputSchema]) {
+      const actual = compile(schema), expected = ajv.compile(schema)
+      for (const input of [{},null,[],{query:'캐시'},{ids:['a']},{task_id:'T'},Object.create({query:'hello'})])
+        assert.equal(actual(input),expected(input),tool.name)
+    }
+  }
+  const schema = structuredClone(catalog.find(t=>t.name==='memory_recall').inputSchema)
+  schema.properties.query.const = 'allowed'
+  const changed = compile(schema)
+  assert.equal(changed({query:'allowed'}),true)
+  assert.equal(changed({query:'other'}),false)
+})
+
+test('pending review falls back to the original evidence when its catalog key is missing', t => {
+  const dir = home(t), root = join(dir,'work')
+  mkdirSync(root)
+  const b = bind(root)
+  const {evidence_id} = check(b,'A',[],[process.execPath,'-e','0'])
+  withProject(b, p=>propose(p,{task_id:'A',request_id:'case',kind:'decision',basis:'user_statement',
+    claim:'Use the existing check', evidence_ids:[evidence_id]}))
+  const expected = withProject(b,p=>pendingReviews(p),'verify')
+  withProject(b,p=>p.db.prepare("UPDATE docs SET id=? WHERE id=?").run('00000000-0000-4000-8000-000000000000',evidence_id))
+  const actual = withProject(b,p=>pendingReviews(p))
+  assert.equal(actual.items[0].digest,expected.items[0].digest)
+  assert.deepEqual(actual,expected)
+})
+
+test('summary reports a missing reference table like full status', t => {
+  const dir = home(t), root = join(dir,'work')
+  mkdirSync(root)
+  const b = bind(root)
+  withProject(b,p=>p.db.exec('DROP TABLE refs'))
+  for (const extra of [[],['--summary']]) {
+    const child=spawnSync(process.execPath,[join(process.cwd(),'dist/cli/main.js'),'status',...extra,'--json'],
+      {cwd:root,encoding:'utf8',env:{...process.env,MOONSHOT_MEMORY_BINDING:b.binding_id}})
+    assert.equal(child.status,4)
+    assert.equal(JSON.parse(child.stdout).code,'STORE_ERROR')
+  }
+})
+
+test('a reused session reader still checks the store before the next transaction', t => {
+  const dir = home(t), root = join(dir,'work')
+  mkdirSync(root)
+  const b = bind(root), kept = {}
+  withProject(b,()=>{})
+  try {
+    transaction(b,false,()=>{},0,kept)
+    renameSync(join(kept.reader.root,'wiki'),join(dir,'old-wiki'))
+    assert.throws(()=>transaction(b,false,()=>{},0,kept), {code:'RECOVERY_REQUIRED'})
+  } finally { release(kept) }
 })

@@ -6,7 +6,7 @@ import { z } from '../domain/z.js'
 import { Fault, inputDigest, requireThat, uuid } from '../domain/records.js'
 import { readSettled, replaceFile, stage, withFileLock } from './files.js'
 import { commitIds, git, probeGit } from '../adapters/git/checkout.js'
-import { gitLayout } from '../adapters/git/layout.js'
+import { gitLayout, type GitLayout } from '../adapters/git/layout.js'
 import { sharedProject } from './remote-config.js'
 
 export function home() {
@@ -55,8 +55,9 @@ function knownLayout(dir:string, all:Binding[]) {
 }
 
 // A copied .git pointer alone does not establish membership in a worktree family.
-function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', probe?:GitProbe) {
-  const layout=probe ? undefined : knownLayout(root,all)
+function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', checked?:GitProbe|GitLayout) {
+  const probe=Array.isArray(checked) ? checked : undefined
+  const layout=Array.isArray(checked) ? undefined : checked ?? knownLayout(root,all)
   const common=(dir:string,location?:string)=>{
     const plain=dir===root ? layout : knownLayout(dir,all)
     if (plain) return plain.common
@@ -151,7 +152,7 @@ export function adoptProject(from:string, to:string) {
   })
 }
 export const verifiedBinding = (binding:Binding) => verified(binding,load())
-function verified(binding:Binding,all:Binding[],probe?:GitProbe) {
+function verified(binding:Binding,all:Binding[],probe?:GitProbe|GitLayout) {
   requireThat(all.filter(b=>same(b.root,binding.root) || b.binding_id===binding.binding_id).length===1,'UNBOUND',3)
   if (hasGit(binding.root)) {
     gitFamily(binding.root,all,'UNBOUND',probe)
@@ -240,12 +241,21 @@ export async function forMcp(...args:Parameters<typeof selectServerBinding>) {
       hasGit(root) && !load().some(b=>same(b.root,root))) bindLinked(root)
   const {binding,all}=selectServerBinding(...args)
   if (!hasGit(binding.root)) return verified(binding,all)
-  const plain=knownLayout(binding.root,all)?.worktrees.some(path=>same(path,binding.root))
-  const probe:GitProbe|undefined=await (plain ? undefined : Promise.all([probeGit(binding.root,locationArgs),probeGit(binding.root,worktreeArgs)]))
-  // Re-read ownership after yielding. Never apply a probe to a replacement binding.
-  const live=selectServerBinding(...args)
-  requireThat(live.binding.root===binding.root && live.binding.binding_id===binding.binding_id &&
-    live.binding.project_id===binding.project_id,'UNBOUND',3)
+  const ownership=()=>{
+    const live=selectServerBinding(...args)
+    requireThat(live.binding.root===binding.root && live.binding.binding_id===binding.binding_id &&
+      live.binding.project_id===binding.project_id,'UNBOUND',3)
+    return live
+  }
+  // Check the layout once, after the ownership recheck. Use it only in this synchronous turn.
+  if (binding.git) {
+    await Promise.resolve()
+    const live=ownership()
+    const layout=knownLayout(binding.root,live.all)
+    if (layout?.worktrees.some(path=>same(path,binding.root))) return verified(live.binding,live.all,layout)
+  }
+  const probe=await Promise.all([probeGit(binding.root,locationArgs),probeGit(binding.root,worktreeArgs)])
+  const live=ownership()
   return verified(live.binding,live.all,probe)
 }
 export function inside(root: string, path: string) {

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,
   realpathSync,renameSync,writeFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { implementation } from '../../store/package-paths.js'
 import { join,relative,resolve } from 'node:path'
 import { hash,inputDigest,requireThat,uuid } from '../../domain/records.js'
 import { home,inside,type Binding } from '../../store/bindings.js'
@@ -31,7 +31,7 @@ export function git(root:string,...args:string[]) {
   return runGit(root,args)
 }
 
-export const implementation = fileURLToPath(new URL('../../../',import.meta.url))
+export { implementation }
 
 export function checkout(binding: Binding, path: string) {
   requireThat(path && existsSync(path) && lstatSync(path).isDirectory(),'INVALID_CHECKOUT',3)

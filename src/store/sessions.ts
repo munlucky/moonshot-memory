@@ -214,7 +214,7 @@ function initial(b:Selected,project_id:string):State {
     next:0,excluded:false,dirty:false}
 }
 
-function inspectPending(binding:Binding,b:Selected) {
+function inspectPending(binding:Binding,b:Selected,kept?:Kept) {
   const id=b.session_key
   const root=join(home(),'projects',binding.project_id)
   const inspect=(p?:Project)=>{
@@ -229,14 +229,14 @@ function inspectPending(binding:Binding,b:Selected) {
   }
   const indexed=existsSync(join(root,'index.sqlite'))
   valid(indexed || !hasUnindexedSessionFiles(root))
-  return indexed?transaction(binding,false,inspect):inspect()
+  return indexed?transaction(binding,false,inspect,undefined,kept):inspect()
 }
 
 export type PreviewOverlay = Map<string, {event_key:string,digest:string}[]>
 
-export function previewSession(binding:Binding,input:SessionBatch,overlay?:PreviewOverlay) {
+export function previewSession(binding:Binding,input:SessionBatch,overlay?:PreviewOverlay,kept?:Kept) {
   const b=selectEvents(binding.project_id,input)
-  const inspected=inspectPending(binding,b)
+  const inspected=inspectPending(binding,b,kept)
   if (inspected.excluded) return {status:'excluded' as const,session_key:b.session_key,added:0}
   const prior=overlay?.get(b.session_key)??[]
   const byKey=new Map(prior.map((item,seq)=>[item.event_key,{seq,digest:item.digest}]))
@@ -279,6 +279,7 @@ export function importSession(binding:Binding,input:SessionBatch,source:string,a
 }
 
 export type SessionWriteOptions={
+  kept?:Kept
   busyTimeoutMs?:number
   beforeCommit?:()=>void
   checkBase?:(base:State|undefined)=>void
@@ -294,7 +295,7 @@ type PreparedSessionWrite={
   evidenceChecks:Array<{id:string,digest:string}>
 }
 
-function precomputeSessionWrite(binding:Binding,b:Selected,batchDigest:string,busyTimeoutMs:number):PreparedSessionWrite|undefined {
+function precomputeSessionWrite(binding:Binding,b:Selected,batchDigest:string,busyTimeoutMs:number,kept?:Kept):PreparedSessionWrite|undefined {
   const id=b.session_key
   const root=join(home(),'projects',binding.project_id)
   const indexed=existsSync(join(root,'index.sqlite'))
@@ -335,7 +336,7 @@ function precomputeSessionWrite(binding:Binding,b:Selected,batchDigest:string,bu
   }
   let inspected:ReturnType<typeof inspect>
   try {
-    inspected=indexed?transaction(binding,false,inspect,busyTimeoutMs):inspect()
+    inspected=indexed?transaction(binding,false,inspect,busyTimeoutMs,kept):inspect()
   } catch (error) {
     if (error instanceof Fault && error.code==='BUSY') throw error
     return undefined
@@ -361,7 +362,7 @@ export function storeSession(binding:Binding,input:SessionBatch,parser?:ParserCo
   const id=b.session_key
   const batchDigest=inputDigest('session batch',b)
   const parsedParser=b.cursor.format==='jsonl' && parser ? parserContext.parse(parser) : undefined
-  const prepared=precomputeSessionWrite(binding,b,batchDigest,busyTimeoutMs)
+  const prepared=precomputeSessionWrite(binding,b,batchDigest,busyTimeoutMs,options?.kept)
   const root=join(home(),'projects',binding.project_id)
   let stagedDirty:string|undefined
   let stagedClean:string|undefined

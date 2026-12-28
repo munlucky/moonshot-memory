@@ -297,9 +297,9 @@ async function main() {
     const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
     const {buildHeldFingerprint,decideAlert,deliverAlert,loadAlertWatermark}=await import('../adapters/sessions/alert-watermark.js')
     const {report,state}=syncStatusSnapshot(binding)
-    const ro=await withSnapshot(binding,p=>({pending:knowledge().projectStatus(p,environment).pending,candidates:knowledge().pendingIds(p)}),trace)
-    const pending=ro.index_state==='ready'?ro.result.pending:ro.index_state==='empty'?0:null
-    const candidates=ro.index_state==='ready'?ro.result.candidates:[]
+    const ro=await withSnapshot(binding,p=>knowledge().statusOverview(p).candidates,trace)
+    const pending=ro.index_state==='ready'?ro.result.length:ro.index_state==='empty'?0:null
+    const candidates=ro.index_state==='ready'?ro.result:[]
     const summary=buildSyncSummary(report,ro.index_state,pending)
     const heldFp=buildHeldFingerprint(binding,state,candidates,report)
     if (cmd==='alert') {
