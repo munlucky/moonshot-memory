@@ -26,10 +26,36 @@ const file = () => join(home(), 'bindings.json')
 // Registration is the first write to a home. Leave no permanent lock file in its inventory.
 // Collisions only serialize a few unrelated registrations, and the temporary file count is bounded.
 const registryLock = () => join(tmpdir(),'moonmem-bindings-'+inputDigest('home',normalizeAttributionPath(home())).slice(0,2))
-function load() {
-  if (!existsSync(file())) return []
-  const result = bindings.safeParse(JSON.parse(readSettled(file())))
+function cloneBindings(list: readonly Binding[]): Binding[] {
+  return list.map(b => ({
+    ...b,
+    ...(b.git ? { git: { ...b.git } } : {}),
+    ...(b.relay ? { relay: b.relay.map(r => ({ ...r })) } : {})
+  }))
+}
+let cachedBindings: { path: string, raw: string, data: Binding[] } | undefined
+function load(): Binding[] {
+  const p = file()
+  if (!existsSync(p)) return []
+  const raw = readSettled(p)
+  if (cachedBindings && cachedBindings.path === p && cachedBindings.raw === raw) {
+    return cloneBindings(cachedBindings.data)
+  }
+  const result = bindings.safeParse(JSON.parse(raw))
   requireThat(result.success, 'CONFLICT', 3)
+  cachedBindings = { path: p, raw, data: result.data }
+  return cloneBindings(result.data)
+}
+function loadReadOnlyFast(): readonly Binding[] {
+  const p = file()
+  if (!existsSync(p)) return []
+  const raw = readSettled(p)
+  if (cachedBindings && cachedBindings.path === p && cachedBindings.raw === raw) {
+    return cachedBindings.data
+  }
+  const result = bindings.safeParse(JSON.parse(raw))
+  requireThat(result.success, 'CONFLICT', 3)
+  cachedBindings = { path: p, raw, data: result.data }
   return result.data
 }
 export const boundRoots = () => load().map(({root,binding_id})=>({root,binding_id}))
@@ -49,13 +75,13 @@ type GitProbe = [location:string, worktrees:string]
 
 // Git itself accepted this checkout when it was registered. While the same .git is still in place,
 // the files say what Git would say. Any other checkout, layout or refusal is decided by Git.
-function knownLayout(dir:string, all:Binding[]) {
+function knownLayout(dir:string, all:readonly Binding[]) {
   const b=all.find(b=>same(b.root,dir))
   try { return b?.git && identity(join(dir,'.git'))===b.git.checkout ? gitLayout(dir) : undefined } catch { return }
 }
 
 // A copied .git pointer alone does not establish membership in a worktree family.
-function gitFamily(root:string, all:Binding[], code:'CONFLICT'|'UNBOUND', checked?:GitProbe|GitLayout) {
+function gitFamily(root:string, all:readonly Binding[], code:'CONFLICT'|'UNBOUND', checked?:GitProbe|GitLayout) {
   const probe=Array.isArray(checked) ? checked : undefined
   const layout=Array.isArray(checked) ? undefined : checked ?? knownLayout(root,all)
   const common=(dir:string,location?:string)=>{
@@ -151,8 +177,8 @@ export function adoptProject(from:string, to:string) {
     return true
   })
 }
-export const verifiedBinding = (binding:Binding) => verified(binding,load())
-function verified(binding:Binding,all:Binding[],probe?:GitProbe|GitLayout) {
+export const verifiedBinding = (binding:Binding) => verified(binding,loadReadOnlyFast())
+function verified(binding:Binding,all:readonly Binding[],probe?:GitProbe|GitLayout) {
   requireThat(all.filter(b=>same(b.root,binding.root) || b.binding_id===binding.binding_id).length===1,'UNBOUND',3)
   if (hasGit(binding.root)) {
     gitFamily(binding.root,all,'UNBOUND',probe)
@@ -165,7 +191,7 @@ function bindLinked(root:string) {
   try { return bind(root,undefined,true) } catch { throw new Fault('UNBOUND',3) }
 }
 export function current(autoBind=false) {
-  const all = load()
+  const all = loadReadOnlyFast()
   let dir = realpathSync.native(process.cwd())
   for (;;) {
     const match = all.find(b => relative(b.root, dir) === '')
@@ -207,7 +233,7 @@ function selectServerBinding(explicit?: string, hostRoots?: string|string[],
     failed?.('binding_missing')
     throw new Fault('UNBOUND',3)
   }
-  const all=load()
+  const all=loadReadOnlyFast()
   // Resolve all roots against one snapshot before applying a pin. A pin must
   // never hide a second registration, even one whose Git identity has changed.
   let hostRoot = typeof hostRoots==='string' ? hostRoots : hostRoots?.[0]
@@ -238,7 +264,7 @@ export async function forMcp(...args:Parameters<typeof selectServerBinding>) {
   const [id,roots]=args
   const root=typeof roots==='string' ? roots : roots?.length===1 ? roots[0] : undefined
   if (root && id===undefined && !process.env.MOONSHOT_MEMORY_BINDING &&
-      hasGit(root) && !load().some(b=>same(b.root,root))) bindLinked(root)
+      hasGit(root) && !loadReadOnlyFast().some(b=>same(b.root,root))) bindLinked(root)
   const {binding,all}=selectServerBinding(...args)
   if (!hasGit(binding.root)) return verified(binding,all)
   const ownership=()=>{

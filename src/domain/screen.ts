@@ -89,28 +89,35 @@ function find(text:string) {
       if (value.length>=4 && !CODE.test(value) && ok(value,m[0])) add(label,'credential',m.index+m[0].lastIndexOf(m[1]!),value)
     }
   }
-  all(PEM,'pem','credential')
-  all(KEY,'key','credential')
-  all(BEARER,'key','credential',v=>!CODE.test(v))
-  all(URL_LOGIN,'password','credential',v=>!CODE.test(v))
-  for (const m of text.matchAll(QUOTED_PASSWORD)) if (!PLACEHOLDER.test(m[2]!)) add('password','credential',m.index+m[0].length-m[2]!.length,m[2]!)
-  // Without quotes a Korean ending cannot be told from the value, so it goes too.
-  for (const m of text.matchAll(PASSWORD)) {
-    const value = m[1]!.replace(/[.)\]}?]+$/,''), given = /[:=]/.test(m[0].slice(0,-m[1]!.length))
-    if (value.length>=4 && !code(m[1]!) && (given || /\d/.test(value)) && !LENGTH_RULE.test(value))
-      add('password','credential',m.index+m[0].length-m[1]!.length,value)
+  if (text.includes('-----BEGIN')) all(PEM,'pem','credential')
+  if (text.length>=14 && (text.includes('-') || text.includes('_') || text.includes('AKIA') || text.includes('AIza') || text.includes('eyJ'))) {
+    all(KEY,'key','credential')
   }
-  for (const m of text.matchAll(NAMED)) {
-    const value = named(text,m)
-    if (value.length>=2 && !code(value) && !policy(value) && !LENGTH_RULE.test(value)) add('password','credential',m.index+m[0].length-m[2]!.length,value)
+  if (text.length>=19 && /bearer/i.test(text)) all(BEARER,'key','credential',v=>!CODE.test(v))
+  if (text.includes('://') && text.includes('@')) all(URL_LOGIN,'password','credential',v=>!CODE.test(v))
+  if (/(?:password|passwd|passphrase|pwd|비밀번호|패스워드|비번|암호)/i.test(text)) {
+    for (const m of text.matchAll(QUOTED_PASSWORD)) if (!PLACEHOLDER.test(m[2]!)) add('password','credential',m.index+m[0].length-m[2]!.length,m[2]!)
+    // Without quotes a Korean ending cannot be told from the value, so it goes too.
+    for (const m of text.matchAll(PASSWORD)) {
+      const value = m[1]!.replace(/[.)\]}?]+$/,''), given = /[:=]/.test(m[0].slice(0,-m[1]!.length))
+      if (value.length>=4 && !code(m[1]!) && (given || /\d/.test(value)) && !LENGTH_RULE.test(value))
+        add('password','credential',m.index+m[0].length-m[1]!.length,value)
+    }
+    for (const m of text.matchAll(NAMED)) {
+      const value = named(text,m)
+      if (value.length>=2 && !code(value) && !policy(value) && !LENGTH_RULE.test(value)) add('password','credential',m.index+m[0].length-m[2]!.length,value)
+    }
   }
-  labelled(TOKEN,'key',v=>mixed(v) && !/^[\w-]+(?:[./][\w-]+)+$/.test(v))
-  all(RUN,'key','credential',random)
-  all(EMAIL,'email','personal')
-  all(RESIDENT,'id','personal')
-  all(CARD,'id','personal',v=>luhn(v))
-  all(PHONE,'phone','personal')
-  all(HOME,'home','personal')
+  if (text.length>=15 && /(?:secret|token|key|credential|토큰|인증키|시크릿)/i.test(text)) {
+    labelled(TOKEN,'key',v=>mixed(v) && !/^[\w-]+(?:[./][\w-]+)+$/.test(v))
+  }
+  if (text.length>=32) all(RUN,'key','credential',random)
+  if (text.includes('@')) all(EMAIL,'email','personal')
+  if (text.length>=14 && text.includes('-')) all(RESIDENT,'id','personal')
+  if (text.length>=15 && /\d/.test(text)) all(CARD,'id','personal',v=>luhn(v))
+  if (text.length>=10 && (text.includes('01') || text.includes('+82'))) all(PHONE,'phone','personal')
+  if (text.includes('/') || text.includes('\\')) all(HOME,'home','personal')
+  if (hits.length<=1) return hits
   const kept:Hit[] = []
   for (const hit of hits.sort((a,b)=>a.start-b.start || b.end-a.end)) if (!kept.length || hit.start>=kept.at(-1)!.end) kept.push(hit)
   return kept
@@ -151,6 +158,7 @@ export function screenParts(parts:string[]) {
   })
 }
 function replaceHits(text:string,hits:Hit[]) {
+  if (!hits.length) return {body:text,masks:[]}
   const korean = /[가-힣]/.test(text), seen = new Map<string,string>(), counts:Record<string,number> = {}
   let body = '', end = 0
   for (const {label,start,end:stop} of hits) {

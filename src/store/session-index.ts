@@ -110,13 +110,14 @@ export function save(p:Project,s:State,stagedTemp?:string) {
   replaceFile(stagedTemp ?? stage(path,payload),path)
 }
 
+const utf8 = new TextDecoder('utf8',{fatal:true})
 function decode(p:Project,id:string,segment:string,path:string,expected?:string) {
   const stat=lstatSync(path)
   valid(stat.isFile() && stat.nlink===1 && stat.size<=maxBytes)
   const bytes=readFileSync(path)
   const digest=hash(bytes)
   valid(!expected || digest===expected)
-  const text=new TextDecoder('utf8',{fatal:true}).decode(bytes)
+  const text=utf8.decode(bytes)
   valid(text.endsWith('\n'))
   let offset=0
   const rows=text.slice(0,-1).split('\n').map(line=>{
@@ -275,7 +276,7 @@ export function restore(p:Project,id:string) {
   const parts=segments(p,id).map(segment=>{
     const part=load(p,id,segment)
     const first=part.rows[0]!.event
-    return {segment,seq:first.seq,host:first.host,digest:part.digest}
+    return {segment,seq:first.seq,host:first.host,digest:part.digest,part}
   }).sort((a,b)=>a.seq-b.seq)
   valid(parts.length || old?.count===0)
   const s:State={schema_version:1,project_id:p.binding.project_id,session_key:id,host:old?.host??parts[0]!.host,
@@ -283,8 +284,8 @@ export function restore(p:Project,id:string) {
     parser:old?.parser,...(old?.boundaries?.length?{boundaries:old.boundaries}:{})}
   p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(id)
   let matched=!old?.count
-  for (const part of parts) {
-    index(p,s,load(p,id,part.segment,part.digest))
+  for (const item of parts) {
+    index(p,s,item.part)
     if (s.count===old?.count) matched=old.last_digest===s.last_digest
   }
   valid(matched)

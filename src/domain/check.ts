@@ -32,8 +32,8 @@ function revision(root: string, path: string) {
   }
 }
 
-export function compare(check: Check | RelayCheck, root: string, environment?: string) {
-  return compareEvidence(check, root, environment)
+export function compare(check: Check | RelayCheck, root: string, environment?: string, observations?: Map<string, string>) {
+  return compareEvidence(check, root, environment, observations)
 }
 
 // Share only file observations for one projectStatus call, never the verdict for a check.

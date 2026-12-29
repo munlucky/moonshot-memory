@@ -1,11 +1,37 @@
+import { DatabaseSync } from 'node:sqlite'
 import { missingExtraction } from '../store/extraction-source.js'
 import { hash, requireThat, sessionKey, validator, type Check, type RecordV1, type Wiki } from '../domain/records.js'
 import { ruleConflicts, supersededCopies } from './standing-rules.js'
 import { projectCurrent } from './current.js'
 import { expansion, supplement } from './korean.js'
-import { scopedSearch } from './scoped-search.js'
+import { scopedSearch, scopedSearchBoth } from './scoped-search.js'
 import { compare } from '../domain/check.js'
-import type { RecallView } from '../store/recall-index.js'
+import { cachedStmt, isIndexSealed } from '../store/index-seal.js'
+import type { BatchView, MarkRow, RecallView } from '../store/recall-index.js'
+
+type SealedWikiHit = {
+  id: string, task_id: string, recorded_at: string, review: string, summary: string,
+  refs: Array<{ dst: string, expected_digest: string | null }>
+}
+type SealedEvidenceInfo = {
+  id: string, task_id: string, recorded_at: string, digest: string,
+  summary?: string, observed: 'passed' | 'failed', env_digest: string | null, watched_json: string,
+  later?: { id: string, recorded_at: string, observed: 'passed' | 'failed' }
+}
+type PreparedSealedRecall = {
+  key: string
+  wikis: SealedWikiHit[]
+  evidences: SealedEvidenceInfo[]
+  evById: Map<string, SealedEvidenceInfo>
+}
+
+const precomputedPairs = new WeakMap<RecallView, { key: string, wiki: Array<{id:string}>, evidence: Array<{id:string}> }>()
+const preparedSealedRecall = new WeakMap<RecallView, PreparedSealedRecall>()
+function isViewSealed(p: RecallView): boolean {
+  if (!(p.db instanceof DatabaseSync)) return false
+  if (p.sealed !== undefined) return p.sealed && p.sealedDb === p.db
+  return isIndexSealed(p.db)
+}
 
 type Query = {query:string, task_id?:string, run_id?:string, limit?:number, include_superseded?:boolean}
 const query = validator<Query>('memory_recall')
@@ -27,11 +53,11 @@ function evidence(p:RecallView, ref:RecordV1['refs'][number], missing:Set<string
   return source.record
 }
 
-function inspector(p: RecallView, environment?:string, comparisons = new Map<string,ReturnType<typeof compare>>()) {
+function inspector(p: RecallView, environment?:string, comparisons = new Map<string,ReturnType<typeof compare>>(), observations = new Map<string,string>()) {
   function checked(record: Extract<RecordV1,{kind:'evidence'}>) {
     const prior = comparisons.get(record.id)
     if (prior) return prior
-    const result = compare(record,p.binding.root,environment)
+    const result = compare(record,p.binding.root,environment,observations)
     comparisons.set(record.id,result)
     return result
   }
@@ -59,20 +85,20 @@ function inspector(p: RecallView, environment?:string, comparisons = new Map<str
 }
 
 function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', mode:SearchMode,
-    missing:Set<string>, conflicts:Set<string>, scope?:CheckScope) {
+    missing:Set<string>, conflicts:Set<string>, scope?:CheckScope, precomputed?: Array<{id:string}>) {
   const title = input.query.normalize()
   if (!title.trim()) return []
   const terms = mode === 'literal' ? mode :
     title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
   const limit = input.limit ?? 3
-  const lexical = scopedSearch(p.db,kind,input,title,terms)
+  const lexical = precomputed ?? scopedSearch(p.db,kind,input,title,terms,isViewSealed(p))
   if (kind==='evidence' && !scope && mode==='lexical' && !lexical.length) {
     // Do not turn a missing subject (e.g. "payment failure") into unrelated failures.
     const outcome = /^(failures?|success(?:es)?)(?:\s+reasons?)?[?.!]?$/i.exec(title.trim())
     if (outcome) {
       const status = /^f/i.test(outcome[1]!) ? 'failed' : 'passed'
       const matches:Check[] = []
-      for (const row of scopedSearch(p.db,kind,input,status,['"'+status+'"'])) {
+      for (const row of scopedSearch(p.db,kind,input,status,['"'+status+'"'],isViewSealed(p))) {
         // A matching title or topic alone does not establish an outcome.
         const r = p.lookup(row.id)?.record
         if (r?.kind!=='evidence' || r.source!=='check' || r.observed!==status) continue
@@ -113,7 +139,7 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', mode:Searc
   const extra = mode === 'korean' && kind === 'wiki' && (limit > 3 || lexical.length < limit) && expansion(title)
   if (!extra) return lexical.slice(0,limit).map(row => p.lookup(row.id)!.record)
 
-  const expanded = scopedSearch(p.db,kind,input,extra.title,extra.terms)
+  const expanded = scopedSearch(p.db,kind,input,extra.title,extra.terms,isViewSealed(p))
   const ids = (rows:typeof lexical) => rows.slice(0,6).map(row => row.id)
   const {supplemented} = supplement(ids(lexical),ids(expanded),limit)
   return supplemented.map(id => p.lookup(id)!.record)
@@ -122,10 +148,11 @@ function search(p: RecallView, input: Query, kind: 'wiki'|'evidence', mode:Searc
 // Keep lexical hits intact. A later observation is not a claim that the
 // original command was repeated, or that its failure was resolved.
 function laterSameLabel(p:RecallView, failed:Check) {
-  const rows = p.db.prepare(`SELECT d.id,d.recorded_at FROM docs d
+  const sql = `SELECT d.id,d.recorded_at FROM docs d
     WHERE d.task_id=? AND d.check_label_hash=? AND d.recorded_at>?
-    ORDER BY d.recorded_at DESC LIMIT 2`)
-    .all(failed.task_id,hash(failed.label.normalize()),failed.recorded_at)
+    ORDER BY d.recorded_at DESC LIMIT 2`
+  const stmt = p.db instanceof DatabaseSync ? cachedStmt(p.db, sql) : (p.db as DatabaseSync).prepare(sql)
+  const rows = stmt.all(failed.task_id,hash(failed.label.normalize()),failed.recorded_at)
   const [latest,other] = rows
   if (!latest || latest.recorded_at===other?.recorded_at) return
   const next = p.lookup(String(latest.id))?.record
@@ -148,6 +175,26 @@ const RETRY = {
 function languageHint(p: RecallView, input: Query) {
   const ko = HANGUL.test(input.query), latin = LATIN.test(input.query)
   if (ko === latin) return
+  const sealed = isViewSealed(p)
+  if (sealed) {
+    const sql = input.task_id
+      ? `SELECT count(*) AS total, COALESCE(SUM(m.has_ko), 0) AS ko
+         FROM (SELECT rid FROM docs WHERE (kind='evidence' OR (kind='wiki' AND review='approved')) AND task_id=?
+               ORDER BY recorded_at DESC, id DESC LIMIT 200) v
+         JOIN record_meta m ON m.rid=v.rid`
+      : `SELECT count(*) AS total, COALESCE(SUM(m.has_ko), 0) AS ko
+         FROM (SELECT rid FROM docs WHERE kind='evidence' OR (kind='wiki' AND review='approved')
+               ORDER BY recorded_at DESC, id DESC LIMIT 200) v
+         JOIN record_meta m ON m.rid=v.rid`
+    const row = (input.task_id ? cachedStmt(p.db, sql).get(input.task_id) : cachedStmt(p.db, sql).get()) as { total?: number, ko?: number } | undefined
+    const total = Number(row?.total ?? 0)
+    if (!total) return
+    const korean = Number(row?.ko ?? 0)
+    if (korean * 2 === total) return
+    const records = korean * 2 > total ? 'ko' : 'en'
+    if ((records === 'ko') === ko) return
+    return {reason:'query_language' as const, records_language:records, message:RETRY[records]}
+  }
   // Check bodies carry Korean status words in every project, so checks count by label only.
   const rows = p.db.prepare(`SELECT CASE d.kind WHEN 'wiki' THEN s.title||' '||s.body ELSE s.title END AS text FROM docs d JOIN search s ON s.rowid=d.rid
     WHERE (d.kind='evidence' OR (d.kind='wiki' AND d.review='approved'))${input.task_id ? ' AND d.task_id=?' : ''}
@@ -163,12 +210,12 @@ function languageHint(p: RecallView, input: Query) {
 // A default page shows the current rule in place of a corrected copy and names every
 // replacement. Explicit task, run and history scopes keep what was recorded there.
 function currentRules(p: RecallView, input: Query, result: ReturnType<typeof runRecall>, environment?:string,
-    comparisons?:Map<string,ReturnType<typeof compare>>) {
+    comparisons?:Map<string,ReturnType<typeof compare>>, observations?:Map<string,string>) {
   if (input.task_id || input.run_id || input.include_superseded || result.conflicts.length) return
   result.conflicts = ruleConflicts(p,result.wiki).slice(0,12)
   const copies = supersededCopies(p,result.wiki)
   if (!copies.size) return
-  const inspect = (r:Wiki) => inspector(p,environment,comparisons)(r,new Set(),new Set())
+  const inspect = (r:Wiki) => inspector(p,environment,comparisons,observations)(r,new Set(),new Set())
   const original = new Set(result.wiki.map(hit=>hit.id))
   const inserted = new Set<string>()
   result.wiki = result.wiki.flatMap(hit => {
@@ -185,9 +232,81 @@ function currentRules(p: RecallView, input: Query, result: ReturnType<typeof run
 
 export function recall(p: RecallView, data: unknown, environment?:string, history=true) {
   const input = query(data)
-  const result = runRecall(p,input,environment)
+  const prepared = preparedSealedRecall.get(p)
+  if (prepared) {
+    const title = input.query.normalize()
+    const limit = input.limit ?? 3
+    const key = JSON.stringify([title, 'lexical', input.task_id ?? '', input.run_id ?? '', !!input.include_superseded, limit])
+    if (prepared.key === key) {
+      preparedSealedRecall.delete(p)
+      precomputedPairs.delete(p)
+      const comparisons = new Map<string, ReturnType<typeof compare>>()
+      const observations = new Map<string, string>()
+      const checkedEv = (ev: SealedEvidenceInfo) => {
+        const prior = comparisons.get(ev.id)
+        if (prior) return prior
+        const res = ev.watched_json === '[]' && !ev.env_digest
+          ? { comparison: 'unknown' as const, reason: '비교 범위 또는 읽기 결과 불충분' }
+          : compare({
+              source: 'check',
+              environment_digest: ev.env_digest ?? undefined,
+              watched: ev.watched_json === '[]' ? [] : JSON.parse(ev.watched_json)
+            } as Check, p.binding.root, environment, observations)
+        comparisons.set(ev.id, res)
+        return res
+      }
+      const wiki = prepared.wikis.map(w => {
+        const source_ids = w.refs.map(r => r.dst)
+        let comparison: 'not_applicable' | 'changed' | 'unknown' | 'matched' = 'not_applicable'
+        let reason = '파일 비교 대상 아님'
+        if (source_ids.length) {
+          let hasChanged = false
+          let hasUnknown = false
+          for (const ref of w.refs) {
+            const ev = prepared.evById.get(ref.dst)!
+            const state = checkedEv(ev).comparison
+            if (state === 'changed') hasChanged = true
+            else if (state === 'unknown') hasUnknown = true
+          }
+          if (hasChanged) { comparison = 'changed'; reason = '근거의 감시 범위 변경' }
+          else if (hasUnknown) { comparison = 'unknown'; reason = '근거 또는 비교 범위 확인 불가' }
+          else { comparison = 'matched'; reason = '근거의 감시 범위 일치' }
+        }
+        let linked_checks: Array<{ id: string, recorded_at: string, observed: 'passed' | 'failed' }> | undefined
+        if (history && !input.run_id && !prepared.evidences.length && w.review === 'approved' && w.refs.length) {
+          const lc: Array<{ id: string, recorded_at: string, observed: 'passed' | 'failed' }> = []
+          for (const ref of w.refs) {
+            if (!ref.expected_digest) continue
+            const ev = prepared.evById.get(ref.dst)
+            if (!ev || ev.digest !== ref.expected_digest || ev.task_id !== w.task_id) continue
+            lc.push({ id: ev.id, recorded_at: ev.recorded_at, observed: ev.observed })
+            if (lc.length === 4) break
+          }
+          if (lc.length) linked_checks = lc
+        }
+        return {
+          id: w.id, kind: 'wiki' as const, summary: w.summary, review: w.review,
+          recorded_at: w.recorded_at, source_ids, comparison, reason,
+          ...(linked_checks ? { linked_checks } : {})
+        }
+      })
+      const evidence = prepared.evidences.map(ev => ({
+        id: ev.id, kind: 'evidence' as const, summary: ev.summary!, review: 'not_applicable',
+        recorded_at: ev.recorded_at, source_ids: [] as string[], observed: ev.observed,
+        ...checkedEv(ev),
+        ...(history && !input.run_id && ev.later ? { later_same_label: ev.later } : {})
+      }))
+      const baseRes = { wiki, evidence, coverage: 'both_searched' as const, conflicts: [] as string[], missing_source_ids: [] as string[] }
+      if (!history || input.run_id) return baseRes
+      const retry_hint = !wiki.length && !evidence.length ? languageHint(p, input) : undefined
+      return retry_hint ? { ...baseRes, retry_hint } : baseRes
+    }
+  }
+  const comparisons = new Map<string,ReturnType<typeof compare>>()
+  const observations = new Map<string,string>()
+  const result = runRecall(p,input,environment,comparisons,'lexical',undefined,observations)
   const sourceConflict = result.conflicts.length>0
-  currentRules(p,input,result,environment)
+  currentRules(p,input,result,environment,comparisons,observations)
   if (!history || input.run_id) return result
   if (result.coverage==='both_searched' && !result.evidence.length && result.wiki.length &&
       !sourceConflict && !result.missing_source_ids.length) {
@@ -235,19 +354,20 @@ function currentPage(p: RecallView, data: unknown, environment?:string, mode:Sea
   const input = query(data)
   requireThat(!input.include_superseded)
   const comparisons = new Map<string,ReturnType<typeof compare>>()
-  const result = runRecall(p,input,environment,comparisons,mode,scope)
+  const observations = new Map<string,string>()
+  const result = runRecall(p,input,environment,comparisons,mode,scope,observations)
   // Exact strings and path-scoped checks report what matched, so only plain searches follow corrections.
-  if (rules) currentRules(p,input,result,environment,comparisons)
-  return {input,result,comparisons,page:projectCurrent(p,result,comparisons)}
+  if (rules) currentRules(p,input,result,environment,comparisons,observations)
+  return {input,result,comparisons,observations,page:projectCurrent(p,result,comparisons)}
 }
 
 // Internal research caller supplies a verified wiki scope. Share the search,
 // comparisons and current projection without treating lexical hits as coverage
 // of the entire scope or widening the product's result page.
 export function inspectCurrentScope(p: RecallView, data: unknown, scope: Extract<RecordV1,{kind:'wiki'}>[]) {
-  const {input,result,comparisons,page:lexical} = currentPage(p,data)
+  const {input,result,comparisons,observations,page:lexical} = currentPage(p,data)
   requireThat(!input.run_id)
-  const inspect = inspector(p,undefined,comparisons)
+  const inspect = inspector(p,undefined,comparisons,observations)
   const missing = new Set(result.missing_source_ids)
   const conflicts = new Set(result.conflicts)
   const wiki = scope.map(record=>{
@@ -259,22 +379,239 @@ export function inspectCurrentScope(p: RecallView, data: unknown, scope: Extract
   return {lexical,current,comparisons}
 }
 
-function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>,
-    mode:SearchMode='lexical', scope?:CheckScope) {
+export async function prepareRecall(p: BatchView, data: unknown, mode: SearchMode = 'lexical', allowSealed = true) {
+  let input: Query
+  try { input = query(data) } catch { return }
   p.checkSearch?.()
-  const inspect = inspector(p,environment,comparisons)
+  const sealed = isViewSealed(p)
+  if (!sealed || mode === 'literal') return
+  const title = input.query.normalize()
+  if (!title.trim()) return
+  const terms = title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
+  const limit = input.limit ?? 3
+  const topK = mode === 'lexical' ? limit : Math.max(limit, 6)
+  let pair: { wiki: Array<{id:string}>, evidence: Array<{id:string}> }
+  try {
+    pair = scopedSearchBoth(p.db, input, title, terms, topK)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_SQLITE_ERROR') return
+    throw error
+  }
+  const key = JSON.stringify([title, mode, input.task_id ?? '', input.run_id ?? '', !!input.include_superseded, limit])
+  precomputedPairs.set(p, { key, ...pair })
+  const wikiIds = pair.wiki.slice(0, limit).map(r => r.id)
+  const evIds = pair.evidence.slice(0, limit).map(r => r.id)
+
+  if (allowSealed && mode === 'lexical' && p.verifyMarkRows &&
+      (evIds.length > 0 || !/^(failures?|success(?:es)?)(?:\s+reasons?)?[?.!]?$/i.test(title.trim()))) {
+    const sealedBundle = tryBuildSealedRecall(p, input, key, wikiIds, evIds)
+    if (sealedBundle) {
+      if (await p.verifyMarkRows(sealedBundle.markRows)) {
+        preparedSealedRecall.set(p, sealedBundle.prepared)
+        return
+      }
+    }
+  }
+
+  const toPrefetch = new Set<string>([...wikiIds, ...evIds])
+  if (wikiIds.length) {
+    const ph = wikiIds.map(() => '?').join(',')
+    for (const row of p.db.prepare(`SELECT dst FROM refs WHERE src IN (${ph}) AND relation='evidence'`).all(...wikiIds) as Array<{ dst: string }>) {
+      toPrefetch.add(row.dst)
+    }
+  }
+  if (evIds.length) {
+    const ph = evIds.map(() => '?').join(',')
+    const failedRows = p.db.prepare(`SELECT d.task_id, d.check_label_hash, d.recorded_at
+      FROM docs d JOIN evidence_meta e ON e.id=d.id
+      WHERE d.id IN (${ph}) AND e.source='check' AND e.observed='failed' AND d.check_label_hash IS NOT NULL`).all(...evIds) as
+      Array<{ task_id: string, check_label_hash: string, recorded_at: string }>
+    const laterStmt = cachedStmt(p.db, `SELECT d.id, d.recorded_at FROM docs d
+      WHERE d.task_id=? AND d.check_label_hash=? AND d.recorded_at>?
+      ORDER BY d.recorded_at DESC LIMIT 2`)
+    for (const f of failedRows) {
+      const [latest, other] = laterStmt.all(f.task_id, f.check_label_hash, f.recorded_at)
+      if (latest && latest.recorded_at !== other?.recorded_at) toPrefetch.add(String(latest.id))
+    }
+  }
+  if (toPrefetch.size) await p.prefetch([...toPrefetch])
+}
+
+function tryBuildSealedRecall(
+  p: BatchView,
+  input: Query,
+  key: string,
+  wikiIds: string[],
+  evIds: string[]
+): { prepared: PreparedSealedRecall, markRows: MarkRow[] } | undefined {
+  const markMap = new Map<string, MarkRow>()
+  const evById = new Map<string, SealedEvidenceInfo>()
+  const wikis: SealedWikiHit[] = []
+  const evidences: SealedEvidenceInfo[] = []
+  const checkRules = !input.task_id && !input.run_id && !input.include_superseded
+
+  if (wikiIds.length) {
+    const ph = wikiIds.map(() => '?').join(',')
+    const wRows = p.db.prepare(`SELECT d.id, d.task_id, d.session_id, d.recorded_at, d.review, d.relative_path, d.digest,
+        m.summary, w.type, w.claim_hash, f.mark
+      FROM docs d
+      JOIN record_meta m ON m.rid=d.rid
+      JOIN wiki_claims w ON w.id=d.id
+      LEFT JOIN file_marks f ON f.id=d.id
+      WHERE d.id IN (${ph})`).all(...wikiIds) as Array<{
+        id: string, task_id: string, session_id: string | null, recorded_at: string, review: string,
+        relative_path: string, digest: string, summary: string, type: string, claim_hash: string, mark: string | null
+      }>
+    if (wRows.length !== wikiIds.length) return undefined
+    const byId = new Map(wRows.map(r => [r.id, r]))
+    const ruleHashes: string[] = []
+    for (const id of wikiIds) {
+      const r = byId.get(id)
+      if (!r || r.mark === null || r.session_id !== null) return undefined
+      if (checkRules && r.type === 'correction') return undefined
+      if (checkRules && r.type !== 'lesson' && r.review === 'approved') ruleHashes.push(r.claim_hash)
+      markMap.set(r.id, { id: r.id, relative_path: r.relative_path, mark: r.mark, digest: r.digest })
+    }
+    if (ruleHashes.length) {
+      const uniq = [...new Set(ruleHashes)]
+      const hph = uniq.map(() => '?').join(',')
+      const supMatch = p.db.prepare(`SELECT 1 FROM wiki_claims w JOIN docs d ON d.id=w.id
+        WHERE w.claim_hash IN (${hph}) AND d.review='superseded' LIMIT 1`).get(...uniq)
+      if (supMatch) return undefined
+    }
+    const refRows = p.db.prepare(`SELECT r.src, r.dst, r.expected_digest,
+        d.id AS dst_id, d.kind AS dst_kind, d.task_id AS dst_task_id, d.recorded_at AS dst_recorded_at,
+        d.digest AS dst_digest, d.relative_path AS dst_path,
+        e.source, e.observed, e.env_digest, e.watched_json, f.mark
+      FROM refs r
+      LEFT JOIN docs d ON d.id=r.dst
+      LEFT JOIN evidence_meta e ON e.id=r.dst
+      LEFT JOIN file_marks f ON f.id=r.dst
+      WHERE r.src IN (${ph}) AND r.relation='evidence'
+      ORDER BY r.rowid`).all(...wikiIds) as Array<{
+        src: string, dst: string, expected_digest: string | null,
+        dst_id: string | null, dst_kind: string | null, dst_task_id: string | null, dst_recorded_at: string | null,
+        dst_digest: string | null, dst_path: string | null,
+        source: string | null, observed: string | null, env_digest: string | null, watched_json: string | null, mark: string | null
+      }>
+    const refsBySrc = new Map<string, Array<{ dst: string, expected_digest: string | null }>>()
+    for (const r of refRows) {
+      if (!r.dst_id || r.dst_kind !== 'evidence' || r.source !== 'check' || r.mark === null ||
+          (r.expected_digest && r.expected_digest !== r.dst_digest)) return undefined
+      let list = refsBySrc.get(r.src)
+      if (!list) { list = []; refsBySrc.set(r.src, list) }
+      list.push({ dst: r.dst, expected_digest: r.expected_digest })
+      if (!markMap.has(r.dst_id)) {
+        markMap.set(r.dst_id, { id: r.dst_id, relative_path: r.dst_path!, mark: r.mark, digest: r.dst_digest! })
+      }
+      if (!evById.has(r.dst_id)) {
+        evById.set(r.dst_id, {
+          id: r.dst_id, task_id: r.dst_task_id!, recorded_at: r.dst_recorded_at!, digest: r.dst_digest!,
+          observed: r.observed as 'passed' | 'failed', env_digest: r.env_digest, watched_json: r.watched_json!
+        })
+      }
+    }
+    for (const id of wikiIds) {
+      const r = byId.get(id)!
+      wikis.push({
+        id: r.id, task_id: r.task_id, recorded_at: r.recorded_at, review: r.review,
+        summary: r.summary, refs: refsBySrc.get(id) ?? []
+      })
+    }
+  }
+
+  if (evIds.length) {
+    const ph = evIds.map(() => '?').join(',')
+    const eRows = p.db.prepare(`SELECT d.id, d.task_id, d.recorded_at, d.digest, d.relative_path, d.check_label_hash,
+        m.summary, e.source, e.observed, e.env_digest, e.watched_json, f.mark
+      FROM docs d
+      JOIN record_meta m ON m.rid=d.rid
+      JOIN evidence_meta e ON e.id=d.id
+      LEFT JOIN file_marks f ON f.id=d.id
+      WHERE d.id IN (${ph})`).all(...evIds) as Array<{
+        id: string, task_id: string, recorded_at: string, digest: string, relative_path: string,
+        check_label_hash: string | null, summary: string, source: string, observed: string,
+        env_digest: string | null, watched_json: string, mark: string | null
+      }>
+    if (eRows.length !== evIds.length) return undefined
+    const byId = new Map(eRows.map(r => [r.id, r]))
+    const laterStmt = cachedStmt(p.db, `SELECT d.id, d.recorded_at, d.relative_path, d.digest, e.source, e.observed, f.mark
+      FROM docs d JOIN evidence_meta e ON e.id=d.id LEFT JOIN file_marks f ON f.id=d.id
+      WHERE d.task_id=? AND d.check_label_hash=? AND d.recorded_at>?
+      ORDER BY d.recorded_at DESC LIMIT 2`)
+    for (const id of evIds) {
+      const r = byId.get(id)
+      if (!r || r.source !== 'check' || r.mark === null) return undefined
+      if (!markMap.has(r.id)) {
+        markMap.set(r.id, { id: r.id, relative_path: r.relative_path, mark: r.mark, digest: r.digest })
+      }
+      let later: SealedEvidenceInfo['later']
+      if (!input.run_id && r.observed === 'failed' && r.check_label_hash !== null) {
+        const rows = laterStmt.all(r.task_id, r.check_label_hash, r.recorded_at) as Array<{
+          id: string, recorded_at: string, relative_path: string, digest: string,
+          source: string, observed: string, mark: string | null
+        }>
+        const [latest, other] = rows
+        if (latest && latest.recorded_at !== other?.recorded_at) {
+          if (latest.source !== 'check' || latest.mark === null) return undefined
+          if (!markMap.has(latest.id)) {
+            markMap.set(latest.id, { id: latest.id, relative_path: latest.relative_path, mark: latest.mark, digest: latest.digest })
+          }
+          later = { id: latest.id, recorded_at: latest.recorded_at, observed: latest.observed as 'passed' | 'failed' }
+        }
+      }
+      const info: SealedEvidenceInfo = {
+        id: r.id, task_id: r.task_id, recorded_at: r.recorded_at, digest: r.digest,
+        summary: r.summary, observed: r.observed as 'passed' | 'failed',
+        env_digest: r.env_digest, watched_json: r.watched_json, later
+      }
+      evById.set(r.id, info)
+      evidences.push(info)
+    }
+  }
+
+  return { prepared: { key, wikis, evidences, evById }, markRows: [...markMap.values()] }
+}
+
+function runRecall(p: RecallView, input: Query, environment?:string, comparisons?:Map<string,ReturnType<typeof compare>>,
+    mode:SearchMode='lexical', scope?:CheckScope, observations?:Map<string,string>) {
+  p.checkSearch?.()
+  const inspect = inspector(p,environment,comparisons,observations)
   const missing = new Set<string>()
   const conflicts = new Set<string>()
-  function layer(kind:'wiki'|'evidence') {
+  const sealed = isViewSealed(p)
+  let pair: { wiki: Array<{id:string}>, evidence: Array<{id:string}> } | undefined
+  if (sealed && mode !== 'literal') {
+    const title = input.query.normalize()
+    const limit = input.limit ?? 3
+    if (title.trim()) {
+      const key = JSON.stringify([title, mode, input.task_id ?? '', input.run_id ?? '', !!input.include_superseded, limit])
+      const cached = !scope ? precomputedPairs.get(p) : undefined
+      if (cached && cached.key === key) {
+        pair = cached
+        precomputedPairs.delete(p)
+      } else {
+        const terms = title.split(/\s+/).filter(Boolean).map(s => '"' + s.replaceAll('"','""') + '"*')
+        const topK = !scope && mode === 'lexical' ? limit : !scope && mode === 'korean' ? Math.max(limit, 6) : undefined
+        try {
+          pair = scopedSearchBoth(p.db, input, title, terms, topK)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') throw error
+          pair = undefined
+        }
+      }
+    }
+  }
+  function layer(kind:'wiki'|'evidence', precomputed?: Array<{id:string}>) {
     try {
-      return search(p,input,kind,mode,missing,conflicts,scope).map(r => inspect(r,missing,conflicts))
+      return search(p,input,kind,mode,missing,conflicts,scope,precomputed).map(r => inspect(r,missing,conflicts))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ERR_SQLITE_ERROR') throw error
       return undefined
     }
   }
-  const wiki = layer('wiki')
-  const evidence = layer('evidence')
+  const wiki = layer('wiki', pair?.wiki)
+  const evidence = layer('evidence', pair?.evidence)
   const coverage = wiki ? evidence ? 'both_searched' : 'wiki_only' : evidence ? 'evidence_only' : 'unavailable'
   return {wiki:wiki ?? [],evidence:evidence ?? [],coverage,conflicts:[...conflicts].slice(0,12),
     missing_source_ids:[...missing].slice(0,12)}

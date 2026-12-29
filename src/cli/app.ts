@@ -4,7 +4,7 @@ import { readFileSync, accessSync, constants } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import { context, errorKind, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
-import { withProject, withSnapshot } from '../store/project.js'
+import { withProject, withReindexAsync, withSnapshot, withSummarySnapshot } from '../store/project.js'
 import type { BatchReviewAction } from '../domain/knowledge.js'
 import { timing } from '../diagnostics/timing.js'
 import { withBatchQuery, withQuery } from '../store/recall-index.js'
@@ -297,7 +297,7 @@ async function main() {
     const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
     const {buildHeldFingerprint,decideAlert,deliverAlert,loadAlertWatermark}=await import('../adapters/sessions/alert-watermark.js')
     const {report,state}=syncStatusSnapshot(binding)
-    const ro=await withSnapshot(binding,p=>knowledge().statusOverview(p).candidates,trace)
+    const ro=await withSummarySnapshot(binding,p=>knowledge().pendingIds(p),trace)
     const pending=ro.index_state==='ready'?ro.result.length:ro.index_state==='empty'?0:null
     const candidates=ro.index_state==='ready'?ro.result:[]
     const summary=buildSyncSummary(report,ro.index_state,pending)
@@ -491,7 +491,22 @@ async function main() {
       : queries().recall(p,input,environment),trace)
   }
   if (cmd === 'context') return withQuery(binding,p=>interventions().interventionContext(p,input,environment),trace)
-  if (cmd === 'read') return withQuery(binding,p=>queries().read(p,input,environment),trace)
+  if (cmd === 'read') {
+    const ids = input && typeof input === 'object' && Array.isArray((input as { ids?: unknown }).ids)
+      ? (input as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string') : []
+    return ids.length && ids.length <= 5
+      ? withBatchQuery(binding, async p => {
+          const all = new Set(ids)
+          try {
+            const ph = ids.map(() => '?').join(',')
+            for (const row of p.db.prepare(`SELECT dst FROM refs WHERE src IN (${ph}) AND relation='evidence'`).all(...ids) as Array<{ dst: string }>) {
+              all.add(row.dst)
+            }
+          } catch { /* refs optional for prefetch; read() validates sources */ }
+          await p.prefetch([...all])
+        }, p => queries().read(p, input, environment), trace)
+      : withQuery(binding,p=>queries().read(p,input,environment),trace)
+  }
   if (cmd === 'resume') return withQuery(binding,p=>handoffs().resume(p, {...(task !== undefined && {task_id:task}),
         ...(values.run !== undefined && {run_id:values.run}),
         ...(head !== undefined && {handoff_id:head})}, environment),trace)
@@ -554,6 +569,12 @@ async function main() {
   }
   if (cmd === 'review' && values.interactive) {
     return interactiveReview(binding, task, environment, !!values.json)
+  }
+  if (cmd === 'reindex') {
+    return withReindexAsync(binding, p => {
+      sessionIndex().rebuildSessions(p)
+      return {records:p.entries.size, diagnostics:p.diagnostics}
+    }, trace)
   }
   const result = withProject(binding, p => {
     switch (cmd) {

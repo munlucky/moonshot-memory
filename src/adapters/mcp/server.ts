@@ -8,12 +8,12 @@ import { catalog, Fault, requireThat } from '../../domain/records.js'
 import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
 import { safeAll } from '../../domain/screen.js'
-import { read, recall } from '../../retrieval/query.js'
+import { prepareRecall, read, recall } from '../../retrieval/query.js'
 import { schedulePreparation } from '../../store/schedule-preparation.js'
 import { current, forMcp, type Binding } from '../../store/bindings.js'
 import { autoOn, startCard } from '../../store/auto-loop.js'
 import { remoteConfig, startRemote } from '../../store/remote-config.js'
-import { prepareRules, standingRules } from '../../retrieval/standing-rules.js'
+import { prepareStandingRules, standingRules } from '../../retrieval/standing-rules.js'
 import { closeConnections, keepConnections, withProject, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
 import { withBatchQuery, withQuery, type RecallView } from '../../store/recall-index.js'
@@ -94,13 +94,17 @@ export async function serve(args: string[], observe?: Observer) {
   const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}}})
   const transport = new StdioServerTransport()
   let rules:ReturnType<typeof standingRules>
-  const loadRules = (binding:NonNullable<typeof cwd>)=>{
-    try { return withQuery(binding,p=>standingRules(p,!learning())) } catch { return }
+  let rulesPending: Promise<void> | undefined
+  const loadRulesAsync = async (binding:NonNullable<typeof cwd>)=>{
+    const ask = !learning()
+    try { return await withBatchQuery(binding,p=>prepareStandingRules(p,ask),p=>standingRules(p,ask)) } catch { return }
   }
-  const instructions = () => {
+  const instructions = async () => {
     if (episodes && !server.getClientCapabilities()?.roots && cwd && bindings.length<2 && (!id || id===cwd.binding_id) &&
         (!process.env.MOONSHOT_MEMORY_BINDING || process.env.MOONSHOT_MEMORY_BINDING===cwd.binding_id)) {
-      rules = loadRules(cwd)
+      const p = loadRulesAsync(cwd).then(r => { rules = r })
+      rulesPending = p
+      await p
       return rules?.instructions
     }
     return undefined
@@ -166,8 +170,9 @@ export async function serve(args: string[], observe?: Observer) {
   }
   const list = async () => {
     const trace = timing('mcp','tools/list')
+    if (rulesPending) await rulesPending
     if (episodes && server.getClientCapabilities()?.roots) {
-      try { const binding=await resolveBinding(trace,()=>{}); rules ??= await withBatchQuery(binding,prepareRules,p=>standingRules(p,!learning())).catch(()=>undefined) }
+      try { const binding=await resolveBinding(trace,()=>{}); const ask=!learning(); rules ??= await withBatchQuery(binding,p=>prepareStandingRules(p,ask),p=>standingRules(p,ask)).catch(()=>undefined) }
       catch { trace.finish('error','binding_invalid'); return {tools} }
     }
     trace.finish('ok')
@@ -198,6 +203,7 @@ export async function serve(args: string[], observe?: Observer) {
       const inspect=extra && name===extra.episodeTool.name ? extra.queryEpisode : undefined
       requireThat(query || service || inspect)
       let data = params.arguments ?? {}
+      if (rulesPending) await rulesPending
       if (rules && name==='memory_propose' && typeof data.target_id==='string')
         data = {...data,target_id:rules.target(data.target_id)}
       const input = inputs.get(name)
@@ -208,9 +214,25 @@ export async function serve(args: string[], observe?: Observer) {
         trace.measure('schema', () => requireThat(outputs.get(name)?.(result),'STORE_ERROR',4))
         return result
       }
-      const structuredContent = inspect ? validate(inspect(binding,data)) : query
-        ? withQuery(binding,p=>validate(query(p,data)),trace)
-        : withProject(binding,p=>validate(service!(p,data)),false,trace)
+      const structuredContent = inspect ? validate(inspect(binding,data))
+        : name==='memory_read' && Array.isArray(data.ids) && data.ids.length <= 5
+          ? await withBatchQuery(binding, async p => {
+              const ids: string[] = data.ids.filter((x: unknown): x is string => typeof x === 'string')
+              if (!ids.length) return
+              const all = new Set<string>(ids)
+              try {
+                const ph = ids.map(() => '?').join(',')
+                for (const row of p.db.prepare(`SELECT dst FROM refs WHERE src IN (${ph}) AND relation='evidence'`).all(...ids) as Array<{ dst: string }>) {
+                  all.add(row.dst)
+                }
+              } catch { /* refs optional for prefetch; read() validates sources */ }
+              await p.prefetch([...all])
+            }, p => validate(query!(p, data)), trace)
+        : name==='memory_recall'
+          ? await withBatchQuery(binding, p => prepareRecall(p, data), p => validate(query!(p, data)), trace)
+        : query
+          ? withQuery(binding,p=>validate(query(p,data)),trace)
+          : withProject(binding,p=>validate(service!(p,data)),false,trace)
       if (service) writes.set(binding.binding_id,binding)
       const response = trace.measure('response', () => ({content:[{type:'text' as const,text:JSON.stringify(structuredContent)}],structuredContent}))
       finish(structuredContent)
@@ -227,8 +249,8 @@ export async function serve(args: string[], observe?: Observer) {
   server.setRequestHandler(CallToolRequestSchema, ({params}) => call(params))
   // Only the initialize response can carry instructions. The SDK has negotiated the client's capabilities by now.
   const send = transport.send.bind(transport)
-  transport.send = message=>{
-    const text = 'result' in message && 'protocolVersion' in message.result ? instructions() : undefined
+  transport.send = async message=>{
+    const text = 'result' in message && 'protocolVersion' in message.result ? await instructions() : undefined
     return send(text && 'result' in message ? {...message,result:{...message.result,instructions:text}} : message)
   }
   await server.connect(transport)

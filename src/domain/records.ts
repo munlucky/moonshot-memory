@@ -20,7 +20,17 @@ export function requireThat(value: unknown, code = 'INVALID_INPUT', exit = 2): a
 export const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
 export const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
-const text = (max = 1600) => z.string().min(1).refine(s => [...s].length <= max)
+function codePointLength(s: string): number {
+  let n = s.length
+  for (let i = n - 1; i > 0; i--) {
+    if ((s.charCodeAt(i) & 0xfc00) === 0xdc00 && (s.charCodeAt(i - 1) & 0xfc00) === 0xd800) {
+      n--
+      i--
+    }
+  }
+  return n
+}
+const text = (max = 1600) => z.string().min(1).refine(s => s.length <= max || codePointLength(s) <= max)
 const time = z.iso.datetime({ precision: 3 })
 const ref = z.strictObject({
   relation: z.enum(['previous','evidence','closes','proposal','supersedes']), dst: uuid, expected_digest: digest.optional()
@@ -85,10 +95,13 @@ export function reviewDigest(refs: Wiki['refs'], body: string, origin:Context & 
   const extra = origin.event || origin.topics ? [{...metadata(origin),basis:origin.basis}] : []
   return inputDigest('approve', [refs.map(r => [r.relation,r.dst,r.expected_digest]), body,...extra])
 }
-export const schema = z.union([
-  check, relay, snapshot, handoff, note, wiki, z.strictObject({ ...common, kind: z.literal('closure') })
-]).superRefine((r, ctx) => {
-  const count = (key: string) => r.refs.filter(x => x.relation === key).length
+const closure = z.strictObject({ ...common, kind: z.literal('closure') })
+function refineRecord(r: any, ctx: { addIssue(issue: { code: 'custom', message: string }): void }) {
+  const count = (key: string) => {
+    let n = 0
+    for (let i = 0; i < r.refs.length; i++) if (r.refs[i].relation === key) n++
+    return n
+  }
   if (r.kind === 'relay_snapshot') {
     if (count('evidence') !== r.refs.length) ctx.addIssue({code:'custom',message:'invalid snapshot'})
     return
@@ -97,13 +110,13 @@ export const schema = z.union([
     const correction = (r.kind === 'wiki' ? r.type : r.category) === 'correction'
     const valid = r.kind === 'wiki'
       ? count('proposal') === 1 && count('supersedes') === Number(correction) &&
-        r.refs.every(x => x.expected_digest) && r.review_digest === reviewDigest(r.refs,r.body,r) &&
+        r.refs.every((x: { expected_digest?: string }) => x.expected_digest) && r.review_digest === reviewDigest(r.refs,r.body,r) &&
         r.title === r.summary && r.summary === r.body
       : !count('proposal') && !count('supersedes') && (!correction || r.target_id) &&
         r.id === requestId(r.project_id,'memory_propose',r.request_id) &&
         r.summary === r.claim && r.input_digest === inputDigest('memory_propose',{
           ...metadata(r),request_id:r.request_id,task_id:r.task_id,kind:r.category,basis:r.basis,
-          claim:r.claim,target_id:r.target_id,evidence_ids:r.refs.map(ref=>ref.dst)
+          claim:r.claim,target_id:r.target_id,evidence_ids:r.refs.map((ref: { dst: string })=>ref.dst)
         })
     if (!valid || count('evidence') > 12 || count('previous') || count('closes'))
       ctx.addIssue({code:'custom',message:'invalid knowledge record'})
@@ -117,7 +130,33 @@ export const schema = z.union([
       r.summary !== r.progress || r.input_digest !== handoffDigest(r)) {
     ctx.addIssue({code: 'custom', message: 'invalid record'})
   }
-})
+}
+export const schema = z.union([
+  check, relay, snapshot, handoff, note, wiki, closure
+]).superRefine(refineRecord)
+const byFolderSchema = {
+  wiki: wiki.superRefine(refineRecord),
+  notes: note.superRefine(refineRecord),
+  handoffs: handoff.superRefine(refineRecord),
+  closures: closure.superRefine(refineRecord),
+  relay: snapshot.superRefine(refineRecord),
+  check: check.superRefine(refineRecord),
+  relayCheck: relay.superRefine(refineRecord)
+}
+export function parseRecordByFolder(folder: string, raw: unknown): RecordV1 {
+  switch (folder) {
+    case 'wiki': return byFolderSchema.wiki.parse(raw)
+    case 'notes': return byFolderSchema.notes.parse(raw)
+    case 'handoffs': return byFolderSchema.handoffs.parse(raw)
+    case 'closures': return byFolderSchema.closures.parse(raw)
+    case 'relay': return byFolderSchema.relay.parse(raw)
+    case 'evidence':
+      return raw && typeof raw === 'object' && (raw as { source?: unknown }).source === 'relay'
+        ? byFolderSchema.relayCheck.parse(raw)
+        : byFolderSchema.check.parse(raw)
+    default: return schema.parse(raw)
+  }
+}
 export type RecordV1 = z.infer<typeof schema>
 export type Check = z.infer<typeof check>
 export type Handoff = z.infer<typeof handoff>
@@ -134,10 +173,42 @@ export function requestId(project: string, tool: string, key: string) {
   const s = bytes.toString('hex')
   return [s.slice(0,8), s.slice(8,12), s.slice(12,16), s.slice(16,20), s.slice(20)].join('-')
 }
+function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v)
+  if (Array.isArray(v)) {
+    let out = '['
+    for (let i = 0; i < v.length; i++) {
+      if (i) out += ','
+      let el = v[i]
+      if (el !== null && typeof el === 'object' && typeof (el as { toJSON?: unknown }).toJSON === 'function') {
+        el = (el as { toJSON(): unknown }).toJSON()
+      }
+      out += el === undefined || typeof el === 'function' || typeof el === 'symbol' ? 'null' : canonicalJson(el)
+    }
+    return out + ']'
+  }
+  if (typeof (v as { toJSON?: unknown }).toJSON === 'function') {
+    return canonicalJson((v as { toJSON(): unknown }).toJSON())
+  }
+  const obj = v as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  let out = '{'
+  let first = true
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!
+    let val = obj[k]
+    if (val !== null && typeof val === 'object' && typeof (val as { toJSON?: unknown }).toJSON === 'function') {
+      val = (val as { toJSON(): unknown }).toJSON()
+    }
+    if (val === undefined || typeof val === 'function' || typeof val === 'symbol') continue
+    if (!first) out += ','
+    first = false
+    out += JSON.stringify(k) + ':' + canonicalJson(val)
+  }
+  return out + '}'
+}
 export function inputDigest(tool: string, input: unknown) {
-  return hash(JSON.stringify([tool, input], (_, v) =>
-    v && typeof v === 'object' && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v))
+  return hash(canonicalJson([tool, input]))
 }
 
 export const catalog = JSON.parse(readFileSync(

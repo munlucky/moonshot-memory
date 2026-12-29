@@ -43,7 +43,7 @@ const lazy = {
 }
 const result = await build({
   metafile:true,
-  entryPoints:['dist/cli/serve.js','dist/cli/start.js','dist/cli/prepare.js','dist/cli/app.js'], outdir:'dist/cli', allowOverwrite:true,
+  entryPoints:['dist/cli/serve.js','dist/cli/start.js','dist/cli/prepare.js','dist/cli/summary.js','dist/cli/app.js'], outdir:'dist/cli', allowOverwrite:true,
   bundle:true, platform:'node', target:'node24', format:'esm', minify:true,
   external:['@babel/parser'], plugins:[lazy],
   banner:{js:"import {createRequire as __cr} from 'node:module';const require=__cr(import.meta.url);"}

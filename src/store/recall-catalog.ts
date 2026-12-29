@@ -6,7 +6,7 @@ export const folders = {evidence:'evidence',handoff:'handoffs',closure:'closures
 export const extension = (folder: string) => folder === 'wiki' ? '.md' : '.json'
 
 type StatIdentity = {size:bigint,mtimeNs:bigint,ctimeNs:bigint,dev:bigint,ino:bigint}
-export const fingerprint = (s: StatIdentity) => [s.size,s.mtimeNs,s.ctimeNs,s.dev,s.ino].join(':')
+export const fingerprint = (s: StatIdentity) => `${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.dev}:${s.ino}`
 export class RecallDrift extends Error {}
 
 export function stamp(path: string) {
@@ -26,10 +26,10 @@ export function directoryMarks(root: string) {
   return new Map<string,string>(Object.values(folders).map(folder=>[folder,directoryMark(root,folder)]))
 }
 
-export function changedFolders(db: DatabaseSync, root: string) {
+export function changedFolders(db: DatabaseSync, root: string, marks?: Map<string,string>) {
   const saved = new Map(db.prepare('SELECT folder,mark FROM source_dirs').all().map(r=>[r.folder,r.mark]))
   const changed: string[] = []
-  for (const [folder,mark] of directoryMarks(root)) {
+  for (const [folder,mark] of marks ?? directoryMarks(root)) {
     if (!saved.has(folder)) throw new RecallDrift()
     if (saved.get(folder)!==mark) changed.push(folder)
   }
@@ -41,6 +41,14 @@ export function saveMarks(db: DatabaseSync, marks: Map<string,string>) {
   db.exec('CREATE INDEX IF NOT EXISTS by_kind_run ON docs(kind,run_id,recorded_at)')
   const up = db.prepare('INSERT INTO source_dirs VALUES (?,?) ON CONFLICT(folder) DO UPDATE SET mark=excluded.mark WHERE mark<>excluded.mark')
   for (const [folder,mark] of marks) up.run(folder,mark)
+}
+
+export function updateDirtyMarks(db: DatabaseSync, marks: Map<string,string>, dirty: Iterable<string>) {
+  const up = db.prepare('UPDATE source_dirs SET mark=? WHERE folder=? AND mark<>?')
+  for (const folder of dirty) {
+    const mark = marks.get(folder)
+    if (mark !== undefined) up.run(mark, folder, mark)
+  }
 }
 
 export function pathDelta(db: DatabaseSync, root: string) {

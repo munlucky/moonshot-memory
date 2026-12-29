@@ -104,13 +104,14 @@ function latestRuns(p: RecallView, run?: string) {
 
 function snapshotResult(p: RecallView, r: Snapshot) {
   const checks = []
+  const observations = new Map<string,string>()
   for (const ref of r.refs) {
     const entry = p.lookup(ref.dst)
     const e = entry?.record
     requireThat(e?.kind === 'evidence' && e.source === 'relay' && e.run_id === r.run_id &&
       e.task_id === r.task_id && entry?.digest === ref.expected_digest,'INVALID_REFERENCE')
     checks.push({id:e.id,kind:e.kind,summary:e.summary,observed:e.observed,
-      recorded_at:e.recorded_at,review:'not_applicable',source_ids:[],...compare(e,p.binding.root)})
+      recorded_at:e.recorded_at,review:'not_applicable',source_ids:[],...compare(e,p.binding.root,undefined,observations)})
   }
   const relay = {run_id:r.run_id,phase:r.phase,status:r.status,as_of:r.as_of,landed:r.landed,
     ...(r.activeSliceId && {slice_id:r.activeSliceId}),
@@ -160,6 +161,7 @@ export function resume(p: RecallView, data: unknown, environment?: string) {
   }))
   const checks = []
   if (status === 'ready') {
+    const observations = new Map<string,string>()
     for (const ref of shown[0]!.refs) {
       if (ref.relation !== 'evidence') continue
       const entry = p.lookup(ref.dst)
@@ -171,7 +173,7 @@ export function resume(p: RecallView, data: unknown, environment?: string) {
       } else {
         checks.push({id:e.id, kind:e.kind, summary:e.summary, recorded_at:e.recorded_at,
           observed:e.observed, review:'not_applicable', source_ids:[],
-          ...compare(e, p.binding.root, environment)})
+          ...compare(e, p.binding.root, environment, observations)})
       }
     }
   }
