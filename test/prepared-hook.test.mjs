@@ -65,7 +65,10 @@ test('invalidate changed inputs and reuse equivalent settings and checkout state
   }
   let n=0
   const touch=(file,hit=false)=>check(file,()=>{
-    const time=new Date(Date.now()-10000-1000*n++)
+    // A time before the creation of a folder also moves its creation on macOS, and then .git counts as another
+    // repository. Git itself only moves the time forward. Change nothing but the time here.
+    const forward=process.platform==='darwin' && file===join(root,'.git')
+    const time=new Date(Date.now()+(forward ? 1 : -1)*(10000+1000*n++))
     utimesSync(file,time,time)
   },hit)
   for (const id of [b.project_id,PERSONAL_ID]) {
