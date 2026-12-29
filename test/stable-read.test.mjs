@@ -11,6 +11,8 @@ import { base, hash } from '../dist/domain/records.js'
 import { stamp } from '../dist/store/recall-catalog.js'
 import { withDoctorAsync, withProject, withReindexAsync } from '../dist/store/project.js'
 
+// Read only, also with the flags that are added outside Windows.
+const reading = flags => (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) === 0
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const info = p => ({records:p.entries.size, diagnostics:p.diagnostics})
 const modes = {
@@ -58,8 +60,8 @@ test('a write between the read and the identity check is never accepted as uncha
       utimesSync(target, atime, mtime)
     }
     const {openSync, open, readSync, read} = fs
-    fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); if (!hits && p === target && a[0] === 0) opened.add(fd); return fd }
-    fs.open = (p, flags, cb) => open(p, flags, (e, fd) => { if (!hits && !e && p === target) opened.add(fd); cb(e, fd) })
+    fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); if (!hits && p === target && reading(a[0])) opened.add(fd); return fd }
+    fs.open = (p, flags, cb) => open(p, flags, (e, fd) => { if (!hits && !e && p === target && reading(flags)) opened.add(fd); cb(e, fd) })
     fs.readSync = (fd, ...a) => { const n = readSync(fd, ...a); change(fd); return n }
     fs.read = (fd, ...a) => { const cb = a.pop(); read(fd, ...a, (e, n) => { change(fd); cb(e, n) }) }
     syncBuiltinESMExports()

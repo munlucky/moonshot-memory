@@ -73,7 +73,9 @@ function ticket(b:Binding, t:Target, cli:string) {
       if (local?.length || other?.length) data.push(headState(b.root))
     }
     const dot=lstatSync(join(b.root,'.git'),{bigint:true,throwIfNoEntry:false})
-    const identity=dot && [dot.dev,dot.ino,dot.birthtimeNs].join(':')
+    // A replaced repository has another identity. macOS moves the time of creation back together with an older time of
+    // change, so there it does not belong to the identity. APFS never gives a file number to another file.
+    const identity=dot && [dot.dev,dot.ino,process.platform==='darwin' ? '' : dot.birthtimeNs].join(':')
     return digest([name,identity,cli,mark(cli),mark(join(dirname(cli),'start.js')),marks,data,t.hint && commandHint(cli,'')])
   }
   return {file,signature}
