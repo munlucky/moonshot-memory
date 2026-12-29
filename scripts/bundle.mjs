@@ -41,13 +41,37 @@ const lazy = {
     })
   }
 }
-const result = await build({
-  metafile:true,
-  entryPoints:['dist/cli/serve.js','dist/cli/start.js','dist/cli/prepare.js','dist/cli/summary.js','dist/cli/app.js'], outdir:'dist/cli', allowOverwrite:true,
+const cli = {
+  outdir:'dist/cli', allowOverwrite:true,
   bundle:true, platform:'node', target:'node24', format:'esm', minify:true,
   external:['@babel/parser'], plugins:[lazy],
   banner:{js:"import {createRequire as __cr} from 'node:module';const require=__cr(import.meta.url);"}
+}
+const result = await build({
+  ...cli, metafile:true,
+  entryPoints:['dist/cli/serve.js','dist/cli/start.js','dist/cli/prepare.js','dist/cli/summary.js','dist/cli/app.js']
 })
+
+// Only public CLI queries need this subset. Keep the full-schema lookup and Ajv fallback.
+const queryInputs = {
+  name:'query-inputs',
+  setup(builder) {
+    const inputs = {}
+    for (const {name,inputSchema} of catalog) {
+      if (!['memory_resume','memory_recall','memory_read'].includes(name)) continue
+      const key = JSON.stringify(inputSchema)
+      inputs[key] = validators[key]
+    }
+    builder.onLoad({filter:/[\\/]domain[\\/]json-schema\.js$/}, ({path})=>({
+      contents:readFileSync(path,'utf8').replace("fromPackage('../domain/validators.js')", "{default:require('query-inputs')}")
+    }))
+    builder.onResolve({filter:/^query-inputs$/}, ()=>({path:'inputs.cjs',namespace:'query-inputs'}))
+    builder.onLoad({filter:/.*/,namespace:'query-inputs'}, ()=>({
+      contents:standaloneCode(ajv,inputs), resolveDir:process.cwd()
+    }))
+  }
+}
+await build({...cli,entryPoints:['dist/cli/query.js'],plugins:[queryInputs,lazy]})
 
 for (const path of ['dist/store/episodes.js']) {
   if (!result.metafile.inputs[path]) throw Error('Missing lazy dependency: '+path)

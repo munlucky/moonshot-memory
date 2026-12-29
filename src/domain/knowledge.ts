@@ -14,6 +14,7 @@ import {
 import { Fault, metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
   type Check, type Note, type Wiki } from './records.js'
 import { verifyFileMarksSync, type Entry, type Project } from '../store/project.js'
+import { readPendingSnapshot, selectPendingIds } from '../store/pending-snapshot.js'
 
 const tool = 'memory_propose'
 const validate = validator<Context & {
@@ -350,12 +351,25 @@ const KIND_SCAN_ORDER: Record<'evidence' | 'note' | 'wiki', number> = { evidence
 const compareScanOrder = (a: { kind: 'evidence' | 'note' | 'wiki', id: string }, b: { kind: 'evidence' | 'note' | 'wiki', id: string }) =>
   KIND_SCAN_ORDER[a.kind] - KIND_SCAN_ORDER[b.kind] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
+// A correction can invalidate a target in another task or hide a pending
+// proposal. Resolve its publication before grouping, even outside the task.
+// lookup rescans the originals on drift. Detail still checks material first.
+function sealedForReview(p: Project): boolean {
+  if (!p.isSealed()) return false
+  const rows = cachedStmt(p.db, "SELECT src FROM refs WHERE relation='supersedes'").all()
+  for (const { src } of rows) {
+    if (!p.lookup(String(src)) || p.whole) return false
+  }
+  return true
+}
+
 function sealedTaskEntries(p: Project, taskId: string, kinds: 'knowledge' | 'all'): Entry[] | undefined {
-  if (!p.isSealed()) return undefined
+  if (!sealedForReview(p)) return undefined
   const sql = kinds === 'knowledge'
     ? "SELECT id FROM docs WHERE task_id=? AND kind IN ('note','wiki')"
     : 'SELECT id FROM docs WHERE task_id=?'
   const rows = cachedStmt(p.db, sql).all(taskId) as Array<{ id: string }>
+  p.entries.source?.prefetch?.(rows.map(r => r.id))
   const out: Entry[] = []
   for (const row of rows) {
     const entry = p.lookup(row.id)
@@ -365,64 +379,27 @@ function sealedTaskEntries(p: Project, taskId: string, kinds: 'knowledge' | 'all
   return out
 }
 
-function sealedPendingEntries(p: Project, taskId?: string): Entry[] | undefined {
-  if (!p.isSealed()) return undefined
+function reviewClusterIds(p: Project, taskId?: string) {
   const rejectedIds = loadRejectedIds(p.root, p.binding.project_id)
-  const unapprovedSql = taskId !== undefined
-    ? `SELECT n.id, n.task_id, n.claim_hash FROM note_meta n
-       JOIN docs d ON d.id=n.id
-       WHERE n.task_id=? AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.dst=n.id AND r.relation='proposal' AND r.expected_digest=d.digest)`
-    : `SELECT n.id, n.task_id, n.claim_hash FROM note_meta n
-       JOIN docs d ON d.id=n.id
-       WHERE NOT EXISTS (SELECT 1 FROM refs r WHERE r.dst=n.id AND r.relation='proposal' AND r.expected_digest=d.digest)`
-  const unapproved = (taskId !== undefined ? cachedStmt(p.db, unapprovedSql).all(taskId) : cachedStmt(p.db, unapprovedSql).all()) as
-    Array<{ id: string, task_id: string, claim_hash: string }>
-  const active = unapproved.filter(r => !rejectedIds.has(r.id))
-  if (!active.length) return []
-  const activePairs = new Set<string>()
-  const ids = new Set<string>()
-  for (const r of active) {
-    ids.add(r.id)
-    activePairs.add(r.task_id + '\0' + r.claim_hash)
+  const rows = p.sealedSnapshot && p.pendingSnapshot && taskId === undefined
+    ? p.pendingSnapshot : readPendingSnapshot(p.db, true, taskId)
+  return selectPendingIds(rows, rejectedIds, 'review')
+}
+
+function sealedPendingEntries(p: Project, taskId?: string): Entry[] | undefined {
+  if (!sealedForReview(p)) return undefined
+  const ids = reviewClusterIds(p, taskId)
+  // The anti-join hides approved notes before the cluster lookup. Check both
+  // sides against their originals unless the snapshot already checked every mark.
+  if (!p.sealedSnapshot) {
+    const seal = readSealState(p.db)
+    const rows = cachedStmt(p.db, `SELECT d.id, d.relative_path, d.digest, m.mark
+      FROM docs d LEFT JOIN file_marks m ON m.id=d.id WHERE d.kind IN ('note','wiki')`).all() as
+      Array<{ id: string, relative_path: string, digest: string, mark: string }>
+    // Selected members go through full source verification below.
+    if (!seal.sealed || !verifyFileMarksSync(p, rows.filter(row => !ids.has(row.id)), seal.sealedAtNs)) return undefined
   }
-  const clusterSql = taskId !== undefined
-    ? `WITH unapproved AS (
-         SELECT DISTINCT n.task_id, n.claim_hash FROM note_meta n
-         JOIN docs d ON d.id=n.id
-         WHERE n.task_id=? AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.dst=n.id AND r.relation='proposal' AND r.expected_digest=d.digest)
-       ),
-       cluster_notes AS (
-         SELECT n.id, n.task_id, n.claim_hash FROM note_meta n
-         JOIN unapproved u ON u.task_id=n.task_id AND u.claim_hash=n.claim_hash
-       )
-       SELECT cn.id AS id, cn.task_id AS task_id, cn.claim_hash AS claim_hash FROM cluster_notes cn
-       UNION ALL
-       SELECT r.src AS id, cn.task_id AS task_id, cn.claim_hash AS claim_hash
-         FROM refs r JOIN cluster_notes cn ON cn.id=r.dst WHERE r.relation='proposal'
-       UNION ALL
-       SELECT w.id AS id, w.task_id AS task_id, w.claim_hash AS claim_hash
-         FROM wiki_claims w JOIN unapproved u ON u.task_id=w.task_id AND u.claim_hash=w.claim_hash`
-    : `WITH unapproved AS (
-         SELECT DISTINCT n.task_id, n.claim_hash FROM note_meta n
-         JOIN docs d ON d.id=n.id
-         WHERE NOT EXISTS (SELECT 1 FROM refs r WHERE r.dst=n.id AND r.relation='proposal' AND r.expected_digest=d.digest)
-       ),
-       cluster_notes AS (
-         SELECT n.id, n.task_id, n.claim_hash FROM note_meta n
-         JOIN unapproved u ON u.task_id=n.task_id AND u.claim_hash=n.claim_hash
-       )
-       SELECT cn.id AS id, cn.task_id AS task_id, cn.claim_hash AS claim_hash FROM cluster_notes cn
-       UNION ALL
-       SELECT r.src AS id, cn.task_id AS task_id, cn.claim_hash AS claim_hash
-         FROM refs r JOIN cluster_notes cn ON cn.id=r.dst WHERE r.relation='proposal'
-       UNION ALL
-       SELECT w.id AS id, w.task_id AS task_id, w.claim_hash AS claim_hash
-         FROM wiki_claims w JOIN unapproved u ON u.task_id=w.task_id AND u.claim_hash=w.claim_hash`
-  const clusterRows = (taskId !== undefined ? cachedStmt(p.db, clusterSql).all(taskId) : cachedStmt(p.db, clusterSql).all()) as
-    Array<{ id: string, task_id: string, claim_hash: string }>
-  for (const row of clusterRows) {
-    if (activePairs.has(row.task_id + '\0' + row.claim_hash)) ids.add(row.id)
-  }
+  p.entries.source?.prefetch?.([...ids])
   const out: Entry[] = []
   for (const id of ids) {
     const entry = p.lookup(id)
@@ -434,13 +411,16 @@ function sealedPendingEntries(p: Project, taskId?: string): Entry[] | undefined 
     const kb = b.record.kind === 'note' ? 0 : b.record.kind === 'wiki' ? 1 : 2
     return ka - kb || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0)
   })
+  const references: string[] = []
   for (const { record } of out) {
     if (record.kind === 'note') {
-      for (const ref of record.refs) {
-        if (!p.lookup(ref.dst) || p.whole) return undefined
-      }
-      if (record.target_id && (!p.lookup(record.target_id) || p.whole)) return undefined
+      for (const ref of record.refs) references.push(ref.dst)
+      if (record.target_id) references.push(record.target_id)
     }
+  }
+  if (references.length) p.entries.source?.prefetch?.(references)
+  for (const id of references) {
+    if (!p.lookup(id) || p.whole) return undefined
   }
   return out
 }
@@ -752,7 +732,7 @@ export function projectStatus(p:Project,environment?:string) {
 // keepTarget publishes a correction as a separate decision when both rules still
 // apply. The reviewed digest keeps binding the target, so stale reviews still fail.
 export function approve(p: Project, id: string, digest: string, keepTarget = false, automatic = false) {
-  if (p.isSealed()) {
+  if (sealedForReview(p)) {
     const propWikis = cachedStmt(p.db, "SELECT src FROM refs WHERE dst=? AND relation='proposal'").all(id) as Array<{ src: string }>
     for (const row of propWikis) {
       const entry = p.lookup(row.src)

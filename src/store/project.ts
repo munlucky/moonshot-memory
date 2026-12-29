@@ -3,6 +3,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { join, posix, sep } from 'node:path'
 import { existsSync, mkdirSync, readdirSync, readFileSync, readSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
 import * as fsp from 'node:fs/promises'
+import { verifyFiles } from './verify-files.js'
 import { type Context, sessionKey, Fault, hash, inputDigest, parseRecordByFolder, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { replaceFile, stage } from './files.js'
@@ -10,6 +11,7 @@ import { keepDeletion } from './remote-config.js'
 import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, updateDirtyMarks, changedFolders, RecallDrift } from './recall-catalog.js'
 import { adjustEvidenceLayerTokens, adjustLayerStatsForSave, beginBulkDerivedRebuild, cachedStmt, deleteDerivedRecord, derivedStatements, docsizeTokens, finishBulkDerivedRebuild, indexDerivedRecord, isIndexSealed, readSealState, rebuildLayerStats, refreshSealFast, refreshWikiProposalStates, sealIndex, unsealIndex, type DerivedStatements } from './index-seal.js'
 import { loadRejectedIds } from './rejected.js'
+import { readPendingSnapshot, selectPendingIds, type PendingSnapshot } from './pending-snapshot.js'
 
 const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
 export const sessionDDL = ddl.split('PRAGMA user_version=1;')[1]!
@@ -180,7 +182,8 @@ export function isSqliteBusy(error: unknown): boolean {
 // until something walks all of them, and that walk is the full scan.
 type Source<T> = {find(id: string): T | undefined, all(): void}
 class Entries extends Map<string, Entry> {
-  source?: Source<Entry>
+  source?: Source<Entry> & { prefetch?(ids: string[]): void }
+  cached(id: string) { return super.get(id) }
   override get(id: string) {
     const known = super.get(id)
     if (known || !this.source) return known
@@ -241,6 +244,7 @@ export class Project {
   private readonly dirtyFolders = new Set<string>()
   private sealPending = false
   sealedSnapshot = false
+  pendingSnapshot?: PendingSnapshot
   // Only a full scan knows every damaged file.
   get diagnostics() {
     if (this.sealedSnapshot) return this.problems
@@ -369,15 +373,26 @@ export class Project {
     const doc = cachedStmt(db, 'SELECT relative_path, digest FROM docs WHERE id=?')
     const replaced = cachedStmt(db, "SELECT 1 FROM refs WHERE relation='supersedes' AND dst=?")
     const all = () => this.scan(false)
-    this.entries.source = {all, find: id => {
+    const find = (id: string, sealed = isIndexSealed(db)) => {
       const row = doc.get(id)
       if (!row) return undefined
       try {
-        const entry = verifySource(this.root, this.binding.project_id, String(row.relative_path), String(row.digest), this.checkedDirs, isIndexSealed(db))
+        const entry = verifySource(this.root, this.binding.project_id, String(row.relative_path), String(row.digest), this.checkedDirs, sealed)
         if (entry.record.id === id) return entry
       } catch { /* a changed or missing file: look at all of them */ }
       all()
       return this.entries.get(id)
+    }
+    this.entries.source = {all, find, prefetch: ids => {
+      // No writes or user callbacks can intervene in this synchronous batch.
+      // Recheck the seal on the next batch, and each file on its first lookup.
+      const sealed = isIndexSealed(db)
+      for (const id of ids) {
+        if (this.entries.cached(id)) continue
+        const entry = find(id, sealed)
+        if (!entry || this.whole) break
+        this.entries.set(id, entry)
+      }
     }}
     this.superseded.source = {all, find: id => replaced.get(id) ? true : undefined}
     return true
@@ -387,8 +402,23 @@ export class Project {
     this.scan(rebuild)
   }
 
+  // Keep the same eager/lazy split as sync(false), including the write lock.
+  async syncForScan() {
+    this.beginWrite()
+    if (!this.attach()) await this.rescanAsync()
+  }
+
+  async rescanAsync() {
+    this.applyPreloadedScan(false, await preloadRecords(this.root, this.binding.project_id))
+  }
+
   applyPreloadedScan(rebuild: boolean, preloaded: PreloadedScan) {
-    this.scan(rebuild, preloaded)
+    // A publication during preload invalidates the listing. Rescan under the write lock.
+    if ([...preloaded.marks].some(([folder, mark]) => directoryMark(this.root, folder) !== mark)) {
+      this.rescan(rebuild)
+    } else {
+      this.scan(rebuild, preloaded)
+    }
   }
 
   private scan(rebuild: boolean, preloaded?: PreloadedScan) {
@@ -999,11 +1029,6 @@ export function withReadOnlyProject<T>(
   } finally { p.close() }
 }
 
-function isDriftErrno(error: unknown): boolean {
-  const code = (error as { code?: string } | null | undefined)?.code
-  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'EISDIR'
-}
-
 // Overlap file stats, opens, reads and closes across the libuv pool.
 // Every path is lstat-verified as a regular file before opening (never follows symlinks/pipes on Windows).
 // Every descriptor is read strictly BEFORE post-read fstat (no read/stat race), and closed even on error.
@@ -1016,44 +1041,19 @@ export async function verifyRows(p:Project, rows:SourceRow[], accept:(row:Source
     return { row, relativePath, expected: String(row.digest), ...parseCanonicalPath(p.root, relativePath, checkedDirs) }
   })
   const results = new Array<{ok:true, entry:Entry}|{ok:false, reason:unknown}>(parsed.length)
-  const workers = Math.min(16, parsed.length)
-  let next = 0
-  await Promise.all(Array.from({length: workers}, async () => {
-    while (next < parsed.length) {
-      const i = next++
+  await verifyFiles({
+    count: parsed.length,
+    flags: openReadFlags,
+    path: i => parsed[i]!.path,
+    readContent: () => true,
+    consume(i, bytes) {
       const item = parsed[i]!
-      try {
-        let stBefore
-        try {
-          stBefore = await fsp.lstat(item.path, {bigint: true})
-        } catch (err) {
-          if (isDriftErrno(err)) throw new RecallDrift()
-          throw err
-        }
-        if (!stBefore.isFile()) throw new RecallDrift()
-        const mark = fingerprint(stBefore)
-        let fh
-        try {
-          fh = await fsp.open(item.path, item.flags)
-        } catch (err) {
-          if (isDriftErrno(err)) throw new RecallDrift()
-          throw err
-        }
-        try {
-          const bytes = await readHandleExact(fh, stBefore.size)
-          const stAfter = await fh.stat({bigint: true})
-          if (!stAfter.isFile() || fingerprint(stAfter) !== mark) throw new RecallDrift()
-          const entry = verifyBytes(item.folder, bytes, p.binding.project_id, item.relativePath, item.expected, trusted)
-          if (entry.record.id !== item.row.id) throw new RecallDrift()
-          results[i] = {ok: true, entry}
-        } finally {
-          await fh.close()
-        }
-      } catch (reason) {
-        results[i] = {ok: false, reason}
-      }
-    }
-  }))
+      const entry = verifyBytes(item.folder, bytes, p.binding.project_id, item.relativePath, item.expected, trusted)
+      if (entry.record.id !== item.row.id) throw new RecallDrift()
+      results[i] = {ok: true, entry}
+    },
+    recordError(i, reason) { results[i] = {ok: false, reason} }
+  })
   for (let i = 0; i < parsed.length; i++) {
     const r = results[i]!
     if (!r.ok) throw r.reason
@@ -1097,67 +1097,44 @@ function canonicalFullPath(
   return prefix + relativePath.slice(start)
 }
 
-export async function verifyFileMarks(
-  p: Project,
-  rows: Array<{ id: string, relative_path: string, mark: string, digest: string }>,
-  sealedAtNs: bigint
-) {
-  const len = rows.length
-  if (!len) return
-  const checkedDirs = new Set<string>(p.checkedDirs)
+type FileMark = { id: string, relative_path: string, mark: string, digest: string }
+type SnapshotMark = [path: string, mark: string, digest: string]
+
+// The all-files scan only needs the path, identity and digest. Keep the ID join
+// and coverage check in SQLite, without materializing IDs or named JS objects.
+function snapshotFileMarks(p: Project): SnapshotMark[] | undefined {
+  const count = p.db.prepare('SELECT count(*) AS n FROM docs').get()!.n
+  const stmt = p.db.prepare('SELECT d.relative_path, m.mark, d.digest FROM docs d JOIN file_marks m ON m.id=d.id')
+  stmt.setReturnArrays(true)
+  const rows = stmt.all() as unknown as SnapshotMark[]
+  return rows.length === count ? rows : undefined
+}
+
+export async function verifyFileMarks(p: Project, rows: FileMark[], sealedAtNs: bigint) {
+  await verifyMarkedPaths(p, rows.map(r => [r.relative_path, r.mark, r.digest]), sealedAtNs)
+}
+
+async function verifyMarkedPaths(p: Project, rows: SnapshotMark[], sealedAtNs: bigint) {
+  if (!rows.length) return
+  const checkedDirs = new Set(p.checkedDirs)
   const folderPrefixes = new Map<string, string>()
-  const paths = new Array<string>(len)
-  for (let i = 0; i < len; i++) {
-    paths[i] = canonicalFullPath(p.root, rows[i]!.relative_path, folderPrefixes, checkedDirs)
-  }
+  // Validate every path before any async work. The tuples are private to this scan.
+  for (const row of rows) row[0] = canonicalFullPath(p.root, row[0], folderPrefixes, checkedDirs)
   const nowNs = BigInt(Date.now()) * 1_000_000n
   const clockSkew = sealedAtNs === 0n || nowNs < sealedAtNs
   const racyCutoff = sealedAtNs - RACY_WINDOW_NS
-  let firstError: unknown
-  let firstErrorIndex = len
-  const workers = Math.min(16, len)
-  let next = 0
-  await Promise.all(Array.from({length: workers}, async () => {
-    while (next < len) {
-      const i = next++
-      if (i > firstErrorIndex) break
-      const row = rows[i]!
-      const filePath = paths[i]!
-      try {
-        let st
-        try {
-          st = await fsp.lstat(filePath, {bigint: true})
-        } catch (err) {
-          if (isDriftErrno(err)) throw new RecallDrift()
-          throw err
-        }
-        if (!st.isFile() || fingerprint(st) !== row.mark) throw new RecallDrift()
-        if (clockSkew || st.ctimeNs >= racyCutoff) {
-          let fh
-          try {
-            fh = await fsp.open(filePath, openReadFlags)
-          } catch (err) {
-            if (isDriftErrno(err)) throw new RecallDrift()
-            throw err
-          }
-          try {
-            const bytes = await readHandleExact(fh, st.size)
-            const stAfter = await fh.stat({bigint: true})
-            if (!stAfter.isFile() || fingerprint(stAfter) !== row.mark) throw new RecallDrift()
-            if (hash(bytes) !== row.digest) throw new RecallDrift()
-          } finally {
-            await fh.close()
-          }
-        }
-      } catch (reason) {
-        if (i < firstErrorIndex) {
-          firstErrorIndex = i
-          firstError = reason
-        }
-      }
+  await verifyFiles({
+    count: rows.length,
+    flags: openReadFlags,
+    path: i => rows[i]![0],
+    readContent(i, stat, mark) {
+      if (mark !== rows[i]![1]) throw new RecallDrift()
+      return clockSkew || stat.ctimeNs >= racyCutoff
+    },
+    consume(i, bytes) {
+      if (hash(bytes) !== rows[i]![2]) throw new RecallDrift()
     }
-  }))
-  if (firstErrorIndex < len) throw firstError
+  })
 }
 
 export function verifyFileMarksSync(
@@ -1196,42 +1173,11 @@ export function verifyFileMarksSync(
   }
 }
 
-function pendingClusterIds(p: Project): string[] {
+function pendingClusterIds(p: Project, full: boolean): string[] {
   const rejected = loadRejectedIds(p.root, p.binding.project_id)
-  const unapproved = p.db.prepare(`SELECT n.id, n.task_id, n.claim_hash FROM note_meta n
-    JOIN docs d ON d.id=n.id
-    WHERE NOT EXISTS (SELECT 1 FROM refs r WHERE r.dst=n.id AND r.relation='proposal' AND r.expected_digest=d.digest)`).all() as
-    Array<{ id: string, task_id: string, claim_hash: string }>
-  const active = unapproved.filter(r => !rejected.has(r.id))
-  if (!active.length) return []
-  const activePairs = new Set<string>()
-  const ids = new Set<string>()
-  for (const r of active) {
-    ids.add(r.id)
-    activePairs.add(r.task_id + '\0' + r.claim_hash)
-  }
-  const clusterRows = p.db.prepare(`
-    WITH unapproved AS (
-      SELECT DISTINCT n.task_id, n.claim_hash FROM note_meta n
-      JOIN docs d ON d.id=n.id
-      WHERE NOT EXISTS (SELECT 1 FROM refs r WHERE r.dst=n.id AND r.relation='proposal' AND r.expected_digest=d.digest)
-    ),
-    cluster_notes AS (
-      SELECT n.id, n.task_id, n.claim_hash FROM note_meta n
-      JOIN unapproved u ON u.task_id=n.task_id AND u.claim_hash=n.claim_hash
-    )
-    SELECT cn.id AS id, cn.task_id AS task_id, cn.claim_hash AS claim_hash FROM cluster_notes cn
-    UNION ALL
-    SELECT r.src AS id, cn.task_id AS task_id, cn.claim_hash AS claim_hash
-      FROM refs r JOIN cluster_notes cn ON cn.id=r.dst WHERE r.relation='proposal'
-    UNION ALL
-    SELECT r.dst AS id, cn.task_id AS task_id, cn.claim_hash AS claim_hash
-      FROM refs r JOIN cluster_notes cn ON cn.id=r.src WHERE r.relation='evidence'
-  `).all() as Array<{ id: string, task_id: string, claim_hash: string }>
-  for (const row of clusterRows) {
-    if (activePairs.has(row.task_id + '\0' + row.claim_hash)) ids.add(row.id)
-  }
-  return [...ids]
+  const rows = readPendingSnapshot(p.db, full)
+  if (full) p.pendingSnapshot = rows
+  return [...selectPendingIds(rows, rejected, 'sources')]
 }
 
 function fetchDocRows(p: Project, ids: string[]): SourceRow[] {
@@ -1253,14 +1199,12 @@ export async function withSnapshot<T>(binding:Binding, action:(p:Project)=>T, tr
   try {
     const seal = readSealState(p.db)
     if (seal.sealed) {
-      const docCount = Number((p.db.prepare('SELECT count(*) AS n FROM docs').get() as { n: number }).n)
-      const markRows = p.db.prepare('SELECT d.id, d.relative_path, m.mark, d.digest FROM docs d JOIN file_marks m ON m.id=d.id').all() as
-        Array<{ id: string, relative_path: string, mark: string, digest: string }>
-      if (markRows.length === docCount) {
+      const markRows = snapshotFileMarks(p)
+      if (markRows) {
         const prefetched = new Map<string, Entry>()
         const loadSealed = async () => {
-          await verifyFileMarks(p, markRows, seal.sealedAtNs)
-          const pendingIds = pendingClusterIds(p)
+          await verifyMarkedPaths(p, markRows, seal.sealedAtNs)
+          const pendingIds = pendingClusterIds(p, true)
           if (pendingIds.length) {
             await verifyRows(p, fetchDocRows(p, pendingIds), (_row, entry) => { prefetched.set(entry.record.id, entry) }, true)
           }
@@ -1332,13 +1276,11 @@ export async function withSummarySnapshot<T>(
     }
     const seal = readSealState(p.db)
     if (!seal.sealed) return await runFull()
-    const docCount = Number((p.db.prepare('SELECT count(*) AS n FROM docs').get() as { n: number }).n)
-    const markRows = p.db.prepare('SELECT d.id, d.relative_path, m.mark, d.digest FROM docs d JOIN file_marks m ON m.id=d.id').all() as
-      Array<{ id: string, relative_path: string, mark: string, digest: string }>
-    if (markRows.length !== docCount) return await runFull()
+    const markRows = snapshotFileMarks(p)
+    if (!markRows) return await runFull()
     const loadSelected = async () => {
-      await verifyFileMarks(p, markRows, seal.sealedAtNs)
-      const ids = pendingClusterIds(p)
+      await verifyMarkedPaths(p, markRows, seal.sealedAtNs)
+      const ids = pendingClusterIds(p, false)
       if (!ids.length) return
       await verifyRows(p, fetchDocRows(p, ids), (row, entry) => include(p, row, entry), true)
     }
@@ -1401,30 +1343,46 @@ async function preloadRecords(root: string, projectId: string): Promise<Preloade
   return { marks, items }
 }
 
+export function withDoctorAsync(binding: Binding, probe: (p: Project) => void, trace?: Timing) {
+  return withAsyncWrite(binding, async opened => {
+    const sync = () => opened.syncForScan()
+    if (trace) await trace.measureAsync('reconcile', sync)
+    else await sync()
+    const inspect = async () => {
+      probe(opened)
+      // On an attached index these probes precede the full scan triggered by entries.size.
+      if (!opened.whole) await opened.rescanAsync()
+      return {records:opened.entries.size, diagnostics:opened.diagnostics}
+    }
+    return trace ? trace.measureAsync('service', inspect) : inspect()
+  }, trace)
+}
+
 // Parallel file reading + full atomic SQLite rebuild for async callers (CLI reindex).
-export async function withReindexAsync<T>(
+export function withReindexAsync<T>(
   binding: Binding,
   action: (p: Project) => T,
   trace?: Timing,
   busyTimeoutMs = 2000
 ): Promise<T> {
+  return withAsyncWrite(binding, async opened => {
+    const sync = async () => {
+      const preloaded = await preloadRecords(opened.root, binding.project_id)
+      opened.beginWrite(busyTimeoutMs)
+      opened.applyPreloadedScan(true, preloaded)
+    }
+    if (trace) await trace.measureAsync('reconcile', sync)
+    else await sync()
+    return trace ? trace.measure('service', () => action(opened)) : action(opened)
+  }, trace)
+}
+
+async function withAsyncWrite<T>(binding: Binding, run: (p: Project) => Promise<T>, trace?: Timing): Promise<T> {
   let project: Project | undefined
   try {
     const open = () => new Project(binding)
     const opened = project = trace ? trace.measure('open', open) : open()
-    const sync = async () => {
-      const preloaded = await preloadRecords(opened.root, binding.project_id)
-      opened.beginWrite(busyTimeoutMs)
-      // Verify no folder changed while reading asynchronously; fall back to sync scan inside tx if so.
-      if ([...preloaded.marks].some(([folder, mark]) => directoryMark(opened.root, folder) !== mark)) {
-        opened.rescan(true)
-      } else {
-        opened.applyPreloadedScan(true, preloaded)
-      }
-    }
-    if (trace) await trace.measureAsync('reconcile', sync)
-    else await sync()
-    const result = trace ? trace.measure('service', () => action(opened)) : action(opened)
+    const result = await run(opened)
     const commit = () => opened.commit()
     if (trace) trace.measure('commit', commit)
     else commit()

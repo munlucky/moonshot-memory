@@ -214,19 +214,40 @@ function initial(b:Selected,project_id:string):State {
     next:0,excluded:false,dirty:false}
 }
 
-function inspectPending(binding:Binding,b:Selected,kept?:Kept) {
+type PreviewCheckpoint={
+  busyTimeoutMs:number
+  checkSource:()=>void
+  checkBase:(base:State|undefined)=>void
+  guard:()=>void
+}
+
+function inspectPending(binding:Binding,b:Selected,kept?:Kept,prefix?:PreviewCheckpoint) {
   const id=b.session_key
   const root=join(home(),'projects',binding.project_id)
   const inspect=(p?:Project)=>{
     const s=p?state(p,id):undefined
-    if (s?.excluded) return {excluded:true as const,state:s,pending:[] as Omit<SessionEvent,'segment_id'>[]}
-    valid(!s?.dirty && (!p || s || !hasFolder(p,id)))
-    if (p?.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()) {
-      valid(count(p,id)===(s?.count??0))
-    } else valid(!s)
+    if (s?.excluded) {
+      requireThat(!prefix,'EXCLUDED',3)
+      return {excluded:true as const,state:s,pending:[] as Omit<SessionEvent,'segment_id'>[]}
+    }
+    // A partial preview compares the cursor and events against the same
+    // fresh checkpoint after replay. The guard still rechecks the live file.
+    if (prefix) {
+      prefix.checkSource()
+      if (s) ready(p!,id,s)
+      prefix.checkBase(s)
+      prefix.guard()
+    }
+    if (!prefix || !s) {
+      valid(!s?.dirty && (!p || s || !hasFolder(p,id)))
+      if (p?.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()) {
+        valid(count(p,id)===(s?.count??0))
+      } else valid(!s)
+    }
     const pending=compare(s?p:undefined,s??initial(b,binding.project_id),b)
     return {excluded:false as const,state:s,pending}
   }
+  if (prefix) return transaction(binding,false,inspect,prefix.busyTimeoutMs,kept)
   const indexed=existsSync(join(root,'index.sqlite'))
   valid(indexed || !hasUnindexedSessionFiles(root))
   return indexed?transaction(binding,false,inspect,undefined,kept):inspect()
@@ -234,9 +255,9 @@ function inspectPending(binding:Binding,b:Selected,kept?:Kept) {
 
 export type PreviewOverlay = Map<string, {event_key:string,digest:string}[]>
 
-export function previewSession(binding:Binding,input:SessionBatch,overlay?:PreviewOverlay,kept?:Kept) {
+export function previewSession(binding:Binding,input:SessionBatch,overlay?:PreviewOverlay,kept?:Kept,prefix?:PreviewCheckpoint) {
   const b=selectEvents(binding.project_id,input)
-  const inspected=inspectPending(binding,b,kept)
+  const inspected=inspectPending(binding,b,kept,prefix)
   if (inspected.excluded) return {status:'excluded' as const,session_key:b.session_key,added:0}
   const prior=overlay?.get(b.session_key)??[]
   const byKey=new Map(prior.map((item,seq)=>[item.event_key,{seq,digest:item.digest}]))

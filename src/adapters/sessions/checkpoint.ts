@@ -4,12 +4,68 @@ import { Fault, hash, requireThat } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
 import type { Project } from '../../store/project.js'
 import { fingerprint } from '../../store/recall-catalog.js'
-import { state, transaction, type Kept, type State } from '../../store/session-index.js'
-import { storeSession } from '../../store/sessions.js'
+import { checkpointWindow, state, transaction, type Kept, type State } from '../../store/session-index.js'
+import { checkpoint, storeSession } from '../../store/sessions.js'
 import { readCompletedPrefix } from './completed-prefix.js'
 import type { ValidatedSource } from './read.js'
-import { discoverEntries } from './discover.js'
+import { discoverEntries, type Candidate } from './discover.js'
 import { activeSyncWithProof, createActiveGuard, saveSyncState, type SyncState, type TrackedFile } from './sync-state.js'
+
+type Confirmed='synced'|'excluded'|'partial'
+
+export function sameCursor(prior:TrackedFile,s:State|undefined) {
+  return !s?.excluded && s?.cursor?.format==='jsonl' && s.cursor.position===prior.cursor?.position &&
+    s.cursor.fingerprint===prior.cursor.fingerprint && s.next===prior.next
+}
+
+function unchangedKind(item:Candidate,prior:TrackedFile|undefined,preview:boolean):Confirmed|undefined {
+  if (!prior?.session_key || prior.mark!==item.mark || item.reason || item.sidecar || item.host==='agy') return
+  if (prior.status==='synced') return 'synced'
+  if (prior.status==='excluded' && prior.reason==='EXCLUDED') return 'excluded'
+  // A preview can have a more recent cursor in its overlay. Codex must read the tail.
+  if (!preview && item.host==='claude' && item.source==='claude' && prior.status==='partial' &&
+      prior.reason==='INCOMPLETE_TURN' && prior.cursor?.format==='jsonl' && prior.next!==undefined &&
+      prior.parser?.finished===false && !prior.parser.child && !/\.jsonl\.zst$/i.test(item.path)) return 'partial'
+}
+
+// Consume only a verified, contiguous prefix of the existing candidate order.
+// A miss returns control to ordinary incremental/replay handling before any later
+// checkpoint is inspected. A replay of pending commits is outside this window.
+export function unchangedCheckpoints(binding:Binding,candidates:Candidate[],saved:SyncState,
+  preview:boolean,busyTimeoutMs:number,kept:Kept) {
+  let first=0
+  let confirmed:Confirmed[]=[]
+  return (item:Candidate,index:number):Confirmed|undefined=>{
+    if (index>=first && index<first+confirmed.length) return confirmed[index-first]
+    const prior=saved.files[item.file_key]
+    const kind=unchangedKind(item,prior,preview)
+    if (!kind) return
+    const ids=[prior!.session_key!]
+    const kinds=[kind]
+    for (let i=index+1;i<candidates.length && ids.length<256;i++) {
+      const next=candidates[i]!
+      const file=saved.files[next.file_key]
+      const k=unchangedKind(next,file,preview)
+      if (!k) break
+      kinds.push(k)
+      ids.push(file!.session_key!)
+    }
+    const accept=(s:State,i:number):Confirmed|undefined=>{
+      const k=kinds[i]
+      if (k==='partial') return s.parser?.finished===false && sameCursor(saved.files[candidates[index+i]!.file_key]!,s)
+        ? 'partial' : undefined
+      if (s.excluded) return 'excluded'
+      if (k==='synced' && s.count>0) return 'synced'
+    }
+    if (ids.length>1) {
+      first=index
+      confirmed=checkpointWindow(binding,ids,busyTimeoutMs,kept,accept)
+      if (confirmed.length) return confirmed[0]
+    }
+    const s=checkpoint(binding,ids[0]!,busyTimeoutMs,kept)
+    return s && accept(s,0)
+  }
+}
 
 type Host='codex'|'claude'
 type Prefix=Awaited<ReturnType<typeof readCompletedPrefix>>
@@ -67,7 +123,7 @@ function verifyCursor(path:string,result:Prefix,base?:Pick<State,'cursor'|'next'
 }
 
 export async function prepareCheckpoint(binding:Binding,host:Host,path:string,saved:SyncState,active:()=>void,
-  opts:{cycle?:{kept:Kept},busyTimeoutMs?:number,onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>}) {
+  opts:{cycle?:{kept:Kept,dryRun:boolean},busyTimeoutMs?:number,onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>}) {
   const item=candidate(saved,host,path,!!opts.cycle)
   const prior=saved.files[item.file_key]
   const guard=()=>{
@@ -87,7 +143,8 @@ export async function prepareCheckpoint(binding:Binding,host:Host,path:string,sa
   requireThat(result.mark===item.mark && (!prior?.session_key || prior.session_key===session_key),
     'SOURCE_CHANGED',3)
   active()
-  checkExcluded(session_key)
+  // A dry run checks exclusion in the same read as the cursor and event comparison.
+  if (!opts.cycle?.dryRun) checkExcluded(session_key)
   // The parser snapshot describes the cut. Its persisted terminal hint must
   // describe the live file, including when recovery runs without a sync record.
   const parser={...result.parser,finished:report.terminal_turn}

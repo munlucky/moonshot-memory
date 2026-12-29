@@ -1,6 +1,6 @@
 import { maxDecoded } from './limits.js'
 import { createHash } from 'node:crypto'
-import { constants, realpathSync } from 'node:fs'
+import { constants, fstatSync, readSync, realpathSync } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -36,10 +36,10 @@ export type IncrementalCheckpoint={
   partialMark?:string
 }
 
-async function readExact(file:FileHandle,buf:Buffer,position:number) {
+function readExact(file:FileHandle,buf:Buffer,position:number) {
   let offset=0
   while (offset<buf.length) {
-    const {bytesRead}=await file.read(buf,offset,buf.length-offset,position+offset)
+    const bytesRead=readSync(file.fd,buf,offset,buf.length-offset,position+offset)
     requireThat(bytesRead>0,'SOURCE_CHANGED')
     offset+=bytesRead
   }
@@ -75,18 +75,17 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
     requireThat(!relative(path,realpathSync.native(path)),'UNSAFE_SOURCE')
     const mark=stamp(path)
     file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW))
-    const stat=await file.stat({bigint:true})
+    const stat=fstatSync(file.fd,{bigint:true})
     requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
     const parser=host==='agy'?agy!:host==='codex'?new Codex(binding,undefined,accepted):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
     let completedPosition=0
     if (limit) requireThat(mark===limit.mark,'SOURCE_CHANGED')
-    const input=file.createReadStream({autoClose:false,...(limit?{end:limit.position-1}:{})})
     const digest=createHash('sha256')
     const prefix=prior && createHash('sha256')
     if (prior) requireThat(!compressed && stat.size>=prior.bytes,'SOURCE_CHANGED')
     let pending=Buffer.alloc(0),tail=Buffer.alloc(0),bytes=0,lines=0
     const decoder=new TextDecoder('utf8',{fatal:true})
-    const consume=async (stream:AsyncIterable<Buffer>)=>{
+    const consume=async (stream:AsyncIterable<Buffer>|Buffer[])=>{
       for await (const chunk of stream) {
         onRead?.(chunk.length)
         if (prior && bytes<prior.bytes) prefix!.update(chunk.subarray(0,prior.bytes-bytes))
@@ -111,10 +110,20 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
         requireThat(pending.length<=maxLine,'LINE_TOO_LARGE')
       }
     }
-    if (compressed) await pipeline(input,createZstdDecompress(),consume)
-    else await pipeline(input,consume)
+    // Short transcripts and completed prefixes fit in one stream chunk. Keep the
+    // descriptor open across parsing and recheck both it and the path after reading.
+    const length=limit?.position??Number(stat.size)
+    if (!compressed && length<=64*1024) {
+      const chunk=Buffer.allocUnsafe(length)
+      readExact(file,chunk,0)
+      await consume(length?[chunk]:[])
+    } else {
+      const input=file.createReadStream({autoClose:false,...(limit?{end:limit.position-1}:{})})
+      if (compressed) await pipeline(input,createZstdDecompress(),consume)
+      else await pipeline(input,consume)
+    }
     if (limit) requireThat(bytes===limit.position && !pending.length,'SOURCE_CHANGED')
-    requireThat(fingerprint(await file.stat({bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
+    requireThat(fingerprint(fstatSync(file.fd,{bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
     if (prior) requireThat(prefix!.digest('hex')===prior.digest,'SOURCE_CHANGED')
     if (agy) verifyAgyAccess(binding,path,access!)
     const parsed=agy?agy.result(pending.length):parser.result()
@@ -202,7 +211,7 @@ export async function readIncremental(
     requireThat(!relative(path,realpathSync.native(path)),'UNSAFE_SOURCE')
     const mark=stamp(path)
     file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW))
-    const stat=await file.stat({bigint:true})
+    const stat=fstatSync(file.fd,{bigint:true})
     requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
     const fileId=[stat.dev,stat.ino].join(':')
     const fileIdHash=hash(fileId)
@@ -218,7 +227,7 @@ export async function readIncremental(
       let tail:Buffer=Buffer.alloc(0)
       if (windowLen>0) {
         const windowBuf=Buffer.alloc(windowLen)
-        await readExact(file,windowBuf,windowStart)
+        readExact(file,windowBuf,windowStart)
         onRead?.(windowLen)
         readBytes+=windowLen
         if (windowBuf[windowLen-1]!==10 || hash(windowBuf)!==checkpoint.cursor.fingerprint) {
@@ -262,7 +271,7 @@ export async function readIncremental(
             requireThat(pending.length<=maxLine,'LINE_TOO_LARGE')
           }
         }
-        requireThat(fingerprint(await file.stat({bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
+        requireThat(fingerprint(fstatSync(file.fd,{bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
         let parsed:ReturnType<typeof parser.result>
         try {
           parsed=parser.result(true)

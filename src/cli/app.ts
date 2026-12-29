@@ -1,12 +1,11 @@
 import { createRequire } from 'node:module'
-import { parseArgs } from 'node:util'
 import { readFileSync, accessSync, constants } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
-import { context, errorKind, Fault, requireThat } from '../domain/records.js'
+import { context, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
-import { withProject, withReindexAsync, withSnapshot, withSummarySnapshot } from '../store/project.js'
+import { withProject, withDoctorAsync, withReindexAsync, withSnapshot, withSummarySnapshot } from '../store/project.js'
 import type { BatchReviewAction } from '../domain/knowledge.js'
-import { timing } from '../diagnostics/timing.js'
+import { args, cmd, hookRequest, invoke, parseCommand, readInput, trace } from './invoke.js'
 import { withBatchQuery, withQuery } from '../store/recall-index.js'
 
 // Each command loads only what it runs.
@@ -14,7 +13,6 @@ const load = createRequire(import.meta.url)
 const checks = () => load('../domain/check.js') as typeof import('../domain/check.js')
 const handoffs = () => load('../domain/handoffs.js') as typeof import('../domain/handoffs.js')
 const knowledge = () => load('../domain/knowledge.js') as typeof import('../domain/knowledge.js')
-const queries = () => load('../retrieval/query.js') as typeof import('../retrieval/query.js')
 const interventions = () => load('../retrieval/intervention.js') as typeof import('../retrieval/intervention.js')
 const relay = () => load('../adapters/relay/import.js') as typeof import('../adapters/relay/import.js')
 const histories = () => load('./history.js') as typeof import('./history.js')
@@ -35,21 +33,6 @@ const sessions = () => load('../store/sessions.js') as typeof import('../store/s
 const sessionIndex = () => load('../store/session-index.js') as typeof import('../store/session-index.js')
 
 const isRecallMode = (arg:string) => ['--korean','--literal'].includes(arg.split('=',1)[0]!)
-const [cmd, ...args] = process.argv.slice(2)
-const hookRequest=process.env.MOONSHOT_MEMORY_HOOK
-delete process.env.MOONSHOT_MEMORY_HOOK
-const allowed: Record<string, string[]> = {
-    install:['yes','dry-run'], uninstall:['yes','dry-run'],
-    session:['boundary','interval','cycles','ids','task','apply','from','limit','digest','host','source','scope','target','root','dry-run','diagnose','summary','quiet'],
-    history:['apply','source','task','ids','target'], setup:['apply','restore','diagnose','dry-run','interactive'], init:[], bind:['root','project'], doctor:[], reindex:[], handoff:[],
-    check:['host','event','session','topic','task','watch','watch-imports','python-executable','environment','label'],
-    resume:['task','head','environment','run'], close:['task','head'],
-    relay:['run','task','confirm'], delete:['digest'],
-    send:['ids','to','remote','dry-run','digest'], receive:['from','remote','trust'],
-    remote:['dry-run','quiet'], export:['ids','to','dry-run','digest'], import:['from','trust'],
-    status:['environment','summary','quiet'], alert:[], propose:[], review:['task','environment','interactive'],
-    everywhere:['remove'], rules:['apply','remove'], 'hook-context':['host'], 'hook-config':[], auto:['days','text'], undo:[], answer:[], extract:['task','limit','host','dry-run'], approve:['digest','keep-target'], reject:['digest','undo','reason'], unreject:[], read:['environment'], recall:['environment','current','korean','literal'], context:['environment']
-}
 
 async function writeAlert(line: string) {
   try {
@@ -219,35 +202,14 @@ async function interactiveReview(
   return asJson ? {...result,...rules} : [result.summary_line,...(rules?.rule_files ?? []).map(f=>f.file+' 규칙 블록: '+f.status)].join('\n')
 }
 
-const trace = timing('cli', cmd && (Object.hasOwn(allowed,cmd) || cmd === 'launch') ? cmd : 'unknown')
-
 async function main() {
-  requireThat(cmd && Object.hasOwn(allowed, cmd))
-  const split = args.indexOf('--')
-  requireThat((cmd === 'check') === (split >= 0))
-  const flags = split < 0 ? args : args.slice(0,split)
-  const targeted = ['remote','everywhere','session','history','setup','approve','reject','unreject','review','relay','delete','rules','extract','hook-config','auto','undo','answer','recall'].includes(cmd)
-  const {values,positionals} = trace.measure('arguments', () => parseArgs({args:flags, allowPositionals:targeted, options:{
-    interval:{type:'string'}, cycles:{type:'string'}, boundary:{type:'string'},
-    host:{type:'string'}, session:{type:'string'}, event:{type:'string'}, topic:{type:'string',multiple:true},
-    apply:{type:'string'}, restore:{type:'string'}, diagnose:{type:'boolean'},
-    source:{type:'string'}, scope:{type:'string'}, target:{type:'string'}, digest:{type:'string'}, label:{type:'string'},
-    ids:{type:'string'}, to:{type:'string'}, 'dry-run':{type:'boolean'},
-    remote:{type:'string'}, from:{type:'string'}, limit:{type:'string'}, trust:{type:'string'},
-    run:{type:'string'}, confirm:{type:'string'},
-    days:{type:'string'}, text:{type:'boolean'}, yes:{type:'boolean'}, json:{type:'boolean'}, root:{type:'string'}, project:{type:'string'}, task:{type:'string'},
-    watch:{type:'string',multiple:true}, 'watch-imports':{type:'boolean'}, head:{type:'string'}, environment:{type:'string'},
-    'python-executable':{type:'string',multiple:true},
-    summary:{type:'boolean'}, quiet:{type:'boolean'}, current:{type:'boolean'}, korean:{type:'boolean'}, literal:{type:'boolean'},
-    undo:{type:'boolean'}, remove:{type:'boolean'}, reason:{type:'string'}, interactive:{type:'boolean'}, 'keep-target':{type:'boolean'}
-  }}))
-  requireThat(!targeted || cmd==='session' || (cmd==='recall' && !positionals.length) || cmd==='answer' || cmd==='auto' || cmd==='remote' || (cmd==='everywhere' && !positionals.length) || (cmd==='setup' && !positionals.length) ||
-    (cmd === 'review' ? positionals.length <= (values.task !== undefined || values.interactive ? 0 : 1) : positionals.length === 1))
-  for (const key of Object.keys(values)) requireThat(key === 'json' || allowed[cmd]!.includes(key))
-  if (values.korean || values.literal) requireThat(values.current && !(values.korean && values.literal))
-  requireThat(!values.quiet || values.summary || cmd==='remote')
+  if (process.argv[2] === 'launch') {
+    requireThat(args[1] === '--' || (!args.includes('--current') && !args.some(isRecallMode)))
+    trace.measure('service', () => launcher().launch(args))
+    return
+  }
+  const {cmd,split,flags,values,positionals} = parseCommand()
   const {root, project, task, head, environment} = values
-  if (environment !== undefined) requireThat(/^[0-9a-f]{64}$/.test(environment))
   if (cmd==='install' || cmd==='uninstall') return import('./install.js').then(api=>api.installCommand(cmd,values))
   if (cmd==='everywhere') {
     const id=positionals[0]
@@ -483,33 +445,8 @@ async function main() {
     process.exitCode = result.exit_code
     return result
   }
-  const input = cmd==='recall' && positionals.length ? {query:positionals[0]}
-    : ['handoff','propose','read','recall','context'].includes(cmd) ? trace.measure('input', () => JSON.parse(readFileSync(0,'utf8'))) : undefined
-  if (cmd === 'recall') {
-    return withQuery(binding,p=>values.current
-      ? queries().recallCurrent(p,input,environment,values.literal ? 'literal' : values.korean ? 'korean' : 'lexical')
-      : queries().recall(p,input,environment),trace)
-  }
+  const input = readInput(cmd,positionals)
   if (cmd === 'context') return withQuery(binding,p=>interventions().interventionContext(p,input,environment),trace)
-  if (cmd === 'read') {
-    const ids = input && typeof input === 'object' && Array.isArray((input as { ids?: unknown }).ids)
-      ? (input as { ids: unknown[] }).ids.filter((x): x is string => typeof x === 'string') : []
-    return ids.length && ids.length <= 5
-      ? withBatchQuery(binding, async p => {
-          const all = new Set(ids)
-          try {
-            const ph = ids.map(() => '?').join(',')
-            for (const row of p.db.prepare(`SELECT dst FROM refs WHERE src IN (${ph}) AND relation='evidence'`).all(...ids) as Array<{ dst: string }>) {
-              all.add(row.dst)
-            }
-          } catch { /* refs optional for prefetch; read() validates sources */ }
-          await p.prefetch([...all])
-        }, p => queries().read(p, input, environment), trace)
-      : withQuery(binding,p=>queries().read(p,input,environment),trace)
-  }
-  if (cmd === 'resume') return withQuery(binding,p=>handoffs().resume(p, {...(task !== undefined && {task_id:task}),
-        ...(values.run !== undefined && {run_id:values.run}),
-        ...(head !== undefined && {handoff_id:head})}, environment),trace)
   if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(async ({syncStatus})=>{
     const report=syncStatus(binding)
     const {approval,collection,derivation,schedule,next}=report
@@ -570,6 +507,15 @@ async function main() {
   if (cmd === 'review' && values.interactive) {
     return interactiveReview(binding, task, environment, !!values.json)
   }
+  if (cmd === 'doctor') {
+    const report = await withDoctorAsync(binding, p => {
+      accessSync(binding.root, constants.R_OK)
+      accessSync(p.root, constants.R_OK | constants.W_OK)
+      p.db.prepare('SELECT rowid FROM search WHERE search MATCH ?').all('"probe"')
+    }, trace)
+    return {binding_id:binding.binding_id, project_id:binding.project_id, node:process.version,
+      fts5:true, ...report}
+  }
   if (cmd === 'reindex') {
     return withReindexAsync(binding, p => {
       sessionIndex().rebuildSessions(p)
@@ -606,13 +552,6 @@ async function main() {
       case 'close':
         requireThat(task && head!=='')
         return handoffs().close(p, task, head)
-      case 'doctor': {
-        accessSync(binding.root, constants.R_OK)
-        accessSync(p.root, constants.R_OK | constants.W_OK)
-        p.db.prepare('SELECT rowid FROM search WHERE search MATCH ?').all('"probe"')
-        return {binding_id:binding.binding_id, project_id:binding.project_id, node:process.version,
-          fts5:true, records:p.entries.size, diagnostics:p.diagnostics}
-      }
       case 'reindex':
         sessionIndex().rebuildSessions(p)
         return {records:p.entries.size, diagnostics:p.diagnostics}
@@ -622,29 +561,7 @@ async function main() {
 }
 
 try {
-  if (process.argv[2] === 'launch') {
-    requireThat(args[1] === '--' || (!args.includes('--current') && !args.some(isRecallMode)))
-    trace.measure('service', () => launcher().launch(args))
-  } else {
-    const out = await main()
-    if (out !== undefined) console.log(typeof out === 'string' ? out : JSON.stringify(out))
-  }
-  if (cmd!=='install' && cmd!=='uninstall') trace.finish(process.exitCode ? 'error' : 'ok')
-} catch (error) {
-  const fault = error instanceof Fault ? error : error instanceof SyntaxError ||
-    String((error as NodeJS.ErrnoException).code).startsWith('ERR_PARSE_ARGS')
-    ? new Fault('INVALID_INPUT') : new Fault('STORE_ERROR', 4, undefined, errorKind(error))
-  // A user-level hook also runs in folders without a binding. There it adds nothing and never fails the session.
-  if (cmd==='hook-context' && args.some(arg=>arg==='--host' || arg.startsWith('--host='))) {
-    if (args.includes('--host=agy') || args[args.indexOf('--host')+1]==='agy') console.log('{}')
-    process.exit(0)
-  }
-  process.exitCode = fault.exit
-  if (cmd!=='install' && cmd!=='uninstall') trace.finish('error')
-  if (process.argv[2] === 'serve') process.exit(fault.exit)
-  if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({code:fault.code,retryable:true}))
-  else console.log(JSON.stringify({code:fault.code, record_id:fault.record_id, detail:fault.detail,
-    retryable:['BUSY','INDEX_PENDING'].includes(fault.code)}))
+  await invoke(main)
 } finally {
   if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !process.env.NODE_TEST_CONTEXT &&
       ((cmd==='auto' && ['card','run'].includes(args[0]!)) || (cmd==='remote' && args[0]==='sync'))) {

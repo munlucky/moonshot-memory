@@ -91,14 +91,62 @@ function stateFile(p:Project,id:string,create=false) {
   return join(directory(join(p.root,'collection'),create),id+'.json')
 }
 export function state(p:Project,id:string):State|undefined {
-  if (!lstatSync(join(p.root,'collection'),{throwIfNoEntry:false})) return
-  const path=stateFile(p,id)
-  const stat=lstatSync(path,{throwIfNoEntry:false})
+  const dir=join(p.root,'collection')
+  const stat=lstatSync(dir,{throwIfNoEntry:false})
   if (!stat) return
-  valid(stat.isFile() && stat.nlink===1)
+  valid(stat.isDirectory() && key.safeParse(id).success)
+  const path=join(dir,id+'.json')
+  const file=lstatSync(path,{throwIfNoEntry:false})
+  if (!file) return
+  valid(file.isFile() && file.nlink===1)
   const s=stateSchema.parse(JSON.parse(readFileSync(path,'utf8')))
   valid(s.session_key===id && s.project_id===p.binding.project_id)
   return s
+}
+
+// A contiguous run of read-only checks can share one snapshot. Read each checkpoint
+// in order, including duplicate ids. Stop at the first file needing reconciliation.
+// Never carry these counts across an await, source hook or publication.
+export function checkpointWindow<T>(binding:Binding,ids:string[],busyTimeoutMs:number,kept:Kept,
+  accept:(s:State,i:number)=>T|undefined):T[] {
+  const result=transaction(binding,false,p=>{
+    const version=p.db.prepare('PRAGMA data_version')
+    const before=version.get()!.data_version
+    const items:T[]=[]
+    let counts:Map<string,number>|undefined
+    for (const [i,id] of ids.entries()) {
+      const s=state(p,id)
+      if (!s) break
+      if (!s.excluded) {
+        valid(!s.dirty)
+        // The covering session_sequence index restricts work to the requested ids.
+        counts??=new Map(p.db.prepare(
+          'SELECT session_key,count(*) n FROM session_events WHERE session_key IN (SELECT value FROM json_each(?)) GROUP BY session_key'
+        ).all(JSON.stringify(ids)).map(r=>[String(r.session_key),Number(r.n)]))
+        // A writer can publish the next JSON after this transaction's first read.
+        // Only diagnose a count mismatch if the snapshot is still current.
+        if ((counts.get(id)??0)!==s.count) return {version,before,items:undefined}
+      }
+      const item=accept(s,i)
+      if (item===undefined) break
+      items.push(item)
+    }
+    return {version,before,items}
+  },busyTimeoutMs,kept)
+  // A different connection may have committed while the JSON files were read.
+  // Discard the entire provisional window and let the caller read one fresh checkpoint.
+  const reader=kept.reader!
+  try {
+    reader.checkFolders()
+    if (identityOf(join(reader.root,'index.sqlite'))!==kept.file ||
+        result.version.get()!.data_version!==result.before) return []
+    valid(result.items)
+    return result.items
+  } catch (error) {
+    if (error instanceof Fault) throw error
+    if (isSqliteBusy(error)) throw new Fault('BUSY',4)
+    throw new Fault('RECOVERY_REQUIRED',4,undefined,'open:'+errorKind(error))
+  }
 }
 export function serializeState(s:State) {
   return JSON.stringify(stateSchema.parse(s))+'\n'

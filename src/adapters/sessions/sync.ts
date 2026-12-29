@@ -19,7 +19,7 @@ export { enableSync, syncStatus, pauseSync, disableSync } from './sync-state.js'
 import { readIncremental, readSource, type IncrementalCheckpoint } from './read.js'
 import { decideCollection, resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from './decision.js'
 import { faultAttribution } from './transcript.js'
-import { checkSyncReplay, prepareCheckpoint } from './checkpoint.js'
+import { checkSyncReplay, prepareCheckpoint, sameCursor, unchangedCheckpoints } from './checkpoint.js'
 import {
   confirmBoundary, reconcileBoundaries, recordPendingBoundary,
   type BoundaryStage, type HeldRange, type BoundaryFailure, type RecoveredBoundaryEvent, type SessionTerminalHint
@@ -384,8 +384,10 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
         sources[item.source]!.last_error=entry.reason
       }
     }
-    let collectionYielded=false
+    const unchanged=unchangedCheckpoints(binding,candidates,saved,dryRun,busyTimeoutMs,kept)
+    let collectionYielded=false,candidateIndex=-1
     for (const item of files()) {
+      candidateIndex++
       if (item.host==='agy') continue
       const prior=saved.files[item.file_key]
       const srcStats=sources[item.source]!
@@ -414,11 +416,10 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
         continue
       }
 
-      // Fast path 1: unchanged synced file -> 0 bytes read.
-      if (prior && prior.status==='synced' && prior.mark===item.mark && prior.session_key) {
-        let sessionState:ReturnType<typeof checkpoint>
+      if (prior?.session_key && prior.mark===item.mark) {
+        let confirmed:ReturnType<typeof unchanged>
         try {
-          sessionState=checkpoint(binding,prior.session_key,busyTimeoutMs,kept)
+          confirmed=unchanged(item,candidateIndex)
         } catch (error) {
           if (scheduled && error instanceof Fault && error.code==='BUSY') {
             cycleDeferred++
@@ -430,42 +431,22 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           }
           throw error
         }
-        if (sessionState?.excluded) {
-          nextFiles[item.file_key]={...prior,status:'excluded',reason:'EXCLUDED',cursor:undefined,parser:undefined}
-          cycleExcluded++
-          continue
-        }
-        if (sessionState && sessionState.count>0) {
-          nextFiles[item.file_key]=prior
-          recordSourceSession(syncedSessionsBySource,prior.source,prior.session_key)
-          cycleUnchanged++
-          continue
-        }
-      }
-
-      // Fast path 1b: user-excluded session with unchanged mark -> verify still excluded, 0 bytes read.
-      if (prior && prior.status==='excluded' && prior.reason==='EXCLUDED' && prior.mark===item.mark && prior.session_key) {
-        let sessionState:ReturnType<typeof checkpoint>
-        try {
-          sessionState=checkpoint(binding,prior.session_key,busyTimeoutMs,kept)
-        } catch (error) {
-          if (scheduled && error instanceof Fault && error.code==='BUSY') {
-            cycleDeferred++
-            srcStats.last_error='CONTENTION_YIELD'
-            nextFiles[item.file_key]={...prior,status:'partial',reason:'CONTENTION_YIELD'}
-            recordSourceSession(partialSessionsBySource,prior.source,prior.session_key)
-            collectionYielded=true
-            break
-          }
-          throw error
-        }
-        if (sessionState?.excluded) {
-          if (prior.source!==item.source && sources[prior.source]) {
+        if (confirmed==='excluded') {
+          if (prior.status==='excluded' && prior.source!==item.source && sources[prior.source]) {
             srcStats.files--
             sources[prior.source]!.files++
           }
-          nextFiles[item.file_key]=prior
+          nextFiles[item.file_key]=prior.status==='excluded' ? prior :
+            {...prior,status:'excluded',reason:'EXCLUDED',cursor:undefined,parser:undefined}
           cycleExcluded++
+          continue
+        }
+        if (confirmed) {
+          nextFiles[item.file_key]=prior
+          const partial=confirmed==='partial'
+          recordSourceSession(partial?partialSessionsBySource:syncedSessionsBySource,prior.source,prior.session_key)
+          if (partial) cycleDeferred++
+          cycleUnchanged++
           continue
         }
       }
@@ -534,10 +515,7 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           }
           throw error
         }
-        if (sessionState && !sessionState.excluded && sessionState.cursor?.format==='jsonl' &&
-            sessionState.cursor.position===prior.cursor.position &&
-            sessionState.cursor.fingerprint===prior.cursor.fingerprint &&
-            sessionState.next===prior.next) {
+        if (sessionState && sameCursor(prior,sessionState)) {
           const unchangedPartial=prior.status==='partial' && prior.reason==='INCOMPLETE_TURN' && prior.mark===item.mark &&
             (item.source==='codex_jsonl'||item.source==='claude') && !prior.parser.child &&
             prior.parser.finished===false && sessionState.parser?.finished===false
@@ -727,20 +705,21 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
       try {
         const prefix=collectPrefix && (item.host==='codex'||item.host==='claude')
           ? await prepareCheckpoint(binding,item.host,item.path,saved,checkApproval,{
-              cycle:{kept},busyTimeoutMs,accepted,validated:'completedPosition' in result?result:undefined,
+              cycle:{kept,dryRun},busyTimeoutMs,accepted,validated:'completedPosition' in result?result:undefined,
               onRead:bytes=>{readBytes+=bytes;hooks?.onFileRead?.(item.path,bytes)}
             })
           : undefined
-        if (prefix) requireThat(prefix.result.partial && prefix.result.mark===result.mark &&
-          prefix.result.session_key===result.session_key,'SOURCE_CHANGED',3)
+        const checkSource=()=>{
+          if (prefix) requireThat(prefix.result.partial && prefix.result.mark===result.mark &&
+            prefix.result.session_key===result.session_key,'SOURCE_CHANGED',3)
+        }
+        if (!dryRun) checkSource()
         const batch=prefix?.result.batch??result.batch
         if ((decision.canStore || prefix) && batch) {
-          if (dryRun && prefix) {
-            prefix.checkBase(checkpoint(binding,result.session_key,busyTimeoutMs,kept))
-            prefix.guard()
-          }
           const savedResult=dryRun
-            ? previewSession(binding,batch,dryRunOverlay,kept)
+            ? previewSession(binding,batch,dryRunOverlay,kept,prefix && {
+                busyTimeoutMs,checkSource,checkBase:prefix.checkBase,guard:prefix.guard
+              })
             : storeSession(binding,batch,prefix?.parser??result.parser,prefix?.guard??checkApproval,
                 {...writeOpts,checkBase:base=>{
                   if (prefix) readBytes+=prefix.checkBase(base)
