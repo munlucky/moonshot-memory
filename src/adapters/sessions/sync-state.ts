@@ -1,7 +1,7 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { z } from '../../domain/z.js'
-import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
+import { Fault, hash, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { agySource, cursor, key, parserContext } from '../../domain/session.js'
 import { forServer, home, type Binding } from '../../store/bindings.js'
 import { replaceFile, stage } from '../../store/files.js'
@@ -123,13 +123,35 @@ export function emptySources(entries:ScopeEntry[],blocked:Record<string,string>,
 }
 
 const written=new Map<string,string>()
+
+// The digest of the state that was last checked and saved. The file is still read in full by every command. When its
+// bytes are the ones that were checked, the same check is not repeated. Never evidence: without a match everything is
+// checked. Raise CHECKED when syncStateSchema or a schema inside it changes.
+const CHECKED='sync state 1'
+const checkedFile=(binding:Binding)=>join(home(),'projects',binding.project_id,'checked-sync-'+binding.binding_id+'.json')
+const sameBytes=(binding:Binding,bytes:Buffer)=>{
+  try {
+    const mark=JSON.parse(readFileSync(checkedFile(binding),'utf8'))
+    return mark.schema===CHECKED && mark.project_id===binding.project_id && mark.binding_id===binding.binding_id && mark.digest===hash(bytes)
+  } catch { return false }
+}
+function markChecked(binding:Binding,payload:string) {
+  try {
+    const mark={schema:CHECKED,project_id:binding.project_id,binding_id:binding.binding_id,digest:hash(payload)}
+    // Without waiting for the disk: a mark that is lost or cut short matches nothing.
+    const path=checkedFile(binding),temp=path+'.'+process.pid+'.tmp'
+    writeFileSync(temp,JSON.stringify(mark)+'\n',{mode:0o600})
+    replaceFile(temp,path)
+  } catch { /* the next command checks the whole state */ }
+}
+
 function readState(binding:Binding,path:string) {
   const stat=lstatSync(path,{throwIfNoEntry:false})
   if (!stat) return undefined
   requireThat(stat.isFile() && stat.nlink===1,'RECOVERY_REQUIRED',4)
-  const raw=readFileSync(path,'utf8')
-  // These very bytes were validated by this process before it wrote them.
-  const parsed:SyncState=written.get(path)===raw ? JSON.parse(raw) : syncStateSchema.parse(JSON.parse(raw))
+  const bytes=readFileSync(path),raw=bytes.toString('utf8')
+  // These very bytes were validated before they were written, by this process or by an earlier one.
+  const parsed:SyncState=written.get(path)===raw || sameBytes(binding,bytes) ? JSON.parse(raw) : syncStateSchema.parse(JSON.parse(raw))
   requireThat(parsed.project_id===binding.project_id,'RECOVERY_REQUIRED',4)
   return remember(parsed)
 }
@@ -151,6 +173,19 @@ function syncSlot(binding:Binding) {
 
 export function loadSyncState(binding:Binding) {
   return syncSlot(binding).state
+}
+
+// The start of a session only asks whether this checkout has a state of its own. The checked bytes answer that.
+export function hasSyncState(binding:Binding) {
+  const root=join(home(),'projects',binding.project_id)
+  // The mark names this checkout, so an older shared file that matches it belongs to this checkout too.
+  for (const path of [join(root,'sync-'+binding.binding_id+'.json'),join(root,'collection','sync-state.json')]) {
+    const stat=lstatSync(path,{throwIfNoEntry:false})
+    if (!stat) continue
+    if (stat.isFile() && stat.nlink===1 && sameBytes(binding,readFileSync(path))) return true
+    break
+  }
+  return !!loadSyncState(binding)
 }
 
 function checkSnapshot(current:SyncState|undefined,expected:SyncState|undefined) {
@@ -342,6 +377,7 @@ export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState
     },options?.busyTimeoutMs)
     if (written.size>16) written.clear()
     written.set(target,payload)
+    markChecked(binding,payload)
     return validated
   } finally {
     if (stagedTemp) {

@@ -1,5 +1,6 @@
 import { missingExtraction } from './extraction-source.js'
 import { join } from 'node:path'
+import { order } from '../domain/records.js'
 import { compareClaims, normalizeClaim } from '../domain/knowledge.js'
 import { codeLike } from '../domain/session-extract.js'
 import { safeText } from '../domain/screen.js'
@@ -14,6 +15,9 @@ export type Provisional = {proposal_id:string, said:string, until:string}
 
 export const PROVISIONAL_MS = 21*86400_000
 const SHOWN = 5
+// The first localeCompare of a process loads the tables of a language. UTC times have the same order without them.
+const UTC = /^[\d:.T-]+Z$/
+const newest = (a:string, b:string) => UTC.test(a) && UTC.test(b) ? order(a,b) : a.localeCompare(b)
 const BYTES = 2000
 
 const HEAD = 'Unconfirmed temporary memory (미확인 임시 기억), learned from what the user said in earlier sessions. The current code, the repository ' +
@@ -34,7 +38,7 @@ const published = (p:RecallView, id:string) => !!p.db.prepare("SELECT 1 FROM ref
 // A statement about the code is outdated by the next change, and a pasted report of an agent looks like one. Only a rule may hold it.
 // Newest statement first. An older one that says the same or the opposite of a newer one or of a rule is left out.
 export function liveProvisional(b:Binding, items:Provisional[], now=Date.now()) {
-  const open = items.filter(i=>Date.parse(i.until)>now).sort((x,y)=>y.said.localeCompare(x.said))
+  const open = items.filter(i=>Date.parse(i.until)>now).sort((x,y)=>newest(y.said,x.said))
   if (!open.length) return []
   const gone = rejected(b)
   return withQuery(b,p=>{

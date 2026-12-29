@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { git, probeGit } from '../adapters/git/checkout.js'
+import { headState } from '../adapters/git/head.js'
+import { inputDigest } from '../domain/records.js'
 import { safeText } from '../domain/screen.js'
 import { home, type Binding } from './bindings.js'
 import { replaceFile, stage } from './files.js'
@@ -131,11 +133,35 @@ const BYTES = 2600
 // The first card may not take the room in which the second says what it was about.
 const SECOND = 450
 
+// How many commits lie between two commits never changes while the checkout has the same replacements and borders. Keep
+// the few numbers of the shown cards, so that a session start does not wait for a Git process. Only a number is kept:
+// a commit that is missing today may arrive tomorrow. A lost or damaged file only means asking Git again.
+const placesFile = (b:Binding) => join(home(),'projects',b.project_id,'card-places.json')
+const NUMBER = /^\d+$/
+type Places = {now:string, count(head:string):Promise<string>}
+// Everything or nothing: when one number is missing, Git answers all of them, for the commit that it names itself.
+function keptPlaces(b:Binding, cwd:string, heads:string[]) {
+  try {
+    const state = headState(cwd), now = state[0]
+    if (!now) return
+    const id = (head:string) => inputDigest('card place',[state,head])
+    let kept: Record<string,unknown> = {}
+    try { kept = Object(JSON.parse(readFileSync(placesFile(b),'utf8'))) } catch { /* none yet */ }
+    const known = (head:string) => { const n = kept[id(head)]; return typeof n==='string' && NUMBER.test(n) ? n : undefined }
+    const wanted = heads.filter(head=>head!==now)
+    const save = (counts:Map<string,string>) => {
+      const next = Object.fromEntries([...counts].filter(([,n])=>NUMBER.test(n)).map(([head,n])=>[id(head),n]))
+      try { replaceFile(stage(placesFile(b),JSON.stringify(next)+'\n'),placesFile(b)) } catch { /* asked again next time */ }
+    }
+    return {now,complete:wanted.every(head=>known(head)!==undefined),count:async (head:string)=>known(head)!,save}
+  } catch { return } // An unusual checkout: ask Git.
+}
+
 // The commit tells how old a note is better than its date.
-async function place(root:string, {branch,head,remote}:AnyCard, now:string) {
+async function place({branch,head,remote}:AnyCard, {now,count:between}:Places) {
   if (!head || !now) return {here:true,note:branch ? 'branch '+branch : ''}
   if (head===now) return {here:true,note:`branch ${branch ?? '(none)'}, no commit since`}
-  const count = await probeGit(root,['rev-list','--count','--ancestry-path',head+'..'+now])
+  const count = await between(head)
   // The work itself comes with git, not with the memory.
   if (remote && !count) return {here:true,note:`branch ${branch ?? '(none)'} at ${head.slice(0,8)}, which this computer does not have. Get it with git before you use Next`}
   if (!/^[1-9]\d*$/.test(count)) return {here:false,note:`on ${branch ?? 'another commit'}, not part of the current branch`}
@@ -148,9 +174,20 @@ export async function placeCards(b:Binding, cwd:string, now=Date.now()) {
   const cards = all.filter(c=>now-Date.parse(c.at)<=RECENT_MS).sort((x,y)=>Date.parse(y.at)-Date.parse(x.at)).slice(0,4)
   if (!cards.length) return []
   // Every card is compared with this one commit, also when HEAD moves meanwhile.
-  const head = await probeGit(cwd,['rev-parse','HEAD'])
-  return (await Promise.all(cards.map(async card=>({card,...await place(cwd,card,head)}))))
-    .sort((x,y)=>Number(y.here)-Number(x.here)).slice(0,2)
+  const kept = keptPlaces(b,cwd,cards.flatMap(c=>c.head ?? []))
+  let places: Places|undefined = kept?.complete ? kept : undefined
+  const counts = new Map<string,string>()
+  if (!places) {
+    const now = await probeGit(cwd,['rev-parse','HEAD'])
+    places = {now,async count(head) {
+      const n = await probeGit(cwd,['rev-list','--count','--ancestry-path',head+'..'+now])
+      counts.set(head,n)
+      return n
+    }}
+  }
+  const placed = await Promise.all(cards.map(async card=>({card,...await place(card,places)})))
+  if (counts.size && kept?.now===places.now) kept.save(counts)
+  return placed.sort((x,y)=>Number(y.here)-Number(x.here)).slice(0,2)
 }
 
 export async function cardBlock(b:Binding, cwd:string, room:number, now=Date.now(), cards=placeCards(b,cwd,now)) {

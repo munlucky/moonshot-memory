@@ -52,7 +52,7 @@ export function hookBinding() {
   const registered=boundRoots().some(b=>!relative(b.root,git.root))
   if (registered) {
     const binding=current()
-    if (syncState().loadSyncState(binding)) return binding
+    if (syncState().hasSyncState(binding)) return binding
   }
   return enroll(git.root).binding
 }
