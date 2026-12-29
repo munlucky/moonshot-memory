@@ -1,13 +1,13 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { cachedStmt } from './index-seal.js'
+import { fingerprint, RecallDrift } from './read-stable.js'
 
 export const folders = {evidence:'evidence',handoff:'handoffs',closure:'closures',note:'notes',wiki:'wiki',relay_snapshot:'relay'} as const
 export const extension = (folder: string) => folder === 'wiki' ? '.md' : '.json'
 
-type StatIdentity = {size:bigint,mtimeNs:bigint,ctimeNs:bigint,dev:bigint,ino:bigint}
-export const fingerprint = (s: StatIdentity) => `${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.dev}:${s.ino}`
-export class RecallDrift extends Error {}
+export { fingerprint, RecallDrift }
 
 export function stamp(path: string) {
   const s = lstatSync(path,{bigint:true,throwIfNoEntry:false})
@@ -27,7 +27,7 @@ export function directoryMarks(root: string) {
 }
 
 export function changedFolders(db: DatabaseSync, root: string, marks?: Map<string,string>) {
-  const saved = new Map(db.prepare('SELECT folder,mark FROM source_dirs').all().map(r=>[r.folder,r.mark]))
+  const saved = new Map(cachedStmt(db,'SELECT folder,mark FROM source_dirs').all().map(r=>[r.folder,r.mark]))
   const changed: string[] = []
   for (const [folder,mark] of marks ?? directoryMarks(root)) {
     if (!saved.has(folder)) throw new RecallDrift()

@@ -1,27 +1,28 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { setTimeout as wait } from 'node:timers/promises'
+import { setImmediate as turn, setTimeout as wait } from 'node:timers/promises'
 import { z } from '../../domain/z.js'
-import { Fault, inputDigest, requireThat, uuid } from '../../domain/records.js'
+import { Fault, inputDigest, order, requireThat, uuid } from '../../domain/records.js'
 import { clearText, task, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import { current, home, syncSiblings, loadBindingHistory, normalizeAttributionPath, uniqueCommits, type Binding } from '../../store/bindings.js'
 import { derive, evidence } from '../../store/episodes.js'
-import { replaceFile, stage } from '../../store/files.js'
+import { readEarly, replaceFile, stage, stageAsync, type EarlyBytes } from '../../store/files.js'
 import type { Project } from '../../store/project.js'
-import { RecallDrift, stamp } from '../../store/recall-catalog.js'
-import { release, transaction, type Kept } from '../../store/session-index.js'
+import { fingerprint, RecallDrift, stamp } from '../../store/recall-catalog.js'
+import { release, transaction, type EarlyStates, type Kept } from '../../store/session-index.js'
+import { openGroup, proveStates, Ungrouped } from '../../store/state-proof.js'
 import { advanceCursor, checkpoint, checkStoredPrefix, importSession, previewSession, storeSession, type PreviewOverlay } from '../../store/sessions.js'
-import { discoverEntries } from './discover.js'
-import { activeSyncWithProof, blockedSources, createActiveGuard, emptySources, enableSync, saveSyncState, type SyncSourceStatus, type SyncState, type TrackedFile } from './sync-state.js'
+import { candidateRecheck, discoverEntries, discoverTogether, separateScopes, type Candidate } from './discover.js'
+import { activeSyncWithProof, approvalWindow, blockedSources, createActiveGuard, emptySources, enableSync, prepareState, saveSyncState, type ReadyState, type SyncSourceStatus, type SyncState, type TrackedFile } from './sync-state.js'
 import { reconcileAgy } from './agy-sync.js'
 import { scheduledTarget } from './schedule.js'
 export { enableSync, syncStatus, pauseSync, disableSync } from './sync-state.js'
-import { readIncremental, readSource, type IncrementalCheckpoint } from './read.js'
+import { readIncremental, readSource, requirePlaced, SHORT, type IncrementalCheckpoint } from './read.js'
 import { decideCollection, resolveTerminalHint, TERMINAL_CONFIRMED_REASON } from './decision.js'
 import { faultAttribution } from './transcript.js'
 import { checkSyncReplay, prepareCheckpoint, sameCursor, unchangedCheckpoints } from './checkpoint.js'
 import {
-  confirmBoundary, reconcileBoundaries, recordPendingBoundary,
+  confirmBoundary, reconcileBoundaries, recordPendingBoundary, settledBoundaries,
   type BoundaryStage, type HeldRange, type BoundaryFailure, type RecoveredBoundaryEvent, type SessionTerminalHint
 } from './boundary.js'
 export { reconcileBoundaries } from './boundary.js'
@@ -200,6 +201,54 @@ function existingPaths() {
   }
 }
 
+// A file that was carried over is the same object.
+function sameFiles(saved:Record<string,TrackedFile>,next:Record<string,TrackedFile>) {
+  const ids=Object.keys(next)
+  return ids.length===Object.keys(saved).length && ids.every(id=>next[id]===saved[id])
+}
+
+// Open the next short transcripts together. One batch is ready while the following one is being opened.
+const EARLY_FILES=32
+function earlyReader(candidates:Candidate[],saved:SyncState,kept:Kept,approved:()=>void) {
+  type Batch={items:Candidate[],until:number,reads:Promise<(EarlyBytes|undefined)[]>}
+  const ready=new Map<Candidate,EarlyBytes>()
+  let covered=0,next:Batch|undefined
+  const wanted=(item:Candidate)=>{
+    if (item.reason || item.sidecar || item.host==='agy' || item.bytes>SHORT || !/\.jsonl$/i.test(item.path)) return false
+    const prior=saved.files[item.file_key]
+    return !prior || !prior.cursor && (prior.mark!==item.mark || prior.status==='partial')
+  }
+  const start=(from:number):Batch=>{
+    const items:Candidate[]=[]
+    let until=from
+    for (;until<candidates.length && items.length<EARLY_FILES;until++) if (wanted(candidates[until]!)) items.push(candidates[until]!)
+    if (items.length<2) return {items:[],until,reads:Promise.resolve([])}
+    approved()
+    const reads=readEarly(items.map(item=>item.path),SHORT)
+    kept.reading=reads
+    return {items,until,reads}
+  }
+  return async (item:Candidate,index:number)=>{
+    if (candidates[index]!==item) return
+    while (index>=covered) {
+      const batch=next ?? start(index)
+      next=undefined
+      ready.clear()
+      covered=batch.until
+      const bytes=await batch.reads
+      batch.items.forEach((file,i)=>{
+        const got=bytes[i]
+        // Only the very file that was discovered, in the folder that was resolved then.
+        if (got && fingerprint(got.stat)===file.mark) ready.set(file,got)
+      })
+      if (batch.items.length===EARLY_FILES && index<covered && covered<candidates.length) next=start(covered)
+    }
+    const found=ready.get(item)
+    ready.delete(item)
+    return found
+  }
+}
+
 function candidatePriority(source:string) {
   if (source==='codex_jsonl' || source==='claude' || source==='qwen') return 0
   if (source==='claude_subagents' || source==='qwen_subagents') return 1
@@ -207,6 +256,14 @@ function candidatePriority(source:string) {
   if (source==='codex_zst') return 3
   if (source==='codex_archive_zst') return 4
   return 5
+}
+
+// True only for a result that goes on to the replay of its completed prefix, whose guard looks at the path again.
+function replays(item:Candidate,result:Awaited<ReturnType<typeof readIncremental>>) {
+  return !result.child && (item.source==='codex_jsonl' || item.source==='claude') &&
+    'completedPosition' in result && result.completedPosition>0 &&
+    decideCollection({host:item.host,child:false,unknownParent:result.unknownParent,pendingBytes:result.report.pending_bytes,
+      terminalTurn:result.report.terminal_turn,validEventCount:result.report.events,hasPriorCursor:false}).reason==='INCOMPLETE_TURN'
 }
 
 export async function startSync(binding:Binding,source:string,apply?:string) {
@@ -217,7 +274,21 @@ export async function startSync(binding:Binding,source:string,apply?:string) {
 
 export async function runSync(binding:Binding,raw:object={},trigger:'start'|'manual'|'scheduled'='manual',hooks?:SyncHooks) {
   const kept:Kept={}
-  try { return await runCycles(binding,raw,trigger,hooks,kept) } finally { release(kept) }
+  const run=async ()=>{
+    try { return await runCycles(binding,raw,trigger,hooks,kept) } finally {
+      release(kept)
+      await kept.reading
+    }
+  }
+  const {dryRun,cycles}=raw as {dryRun?:unknown,cycles?:unknown}
+  if (dryRun!==true || cycles!==undefined || hooks) return run()
+  const group=kept.group=openGroup(binding)
+  try { return await run() } catch (error) {
+    // An error found in files that have changed since says nothing about them.
+    if (!(error instanceof Ungrouped) && await group.holds()) throw error
+  }
+  kept.group=kept.leased=undefined
+  return run()
 }
 
 async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'scheduled',hooks:SyncHooks|undefined,kept:Kept) {
@@ -253,10 +324,20 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
     const manifestProof=active.manifest
     if (scheduled) requireThat(saved.schedule?.target===scheduledTarget(binding),'SCHEDULE_DISABLED',3)
     const guard=createActiveGuard(binding,saved,manifestProof)
+    const approval=approvalWindow(guard,kept)
+    kept.lease=approval.lease
     lastScopeDigest=saved.scope_digest!
     blocked=blockedSources(binding,saved)
-    const candidates=discoverEntries(saved.entries).sort((a,b)=>
-      candidatePriority(a.source)-candidatePriority(b.source) || b.bytes-a.bytes || a.file_key.localeCompare(b.file_key))
+    const unchangedSource=candidateRecheck(saved.entries)
+    if (!separateScopes(saved.entries)) kept.group=undefined
+    const group=kept.group
+    // The system looks at the state files and at the transcripts at the same time.
+    const states:EarlyStates=new Map()
+    const known=Object.values(saved.files).filter(f=>f.session_key && f.host!=='agy' && f.status!=='held')
+    const proof=known.length>8 ? proveStates(binding,known.map(f=>f.session_key!),busyTimeoutMs,kept) : undefined
+    kept.reading=proof?.ready
+    const candidates=(await discoverTogether(saved.entries)).sort((a,b)=>
+      candidatePriority(a.source)-candidatePriority(b.source) || b.bytes-a.bytes || order(a.file_key,b.file_key))
     const now=new Date().toISOString()
     const nextFiles:Record<string,TrackedFile>={}
     const prefixChecks:((p:Project)=>void)[]=[]
@@ -384,8 +465,16 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
         sources[item.source]!.last_error=entry.reason
       }
     }
-    const unchanged=unchangedCheckpoints(binding,candidates,saved,dryRun,busyTimeoutMs,kept)
-    let collectionYielded=false,candidateIndex=-1
+    // No early read may still hold a state file when a session is stored.
+    await proof?.ready
+    const unchanged=unchangedCheckpoints(binding,candidates,saved,dryRun,busyTimeoutMs,kept,states,proof)
+    // A preview settles its approval before it returns. A write checks it inside each of its transactions.
+    const rooted=()=>{
+      if (dryRun) approval.defer()
+      return true
+    }
+    const readAhead=earlyReader(candidates,saved,kept,dryRun?approval.defer:guard)
+    let collectionYielded=false,candidateIndex=-1,turnAt=performance.now()
     for (const item of files()) {
       candidateIndex++
       if (item.host==='agy') continue
@@ -417,9 +506,10 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
       }
 
       if (prior?.session_key && prior.mark===item.mark) {
-        let confirmed:ReturnType<typeof unchanged>
+        let confirmed:ReturnType<typeof unchanged.confirm>
+        await unchanged.ahead(item,candidateIndex)
         try {
-          confirmed=unchanged(item,candidateIndex)
+          confirmed=unchanged.confirm(item,candidateIndex)
         } catch (error) {
           if (scheduled && error instanceof Fault && error.code==='BUSY') {
             cycleDeferred++
@@ -532,15 +622,35 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
         }
       }
 
+      // Short files are read without the thread pool. Let timers and signals of the host process run too.
+      if (performance.now()-turnAt>=50) {
+        await turn()
+        turnAt=performance.now()
+      }
       let result:Awaited<ReturnType<typeof readIncremental>>|undefined
       let readError:Fault|undefined
+      let early=incCheckpoint?undefined:await readAhead(item,candidateIndex)
       for (let attempt=0;attempt<2;attempt++) {
         try {
           result=await readIncremental(binding,item.host,item.path,incCheckpoint,
-            hooks?.onFileRead ? bytes=>hooks.onFileRead!(item.path,bytes) : undefined,accepted)
+            hooks?.onFileRead ? bytes=>hooks.onFileRead!(item.path,bytes) : undefined,accepted,{early,rooted,grouped:!!group})
+          if (early) group?.item(item.path,item.mark)
+          // The guard of a replayed prefix resolves the folder. Any other result needs that now.
+          if (early && !group && !replays(item,result)) requirePlaced(item.path)
           readError=undefined
           break
-        } catch (error) {
+        } catch (caught) {
+          let error=caught
+          result=undefined
+          if (early && error instanceof Fault && error.exit===2) {
+            if (error.code==='SOURCE_CHANGED') {
+              // The file is no longer the one that was read ahead. Read it as if there had been no early bytes.
+              early=undefined
+              attempt--
+              continue
+            }
+            try { requirePlaced(item.path) } catch (moved) { error=moved }
+          }
           if (error instanceof Fault && error.code==='SOURCE_CHANGED' && error.exit===2) {
             readError=error
             continue
@@ -692,12 +802,13 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
       }
 
       const {recheckRoot}=result
-      const checkApproval=()=>{
-        guard()
+      const recheck=(approved:()=>void)=>()=>{
+        approved()
         if (checkedBindings!==undefined)
           requireThat(checkedBindings===statMark(join(home(),'bindings.json')),'SYNC_STATE_CHANGED',3)
         try { recheckRoot?.() } catch { throw new Fault('SYNC_STATE_CHANGED',3) }
       }
+      const checkApproval=recheck(approval.check)
       const writeOpts={kept,busyTimeoutMs,beforeCommit:()=>hooks?.onStage?.('before_session_commit')}
       const terminalReason=!result.parser && sourceCategory==='claude_subagents' && decision.terminal
         ? TERMINAL_CONFIRMED_REASON
@@ -705,7 +816,8 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
       try {
         const prefix=collectPrefix && (item.host==='codex'||item.host==='claude')
           ? await prepareCheckpoint(binding,item.host,item.path,saved,checkApproval,{
-              cycle:{kept,dryRun},busyTimeoutMs,accepted,validated:'completedPosition' in result?result:undefined,
+              cycle:{kept,dryRun,item,unchanged:group ? found=>{group.item(found.path,found.mark);return true} : unchangedSource,defer:recheck(approval.defer)},busyTimeoutMs,accepted,validated:'completedPosition' in result?result:undefined,
+              rooted,
               onRead:bytes=>{readBytes+=bytes;hooks?.onFileRead?.(item.path,bytes)}
             })
           : undefined
@@ -780,7 +892,14 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
           recordSourceSession(syncedSessionsBySource,sourceCategory,result.session_key)
           if (!dryRun) catStats.last_success_at=now
         }
-      } catch (error) {
+      } catch (caught) {
+        let error=caught
+        // A lost approval comes before anything that was found while it was assumed.
+        approval.settle()
+        // Only a replayed prefix has not had its path resolved yet.
+        if (early && collectPrefix && error instanceof Fault && (error.exit===2 || error.exit===3)) {
+          try { requirePlaced(item.path) } catch (moved) { error=moved }
+        }
         if (scheduled && error instanceof Fault && error.code==='BUSY') {
           cycleDeferred++
           catStats.last_error='CONTENTION_YIELD'
@@ -859,49 +978,16 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
         }
       }
     }
-    release(kept)
+    if (group && !await group.holds()) throw new Ungrouped()
+    approval.settle()
     if (collectionYielded) {
+      release(kept)
       finalizeYield(true)
       break
     }
 
     for (const [src,set] of syncedSessionsBySource) sources[src]!.synced_sessions=set.size
     for (const [src,set] of partialSessionsBySource) sources[src]!.partial_sessions=set.size
-
-    let collected:SyncState|undefined
-    if (!dryRun) {
-      const status=cycleHeld?'held':cycleDeferred?'partial':
-        Object.values(sources).some(s=>s.enabled && s.blocked_reason)?'blocked':'complete'
-      const nextState:SyncState={
-        ...saved,
-        updated_at:now,
-        last_run_at:now,
-        ...(status==='complete'?{last_success_at:now}:{}),
-        ...(saved.schedule && scheduled?{schedule:{...saved.schedule,last_invocation_at:now}}:{}),
-        collection:{status,added_events:cycleAdded,held:cycleHeld,partial:cycleDeferred,trigger},
-        derivation:{status:'pending',failed:0,recovered:0,conflicts:0,reasons:[],
-          last_success_at:saved.derivation?.last_success_at},
-        sources,
-        files:nextFiles
-      }
-      try {
-        collected=saveSyncState(binding,nextState,saved,true,{
-          busyTimeoutMs,
-          manifestProof,
-          checkCurrent:p=>{for (const check of prefixChecks) check(p)},
-          beforeCommit:()=>hooks?.onStage?.('before_collection_state_save')
-        })
-        if (Object.keys(nextFastPath).length>0 || Object.keys(priorFastPath).length>0) {
-          try { saveFastPathCache(binding,nextFastPath,savedFastPath) } catch { /* non-critical optimization cache */ }
-        }
-      } catch (error) {
-        if (scheduled && error instanceof Fault && error.code==='BUSY') {
-          finalizeYield(false)
-          break
-        }
-        throw error
-      }
-    }
 
     const terminalBySession=new Map<string,SessionTerminalHint>()
     for (const tf of Object.values(nextFiles)) {
@@ -929,9 +1015,64 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
         }))
       }
     }
+    // Nothing was stored and no file moved on. Then the boundaries can be settled as well, and one save records the
+    // whole run. The disk writes that state while this thread compares the boundaries.
+    const same=!dryRun && !hooks?.onStage && proof && sameFiles(saved.files,nextFiles)
+    if (!same) release(kept)
+    let settled:ReturnType<typeof settledBoundaries>
+    let collected:SyncState|undefined
+    if (!dryRun) {
+      const status=cycleHeld?'held':cycleDeferred?'partial':
+        Object.values(sources).some(s=>s.enabled && s.blocked_reason)?'blocked':'complete'
+      const nextState:SyncState={
+        ...saved,
+        updated_at:now,
+        last_run_at:now,
+        ...(status==='complete'?{last_success_at:now}:{}),
+        ...(saved.schedule && scheduled?{schedule:{...saved.schedule,last_invocation_at:now}}:{}),
+        collection:{status,added_events:cycleAdded,held:cycleHeld,partial:cycleDeferred,trigger},
+        derivation:{status:'pending',failed:0,recovered:0,conflicts:0,reasons:[],
+          last_success_at:saved.derivation?.last_success_at},
+        sources,
+        files:nextFiles
+      }
+      let ready:ReadyState|undefined
+      if (same) {
+        const plan=prepareState({...nextState,derivation:{status:'complete',failed:0,recovered:0,conflicts:0,reasons:[],
+          proposed:0,held:0,last_success_at:new Date().toISOString()}})
+        const staging=stageAsync(join(home(),'projects',binding.project_id,'.sync-state'),plan.payload).catch(()=>undefined)
+        kept.reading=staging
+        try {
+          settled=settledBoundaries(binding,{incremental:true,idleMs:config.idleMs,now:config.now,terminalBySession,busyTimeoutMs,proof})
+        } catch { /* the ordinary pass below reports it */ }
+        release(kept)
+        const temp=await staging
+        if (settled) ready={...plan,temp}
+        else if (temp) try { unlinkSync(temp) } catch { /* already gone */ }
+      }
+      try {
+        collected=saveSyncState(binding,nextState,saved,true,{
+          ready,
+          busyTimeoutMs,
+          manifestProof,
+          checkCurrent:p=>{for (const check of prefixChecks) check(p)},
+          beforeCommit:()=>hooks?.onStage?.('before_collection_state_save')
+        })
+        if (Object.keys(nextFastPath).length>0 || Object.keys(priorFastPath).length>0) {
+          try { saveFastPathCache(binding,nextFastPath,savedFastPath) } catch { /* non-critical optimization cache */ }
+        }
+      } catch (error) {
+        if (scheduled && error instanceof Fault && error.code==='BUSY') {
+          finalizeYield(false)
+          break
+        }
+        throw error
+      }
+    }
+
     const derivationGuard=collected?createActiveGuard(binding,collected,manifestProof):undefined
-    let boundaryReport:ReturnType<typeof reconcileBoundaries>
-    try {
+    let boundaryReport=settled!
+    if (!settled) try {
       boundaryReport=reconcileBoundaries(binding,{
         incremental:true,
         idleMs:config.idleMs,
@@ -950,9 +1091,10 @@ async function runCycles(binding:Binding,raw:object,trigger:'start'|'manual'|'sc
       }
       throw error
     }
+    if (dryRun && approval.used) approval.check()
     proposals.push(...boundaryReport.proposal_ids)
     heldRanges=boundaryReport.held
-    if (collected) {
+    if (collected && !settled) {
       const {failed,recovered,conflicts}=boundaryReport
       const status=failed.length?'failed':conflicts?'conflict':'complete'
       try {

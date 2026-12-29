@@ -4,11 +4,15 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync } f
 import { z } from '../domain/z.js'
 import { errorKind, Fault, hash, requireThat, uuid } from '../domain/records.js'
 import { cursor, host, key, parserContext, segmentKey, stored, task, type SessionEvent } from '../domain/session.js'
-import { replaceFile, stage } from './files.js'
+import { readEarly, replaceFile, stage, type EarlyBytes } from './files.js'
+import { cachedStmt } from './index-seal.js'
+import { fingerprint } from './recall-catalog.js'
+import { home } from './bindings.js'
 import { identityOf, isSqliteBusy, Project, sessionDDL } from './project.js'
 import type { Binding } from './bindings.js'
+import type { Group } from './state-proof.js'
 
-const maxBytes=256*1024
+export const maxBytes=256*1024
 export const boundaryEntry=z.strictObject({
   boundary:z.enum(['switch','end','idle']),
   task_id:task,
@@ -34,7 +38,9 @@ export function valid(value:unknown):asserts value {
   requireThat(value,'RECOVERY_REQUIRED',4)
 }
 // Many short reads in a row may keep one connection open. Each still has a transaction of its own, so it sees the latest commit.
-export type Kept={reader?:Project,file?:string}
+// With a lease the caller has checked the folders a moment ago and checks them again before it uses the results.
+// "reading" are files that the run asked for ahead of time. The run waits for them before it ends.
+export type Kept={reader?:Project,file?:string,lease?:()=>boolean,leased?:string,reading?:Promise<unknown>,group?:Group}
 export function release(kept:Kept) {
   kept.reader?.close()
   kept.reader=undefined
@@ -46,20 +52,29 @@ export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,
     if (kept) {
       valid(!write)
       if (kept.reader && (kept.reader.binding!==binding || !kept.file ||
-          identityOf(join(kept.reader.root,'index.sqlite'))!==kept.file)) release(kept)
-      kept.reader?.checkFolders()
+          // A group looks at the index once, at its end.
+          !kept.group && identityOf(join(kept.reader.root,'index.sqlite'))!==kept.file)) release(kept)
+      if (kept.reader) {
+        kept.reader.leased=!!kept.lease?.()
+        if (kept.reader.leased) kept.leased=kept.reader.root
+        else kept.reader.checkFolders()
+        kept.reader.absent=kept.reader.leased ? kept.group?.absent : undefined
+      }
     }
     p=kept?.reader ?? new Project(binding,!write)
-    if (kept && !kept.reader) kept.file=identityOf(join(p.root,'index.sqlite'))
+    if (kept && !kept.reader) {
+      kept.file=identityOf(join(p.root,'index.sqlite'))
+      kept.group?.opened(kept.file)
+    }
     if (kept) kept.reader=undefined
     step='begin'
     if (write) {
       p.beginWrite(busyTimeoutMs)
-      p.db.exec(sessionDDL)
+      p.db.exec(sessionDDL())
     } else {
       const timeout=Math.max(0,Math.floor(busyTimeoutMs))
       p.db.exec(`PRAGMA busy_timeout=${timeout}; BEGIN`)
-      valid(p.db.prepare('PRAGMA user_version').get()?.user_version===1)
+      valid(cachedStmt(p.db,'PRAGMA user_version').get()?.user_version===1)
     }
     step='run'
     const result=run(p)
@@ -77,6 +92,17 @@ export function transaction<T>(binding:Binding,write:boolean,run:(p:Project)=>T,
     throw new Fault('RECOVERY_REQUIRED',4,undefined,step+':'+errorKind(e))
   } finally {if (!kept?.reader) p?.close()}
 }
+export function checkKept(kept:Kept) {
+  const root=kept.leased
+  kept.leased=undefined
+  try {
+    if (root!==undefined) collectionFolder(root)
+    kept.reader?.checkFolders()
+  } catch (e) {
+    if (e instanceof Fault) throw e
+    throw new Fault('RECOVERY_REQUIRED',4,undefined,'open:'+errorKind(e))
+  }
+}
 function directory(path:string,create=false) {
   if (create && !lstatSync(path,{throwIfNoEntry:false})) mkdirSync(path,{mode:0o700})
   valid(lstatSync(path).isDirectory())
@@ -91,31 +117,56 @@ function stateFile(p:Project,id:string,create=false) {
   return join(directory(join(p.root,'collection'),create),id+'.json')
 }
 export function state(p:Project,id:string):State|undefined {
-  const dir=join(p.root,'collection')
+  if (p.leased && p.absent?.(id)) return
+  // Under a lease checkKept() looks at the folder before anything read from it is used.
+  const dir=p.leased ? join(p.root,'collection') : stateFolder(p)
+  return dir===undefined ? undefined : stateIn(p,dir,id)
+}
+const stateFolder=(p:Project)=>collectionFolder(p.root)
+function collectionFolder(root:string) {
+  const dir=join(root,'collection')
   const stat=lstatSync(dir,{throwIfNoEntry:false})
   if (!stat) return
-  valid(stat.isDirectory() && key.safeParse(id).success)
+  valid(stat.isDirectory())
+  return dir
+}
+function stateIn(p:Project,dir:string,id:string,early?:EarlyBytes):State|undefined {
+  valid(key.safeParse(id).success)
   const path=join(dir,id+'.json')
-  const file=lstatSync(path,{throwIfNoEntry:false})
+  const file=lstatSync(path,{bigint:true,throwIfNoEntry:false})
   if (!file) return
-  valid(file.isFile() && file.nlink===1)
-  const s=stateSchema.parse(JSON.parse(readFileSync(path,'utf8')))
-  valid(s.session_key===id && s.project_id===p.binding.project_id)
+  valid(file.isFile() && file.nlink===1n)
+  const text=early && fingerprint(early.stat)===fingerprint(file) ? early.chunk.toString('utf8') : readFileSync(path,'utf8')
+  return parseState(p.binding.project_id,id,text)
+}
+export function parseState(projectId:string,id:string,text:string):State {
+  const s=stateSchema.parse(JSON.parse(text))
+  valid(s.session_key===id && s.project_id===projectId)
   return s
+}
+
+export type EarlyStates=Map<string,EarlyBytes|undefined>
+export async function readStatesEarly(binding:Binding,ids:Iterable<string>,states:EarlyStates) {
+  const list=[...new Set(ids)].filter(id=>key.safeParse(id).success)
+  const dir=join(home(),'projects',binding.project_id,'collection')
+  const bytes=await readEarly(list.map(id=>join(dir,id+'.json')),maxBytes)
+  list.forEach((id,i)=>states.set(id,bytes[i]))
 }
 
 // A contiguous run of read-only checks can share one snapshot. Read each checkpoint
 // in order, including duplicate ids. Stop at the first file needing reconciliation.
 // Never carry these counts across an await, source hook or publication.
 export function checkpointWindow<T>(binding:Binding,ids:string[],busyTimeoutMs:number,kept:Kept,
-  accept:(s:State,i:number)=>T|undefined):T[] {
+  accept:(s:State,i:number)=>T|undefined,early?:EarlyStates):T[] {
   const result=transaction(binding,false,p=>{
     const version=p.db.prepare('PRAGMA data_version')
     const before=version.get()!.data_version
     const items:T[]=[]
     let counts:Map<string,number>|undefined
+    const dir=stateFolder(p)
+    if (dir===undefined) return {version,before,items}
     for (const [i,id] of ids.entries()) {
-      const s=state(p,id)
+      const s=stateIn(p,dir,id,early?.get(id))
       if (!s) break
       if (!s.excluded) {
         valid(!s.dirty)
@@ -139,7 +190,8 @@ export function checkpointWindow<T>(binding:Binding,ids:string[],busyTimeoutMs:n
   try {
     reader.checkFolders()
     if (identityOf(join(reader.root,'index.sqlite'))!==kept.file ||
-        result.version.get()!.data_version!==result.before) return []
+        result.version.get()!.data_version!==result.before ||
+        !lstatSync(join(reader.root,'collection'),{throwIfNoEntry:false})?.isDirectory()) return []
     valid(result.items)
     return result.items
   } catch (error) {
@@ -263,6 +315,7 @@ export function segments(p:Project,id:string) {
   return files.map(f=>f.slice(0,-6)).sort()
 }
 export function hasFolder(p:Project,id:string) {
+  if (p.leased && p.absent?.(id)) return false
   valid(key.safeParse(id).success)
   const root=join(p.root,'sessions')
   return !!lstatSync(root,{throwIfNoEntry:false}) &&
@@ -284,7 +337,7 @@ export function purge(p:Project,s:State) {
   p.db.prepare('DELETE FROM session_segments WHERE session_key=?').run(id)
 }
 export function count(p:Project,id:string) {
-  return Number(p.db.prepare('SELECT count(*) n FROM session_events WHERE session_key=?').get(id)!.n)
+  return Number(cachedStmt(p.db,'SELECT count(*) n FROM session_events WHERE session_key=?').get(id)!.n)
 }
 
 // All replacement bytes are staged before recording intent. Until the dirty checkpoint
@@ -450,7 +503,7 @@ export function sessionIds(p:Project) {
   return ids
 }
 export function rebuildSessions(p:Project) {
-  p.db.exec(sessionDDL)
+  p.db.exec(sessionDDL())
   const ids=sessionIds(p)
   p.db.exec('DELETE FROM session_segments')
   let events=0,sessions=0

@@ -4,7 +4,8 @@ import { Fault, hash, requireThat } from '../../domain/records.js'
 import type { Binding } from '../../store/bindings.js'
 import type { Project } from '../../store/project.js'
 import { fingerprint } from '../../store/recall-catalog.js'
-import { checkpointWindow, state, transaction, type Kept, type State } from '../../store/session-index.js'
+import { checkpointWindow, readStatesEarly, state, transaction, type EarlyStates, type Kept, type State } from '../../store/session-index.js'
+import type { Known, StateProof } from '../../store/state-proof.js'
 import { checkpoint, storeSession } from '../../store/sessions.js'
 import { readCompletedPrefix } from './completed-prefix.js'
 import type { ValidatedSource } from './read.js'
@@ -13,7 +14,7 @@ import { activeSyncWithProof, createActiveGuard, saveSyncState, type SyncState, 
 
 type Confirmed='synced'|'excluded'|'partial'
 
-export function sameCursor(prior:TrackedFile,s:State|undefined) {
+export function sameCursor(prior:TrackedFile,s:Pick<State,'excluded'|'cursor'|'next'>|undefined) {
   return !s?.excluded && s?.cursor?.format==='jsonl' && s.cursor.position===prior.cursor?.position &&
     s.cursor.fingerprint===prior.cursor.fingerprint && s.next===prior.next
 }
@@ -32,16 +33,16 @@ function unchangedKind(item:Candidate,prior:TrackedFile|undefined,preview:boolea
 // A miss returns control to ordinary incremental/replay handling before any later
 // checkpoint is inspected. A replay of pending commits is outside this window.
 export function unchangedCheckpoints(binding:Binding,candidates:Candidate[],saved:SyncState,
-  preview:boolean,busyTimeoutMs:number,kept:Kept) {
+  preview:boolean,busyTimeoutMs:number,kept:Kept,early:EarlyStates,proof?:StateProof) {
   let first=0
   let confirmed:Confirmed[]=[]
-  return (item:Candidate,index:number):Confirmed|undefined=>{
-    if (index>=first && index<first+confirmed.length) return confirmed[index-first]
+  const known=(index:number)=>index>=first && index<first+confirmed.length
+  const plan=(item:Candidate,index:number)=>{
     const prior=saved.files[item.file_key]
     const kind=unchangedKind(item,prior,preview)
     if (!kind) return
     const ids=[prior!.session_key!]
-    const kinds=[kind]
+    const kinds:(Confirmed|undefined)[]=[kind]
     for (let i=index+1;i<candidates.length && ids.length<256;i++) {
       const next=candidates[i]!
       const file=saved.files[next.file_key]
@@ -50,21 +51,48 @@ export function unchangedCheckpoints(binding:Binding,candidates:Candidate[],save
       kinds.push(k)
       ids.push(file!.session_key!)
     }
-    const accept=(s:State,i:number):Confirmed|undefined=>{
-      const k=kinds[i]
-      if (k==='partial') return s.parser?.finished===false && sameCursor(saved.files[candidates[index+i]!.file_key]!,s)
-        ? 'partial' : undefined
-      if (s.excluded) return 'excluded'
-      if (k==='synced' && s.count>0) return 'synced'
+    return {ids,kinds}
+  }
+  const accept=(kinds:(Confirmed|undefined)[],index:number,s:Known,i:number):Confirmed|undefined=>{
+    const k=kinds[i]
+    if (k==='partial') return s.parser?.finished===false && sameCursor(saved.files[candidates[index+i]!.file_key]!,s)
+      ? 'partial' : undefined
+    if (s.excluded) return 'excluded'
+    if (k==='synced' && s.count>0) return 'synced'
+  }
+  // Only bytes come early. The window looks at every state file inside its own transaction.
+  const ahead=async (item:Candidate,index:number)=>{
+    if (known(index)) return
+    if (proof) {
+      const planned=plan(item,index)
+      if (planned && planned.ids.length>1) {
+        const items=await proof.window(planned.ids,(s,i)=>accept(planned.kinds,index,s,i))
+        if (items?.length) {
+          first=index
+          confirmed=items
+          return
+        }
+        if (!items) proof=undefined
+      }
     }
+    if (early.size>512) early.clear()
+    const missing=plan(item,index)?.ids.filter(id=>!early.has(id))
+    if (missing && missing.length>8) await readStatesEarly(binding,missing,early)
+  }
+  const confirm=(item:Candidate,index:number):Confirmed|undefined=>{
+    if (known(index)) return confirmed[index-first]
+    const planned=plan(item,index)
+    if (!planned) return
+    const {ids,kinds}=planned
     if (ids.length>1) {
       first=index
-      confirmed=checkpointWindow(binding,ids,busyTimeoutMs,kept,accept)
+      confirmed=checkpointWindow(binding,ids,busyTimeoutMs,kept,(s,i)=>accept(kinds,index,s,i),early)
       if (confirmed.length) return confirmed[0]
     }
     const s=checkpoint(binding,ids[0]!,busyTimeoutMs,kept)
-    return s && accept(s,0)
+    return s && accept(kinds,index,s,0)
   }
+  return {ahead,confirm}
 }
 
 type Host='codex'|'claude'
@@ -79,8 +107,9 @@ export function checkSyncReplay(base:State|undefined,batch:Prefix['batch']) {
   }
 }
 
-function candidate(saved:SyncState,host:Host,path:string,discovered?:boolean) {
-  const matches=discoverEntries(saved.entries,discovered?path:undefined).filter(item=>item.path===path)
+// "same" is the discovered item when its file and folder were just confirmed unchanged.
+function candidate(saved:SyncState,host:Host,path:string,discovered?:boolean,same?:Candidate) {
+  const matches=same?[same]:discoverEntries(saved.entries,discovered?path:undefined).filter(item=>item.path===path)
   requireThat(matches.length===1,'OUT_OF_SCOPE',3)
   const item=matches[0]!
   requireThat(!item.reason,item.reason,3)
@@ -91,7 +120,10 @@ function candidate(saved:SyncState,host:Host,path:string,discovered?:boolean) {
   const prior=saved.files[item.file_key]
   requireThat(prior?.status!=='excluded','EXCLUDED',3)
   requireThat(!prior || prior.host===host && prior.source===item.source,'SOURCE_CHANGED',3)
-  if (prior?.file_id_hash) {
+  if (prior?.file_id_hash && same) {
+    // The mark ends with the device and file number.
+    requireThat(hash(item.mark.split(':').slice(-2).join(':'))===prior.file_id_hash,'SOURCE_CHANGED',3)
+  } else if (prior?.file_id_hash) {
     const stat=lstatSync(path,{bigint:true})
     requireThat(fingerprint(stat)===item.mark && hash([stat.dev,stat.ino].join(':'))===prior.file_id_hash,
       'SOURCE_CHANGED',3)
@@ -123,13 +155,19 @@ function verifyCursor(path:string,result:Prefix,base?:Pick<State,'cursor'|'next'
 }
 
 export async function prepareCheckpoint(binding:Binding,host:Host,path:string,saved:SyncState,active:()=>void,
-  opts:{cycle?:{kept:Kept,dryRun:boolean},busyTimeoutMs?:number,onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>}) {
-  const item=candidate(saved,host,path,!!opts.cycle)
+  opts:{cycle?:{kept:Kept,dryRun:boolean,item:Candidate,unchanged:(item:Candidate)=>boolean,defer:()=>void},busyTimeoutMs?:number,onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>,rooted?:()=>boolean}) {
+  const cycle=opts.cycle
+  // The source was read a moment ago with this mark, and the guard compares it again after the replay.
+  const item=candidate(saved,host,path,!!cycle,
+    cycle && opts.validated?.mark===cycle.item.mark ? cycle.item : undefined)
   const prior=saved.files[item.file_key]
+  // Only a preview may settle its approval later. A write checks it inside its transaction.
+  const soft=cycle?.defer ?? active
   const guard=()=>{
-    active()
+    if (cycle?.dryRun) soft()
+    else active()
     result.recheckRoot?.()
-    const live=candidate(saved,host,path,!!opts.cycle)
+    const live=candidate(saved,host,path,!!cycle,cycle?.unchanged(item) ? item : undefined)
     requireThat(live.file_key===item.file_key && live.source===item.source && live.mark===item.mark,
       'SOURCE_CHANGED',3)
   }
@@ -137,12 +175,12 @@ export async function prepareCheckpoint(binding:Binding,host:Host,path:string,sa
     requireThat(!state(p,key)?.excluded,'EXCLUDED',3)
   },opts.busyTimeoutMs,opts.cycle?.kept)
   if (prior?.session_key) checkExcluded(prior.session_key)
-  active()
-  const result=await readCompletedPrefix(binding,host,path,opts.onRead,opts.validated,opts.accepted)
+  soft()
+  const result=await readCompletedPrefix(binding,host,path,opts.onRead,opts.validated,opts.accepted,opts.rooted)
   const {batch,session_key,partial,report}=result
   requireThat(result.mark===item.mark && (!prior?.session_key || prior.session_key===session_key),
     'SOURCE_CHANGED',3)
-  active()
+  soft()
   // A dry run checks exclusion in the same read as the cursor and event comparison.
   if (!opts.cycle?.dryRun) checkExcluded(session_key)
   // The parser snapshot describes the cut. Its persisted terminal hint must

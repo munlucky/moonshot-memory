@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, hash as digestOf, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { z } from './z.js'
 import { snapshotFields, relayFields } from './relay.js'
@@ -17,7 +17,9 @@ export function errorKind(error: unknown) {
 export function requireThat(value: unknown, code = 'INVALID_INPUT', exit = 2): asserts value {
   if (!value) throw new Fault(code, exit)
 }
-export const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
+export const hash = (bytes: string | Buffer) => digestOf('sha256', bytes, 'hex')
+// For IDs, digests and fixed-format times. localeCompare gives the same order, but its first call loads the collation tables.
+export const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 export const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 function codePointLength(s: string): number {
@@ -211,12 +213,16 @@ export function inputDigest(tool: string, input: unknown) {
   return hash(canonicalJson([tool, input]))
 }
 
-export const catalog = JSON.parse(readFileSync(
+type Listed = {name:string, inputSchema:Record<string,unknown>, [key:string]:any}
+let listed: Listed[]|undefined
+const tools = (): Listed[] => listed ??= JSON.parse(readFileSync(
   new URL('../../docs/sot/mcp-tools.v1.json', import.meta.url), 'utf8')).tools
+// Most commands check no request against the catalog. The build drops this line where nothing uses it.
+export const catalog: any = /* @__PURE__ */ tools()
 export function validator<T>(name: string) {
   let valid: ReturnType<typeof compile>|undefined
   return (value: unknown) => {
-    valid ??= compile(catalog.find((t: {name: string}) => t.name === name).inputSchema)
+    valid ??= compile(tools().find(t => t.name === name)!.inputSchema)
     requireThat(valid(value))
     return value as T
   }

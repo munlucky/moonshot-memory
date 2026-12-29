@@ -138,6 +138,44 @@ function exactTitleRids(db: DatabaseSync, title: string): Set<number> | undefine
   return set
 }
 
+// SQLite joined the materialized hits with the totals again for each layer and evaluated the score twice per row.
+// One scan, one logarithm query and one pass here give the same doubles in the same order. The logarithms stay in
+// SQLite because another math library may differ in the last digit. An undefined score is left to the SQL below.
+type Scored = [kind: string, review: string, id: string, recorded_at: string, native: number, tok: number | null]
+function scoreInProcess(db: DatabaseSync, term: string, includeSup: boolean, topK: number,
+    gRows: number, gAvg: number, wRows: number, wAvg: number, eRows: number, eAvg: number) {
+  const scan = cachedStmt(db, `SELECT docs.kind, docs.review, docs.id, docs.recorded_at, bm25(search, ?, ?), m.doc_tokens
+    FROM search JOIN docs ON docs.rid=search.rowid LEFT JOIN record_meta m ON m.rid=docs.rid WHERE search MATCH ?`)
+  scan.setReturnArrays(true)
+  const hits = scan.all(4 / scale, 1 / scale, term) as unknown as Scored[]
+  const isWiki = (h: Scored) => h[0] === 'wiki' && (h[1] === 'approved' || (includeSup && h[1] === 'superseded'))
+  let wn = 0, en = 0
+  for (const h of hits) {
+    if (h[5] === null) continue
+    if (h[0] === 'evidence') en++
+    else if (isWiki(h)) wn++
+  }
+  const wiki: Hit[] = [], evidence: Hit[] = []
+  if (!wn && !en) return { wiki, evidence }
+  const idfOf = (rows: number, n: number) => (rows - n + 0.5) / (n + 0.5)
+  const args = [idfOf(gRows, hits.length), idfOf(wRows, wn), idfOf(eRows, en)]
+  const logs = cachedStmt(db, 'SELECT ln(?) AS g, ln(?) AS w, ln(?) AS e').get(...args) as { g: number | null, w: number | null, e: number | null }
+  const positive = (v: number | null) => v === null || v <= 0 ? 1e-6 : v
+  const gidf = positive(logs.g), wlidf = positive(logs.w), elidf = positive(logs.e)
+  for (const h of hits) {
+    const tok = h[5]
+    if (tok === null) continue
+    const inWiki = h[0] !== 'evidence'
+    if (inWiki && !isWiki(h)) continue
+    const ratio = -h[4] / (2.2 * gidf)
+    const f = Math.floor(1048576.0 * (1.2 * (0.25 + 0.75 * tok / gAvg)) * ratio / (1.0 - ratio) + 0.5)
+    const score = -((inWiki ? wlidf : elidf) * ((f * 2.2) / (f + (1.2 * (0.25 + 0.75 * tok / (inWiki ? wAvg : eAvg))))))
+    if (!Number.isFinite(score) || f < 0) return
+    insertTopK(inWiki ? wiki : evidence, { id: h[2], exact: 0, recorded_at: h[3], score }, topK)
+  }
+  return { wiki, evidence }
+}
+
 // Single-pass FTS5 scan for both wiki and evidence layers on a verified sealed index.
 // Eliminates 3 of 4 FTS5 scans (wiki search, evidence search, and 2x global count(*))
 // and avoids touching search_content via record_meta.title_hash for exact-title detection.
@@ -173,6 +211,13 @@ export function scopedSearchBoth(
       if (!gPop.rows) return { wiki: [], evidence: [] }
       const wPop = readLayerStats(db, includeSup ? 'wiki_all' : 'wiki_approved')
       const ePop = readLayerStats(db, 'evidence')
+      const gAvg = gPop.average || 1
+      const wRows = wPop?.rows ?? 0
+      const wAvg = wPop?.average || 1
+      const eRows = ePop?.rows ?? 0
+      const eAvg = ePop?.average || 1
+      const scored = scoreInProcess(db, terms[0]!, includeSup, topK, gPop.rows, gAvg, wRows, wAvg, eRows, eAvg)
+      if (scored) return scored
       const wikiWhere = includeSup ? "kind='wiki' AND review IN ('approved','superseded')" : "kind='wiki' AND review='approved'"
       const wikiWhereH = includeSup ? "h.kind='wiki' AND h.review IN ('approved','superseded')" : "h.kind='wiki' AND h.review='approved'"
       const sql = `
@@ -224,11 +269,6 @@ export function scopedSearchBoth(
         SELECT layer, id, recorded_at FROM wiki_top
         UNION ALL
         SELECT layer, id, recorded_at FROM ev_top`
-      const gAvg = gPop.average || 1
-      const wRows = wPop?.rows ?? 0
-      const wAvg = wPop?.average || 1
-      const eRows = ePop?.rows ?? 0
-      const eAvg = ePop?.average || 1
       const rows = cachedStmt(db, sql).all(
         4 / scale, 1 / scale, terms[0]!,
         gPop.rows, gPop.rows, gPop.rows,

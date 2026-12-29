@@ -4,6 +4,7 @@ import { type RecordV1 } from '../domain/records.js'
 import type { Binding } from './bindings.js'
 import { changedFolders, pathDelta, RecallDrift, saveMarks } from './recall-catalog.js'
 import { cachedStmt, readSealState, sealIndex } from './index-seal.js'
+import { observeFiles } from './observe-files.js'
 import { currentSearchFormat, upgradeRecallIndex, Project, verifyFileMarks, verifyRows, verifySource, verifySourceWithMark, withProject, withReadOnlyProject, type Entry, type IndexHealth, type ReadOnlyProjectResult } from './project.js'
 export { withReadOnlyProject, type IndexHealth, type ReadOnlyProjectResult }
 
@@ -13,6 +14,8 @@ export type RecallView = {
   readonly sealed?: boolean
   readonly sealedDb?: DatabaseSync
   sealedVerified?: boolean
+  // Watched files already observed for this request.
+  readonly observed?: Map<string,string>
   checkSearch?(): void
   lookup(id: string): Entry|undefined
   review(record: RecordV1): string
@@ -28,6 +31,7 @@ export type BatchView = RecallView & {
   prefetch(ids:string[]):Promise<void>
   verifyMarks?(ids:string[]):Promise<boolean>
   verifyMarkRows?(rows:MarkRow[]):Promise<boolean>
+  observe?(paths:Iterable<string>):Promise<void>
 }
 function view(project: Project): BatchView {
   const db = project.db
@@ -35,6 +39,7 @@ function view(project: Project): BatchView {
   const sealed = seal.sealed
   const source = cachedStmt(db, 'SELECT id,relative_path,digest,review FROM docs WHERE id=?')
   const consumed = new Map<string,{entry:Entry,review:string}>()
+  const observed = new Map<string,string>()
   let searchChecked = false
   const v: BatchView = {
     binding: project.binding,
@@ -42,6 +47,8 @@ function view(project: Project): BatchView {
     sealed,
     sealedDb: sealed ? db : undefined,
     sealedVerified: false,
+    observed,
+    observe: paths => observeFiles(project.binding.root,paths,observed),
     checkSearch: () => {
       if (searchChecked) return
       requireCoverage(db)
@@ -113,7 +120,7 @@ function openIndex(binding:Binding,trace?:Timing) {
         opened.db.exec('PRAGMA busy_timeout=2000; PRAGMA mmap_size=33554432; BEGIN')
         mmapReady.add(opened.db)
       }
-      if (opened.db.prepare('PRAGMA user_version').get()?.user_version!==1) throw new RecallDrift()
+      if (cachedStmt(opened.db,'PRAGMA user_version').get()?.user_version!==1) throw new RecallDrift()
       return !currentSearchFormat(opened.db) || changedFolders(opened.db,opened.root,opened.initialMarks).length>0
     }
     if (trace ? trace.measure('reconcile',probe) : probe()) return 'dirty'

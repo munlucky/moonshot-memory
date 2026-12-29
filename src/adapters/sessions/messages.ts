@@ -9,8 +9,8 @@ export class Messages {
   private hasRow=false
   private child=false
   private unknownParent=false
-  constructor(binding:Binding,private host:'claude'|'qwen',private childFile:boolean,seed?:ParserContext) {
-    this.transcript=new Transcript(binding,host,seed)
+  constructor(binding:Binding,private host:'claude'|'qwen',private childFile:boolean,seed?:ParserContext,rooted?:()=>boolean) {
+    this.transcript=new Transcript(binding,host,seed,rooted)
     if (seed) {
       this.parentKey=seed.parent_session_key
       this.hasRow=true

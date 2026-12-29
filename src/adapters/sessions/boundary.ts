@@ -464,6 +464,13 @@ function applyDeriveChunked(
 // Reconcile per-session confirmed boundary state against authoritative session-links.
 // Recovers missed end signals, post-L0 commit crashes, and L2 derivation failures exactly once.
 export function reconcileBoundaries(binding: Binding, options: BoundaryOptions = {}): BoundaryRecoveryReport {
+  return reconcile(binding, options, false)!
+}
+// The report when every session is known to be settled. Otherwise undefined, and nothing was done.
+export function settledBoundaries(binding: Binding, options: BoundaryOptions): BoundaryRecoveryReport | undefined {
+  return reconcile(binding, options, true)
+}
+function reconcile(binding: Binding, options: BoundaryOptions, settledOnly: boolean): BoundaryRecoveryReport | undefined {
   const idleMs = options.idleMs ?? DEFAULT_IDLE_MS
   requireThat(Number.isFinite(idleMs) && idleMs > 0)
   const now = options.now ?? Date.now()
@@ -493,7 +500,9 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     const items: (Pick<SessionScan,'session_key'|'existingLinks'|'pending'> &
       {events:SessionEvent[],hint:SessionTerminalHint})[] = []
     if (!hasSessionTables) return { catalog: undefined, items }
-    if (options.incremental && !dryRun && !options.sessionKeys) cache=boundaryCache(p,idleMs,now)
+    // The snapshot is open. Without a commit since the first look it is the one that was looked at.
+    const seen = options.proof?.current() ? options.proof.looks : undefined
+    if (options.incremental && !dryRun && !options.sessionKeys) cache=boundaryCache(p,idleMs,now,seen)
     let links:ReturnType<typeof linksBySession>|undefined
     const allIds = options.sessionKeys ? [...new Set(options.sessionKeys)] : [...sessionIds(p)].sort()
 
@@ -519,6 +528,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     for (const sk of allIds) {
       const remember=cache?.candidate(sk,options.terminalBySession?.get(sk))
       if (cache && !remember) continue
+      if (settledOnly) return undefined
       const s = state(p, sk)
       if (!s || s.excluded || s.dirty || !s.count) continue
       if (count(p, sk) !== s.count) continue
@@ -543,6 +553,7 @@ export function reconcileBoundaries(binding: Binding, options: BoundaryOptions =
     }
     return { catalog:items.length ? loadLinkCatalog(p,collectCatalogFilter(items)) : undefined, items }
   }, busyTimeoutMs)
+  if (!rawScans) return undefined
 
   const scans: SessionScan[] = rawScans.catalog
     ? rawScans.items.map(item => {

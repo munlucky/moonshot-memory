@@ -1,3 +1,5 @@
+import type { StateProof } from '../../store/state-proof.js'
+
 export type BoundaryKind = 'switch' | 'end' | 'idle'
 
 export type SessionTerminalHint = {
@@ -21,6 +23,8 @@ export type BoundaryOptions = {
   checkApproval?: () => void
   busyTimeoutMs?: number
   abortOnBusy?: boolean
+  // Looks at the stored files that this run took before. They count while no other connection has committed.
+  proof?: StateProof
   onStage?: (stage: BoundaryStage) => void
 }
 

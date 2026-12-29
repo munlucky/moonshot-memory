@@ -7,7 +7,7 @@ import { forServer, home, type Binding } from '../../store/bindings.js'
 import { replaceFile, stage } from '../../store/files.js'
 import type { IndexHealth } from '../../store/project.js'
 import { fingerprint } from '../../store/recall-catalog.js'
-import { transaction } from '../../store/session-index.js'
+import { checkKept, transaction, type Kept } from '../../store/session-index.js'
 import { discoverEntries, readManifest, scopeSchema, type ScopeEntry } from './discover.js'
 import { agyScopeBlocks } from './agy-scope.js'
 
@@ -122,13 +122,16 @@ export function emptySources(entries:ScopeEntry[],blocked:Record<string,string>,
   return out
 }
 
+const written=new Map<string,string>()
 function readState(binding:Binding,path:string) {
   const stat=lstatSync(path,{throwIfNoEntry:false})
   if (!stat) return undefined
   requireThat(stat.isFile() && stat.nlink===1,'RECOVERY_REQUIRED',4)
-  const parsed=syncStateSchema.parse(JSON.parse(readFileSync(path,'utf8')))
+  const raw=readFileSync(path,'utf8')
+  // These very bytes were validated by this process before it wrote them.
+  const parsed:SyncState=written.get(path)===raw ? JSON.parse(raw) : syncStateSchema.parse(JSON.parse(raw))
   requireThat(parsed.project_id===binding.project_id,'RECOVERY_REQUIRED',4)
-  return parsed
+  return remember(parsed)
 }
 
 // Keep the original file with its owner. Other checkouts never adopt its consent or cursor.
@@ -194,43 +197,50 @@ function verifyLiveManifest(saved:SyncState,proof?:VerifiedManifest):VerifiedMan
   }
 }
 
-function readSlotRaw(binding:Binding):string|undefined {
+function readSlotRaw(binding:Binding):{path:string,raw:string}|undefined {
   const root=join(home(),'projects',binding.project_id)
   const own=join(root,'sync-'+binding.binding_id+'.json')
   const ownStat=lstatSync(own,{throwIfNoEntry:false})
   if (ownStat) {
     requireThat(ownStat.isFile() && ownStat.nlink===1,'RECOVERY_REQUIRED',4)
-    return readFileSync(own,'utf8')
+    return {path:own,raw:readFileSync(own,'utf8')}
   }
   const legacy=join(root,'collection','sync-state.json')
   const legacyStat=lstatSync(legacy,{throwIfNoEntry:false})
   if (!legacyStat) return undefined
   requireThat(legacyStat.isFile() && legacyStat.nlink===1,'RECOVERY_REQUIRED',4)
-  return readFileSync(legacy,'utf8')
+  return {path:legacy,raw:readFileSync(legacy,'utf8')}
 }
 
-export function checkActiveSnapshot(binding:Binding,expected:SyncState,proof?:VerifiedManifest) {
+// A run compares the slot with the same loaded or saved state many times. Neither is changed after that.
+const raws=new WeakMap<SyncState,string>()
+function rawOf(state:SyncState) {
+  let raw=raws.get(state)
+  if (raw===undefined) raws.set(state,raw=JSON.stringify(state)+'\n')
+  return raw
+}
+
+// Returns the slot whose bytes matched, so that a writer need not read and parse it again to find it.
+export function checkActiveSnapshot(binding:Binding,expected:SyncState,proof?:VerifiedManifest):string|undefined {
   verifyBinding(binding)
   if (proof && expected.status==='active' && expected.binding_id===binding.binding_id &&
       expected.project_id===binding.project_id) {
-    const expectedRaw=JSON.stringify(expected)+'\n'
-    const liveRaw=readSlotRaw(binding)
-    if (liveRaw===expectedRaw) {
+    const live=readSlotRaw(binding)
+    if (live?.raw===rawOf(expected)) {
       verifyLiveManifest(expected,proof)
-      return
+      return live.path
     }
   }
   checkSnapshot(activeSync(binding),expected)
 }
 
 export function createActiveGuard(binding:Binding,expected:SyncState,proof:VerifiedManifest) {
-  const expectedRaw=JSON.stringify(expected)+'\n'
+  const expectedRaw=rawOf(expected)
   return () => {
     verifyBinding(binding)
     if (expected.status==='active' && expected.binding_id===binding.binding_id &&
         expected.project_id===binding.project_id) {
-      const liveRaw=readSlotRaw(binding)
-      if (liveRaw===expectedRaw) {
+      if (readSlotRaw(binding)?.raw===expectedRaw) {
         verifyLiveManifest(expected,proof)
         return
       }
@@ -239,7 +249,63 @@ export function createActiveGuard(binding:Binding,expected:SyncState,proof:Verif
   }
 }
 
+const WINDOW_MS=50
+// Many short read-only steps can share one approval check. Each window begins with a check, and settle() checks
+// again before any result of the window is used, so a change in between still ends the run. The time limit
+// keeps a slow step, such as a large file, from reading on for long after the approval is gone.
+// Writes do not use a window. They call check() inside their own transaction.
+export function approvalWindow(guard:()=>void,kept:Kept) {
+  const store=realpathSync.native(home())
+  let last=-Infinity,open=false,folders=false,used=false
+  const fresh=()=>performance.now()-last<WINDOW_MS
+  const check=()=>{
+    guard()
+    requireThat(realpathSync.native(home())===store,'SYNC_STATE_CHANGED',3)
+    if (folders) checkKept(kept)
+    last=performance.now()
+    open=false
+    folders=false
+  }
+  return {
+    check,
+    defer() {
+      used=true
+      if (!fresh()) check()
+      open=true
+    },
+    lease() {
+      if (!open || !fresh()) return false
+      folders=true
+      return true
+    },
+    settle() { if (open) check() },
+    get used() { return used }
+  }
+}
+
+// A run carries the entry of an unchanged file over as the same object. It was validated when it was read or
+// saved and is replaced, never edited, so only a new entry needs the schema again.
+const validFiles=new WeakSet<TrackedFile>()
+function remember(state:SyncState) {
+  for (const file of Object.values(state.files)) validFiles.add(file)
+  return state
+}
+function validate(state:SyncState):SyncState {
+  const out=syncStateSchema.parse({...state,files:{}})
+  for (const [id,file] of Object.entries(state.files))
+    out.files[key.parse(id)]=validFiles.has(file)?file:trackedFile.parse(file)
+  return remember(out)
+}
+
+export type ReadyState={validated:SyncState,payload:string,temp?:string}
+export function prepareState(state:SyncState):ReadyState {
+  const validated=validate(state)
+  return {validated,payload:rawOf(validated)}
+}
+
 export type SaveSyncStateOptions={
+  // The same state, already validated, and perhaps already on disk under a temporary name.
+  ready?:ReadyState
   busyTimeoutMs?:number
   manifestProof?:VerifiedManifest
   beforeCommit?:()=>void
@@ -247,19 +313,19 @@ export type SaveSyncStateOptions={
 }
 
 export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState|undefined,active=false,options?:SaveSyncStateOptions) {
-  const validated=syncStateSchema.parse(state)
+  const {validated,payload,temp:ready}=options?.ready ?? prepareState(state)
   requireThat(validated.binding_id===binding.binding_id && validated.project_id===binding.project_id,'UNBOUND',3)
-  const payload=JSON.stringify(validated)+'\n'
   const root=join(home(),'projects',binding.project_id)
-  let stagedTemp:string|undefined
+  let stagedTemp=ready,target=''
   try {
-    if (lstatSync(root,{throwIfNoEntry:false})?.isDirectory()) {
+    if (!stagedTemp && lstatSync(root,{throwIfNoEntry:false})?.isDirectory()) {
       stagedTemp=stage(join(root,'.sync-state'),payload)
     }
     options?.beforeCommit?.()
     transaction(binding,true,p=>{
+      let slot:string|undefined
       if (active && expected && options?.manifestProof) {
-        checkActiveSnapshot(binding,expected,options.manifestProof)
+        slot=checkActiveSnapshot(binding,expected,options.manifestProof)
       } else {
         verifyBinding(binding)
         checkSnapshot(active?activeSync(binding):loadSyncState(binding),expected)
@@ -268,11 +334,14 @@ export function saveSyncState(binding:Binding,state:SyncState,expected:SyncState
       const dir=join(p.root,'collection')
       if (!lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{mode:0o700})
       requireThat(lstatSync(dir).isDirectory(),'RECOVERY_REQUIRED',4)
-      const {path}=syncSlot(binding)
+      const path=slot ?? syncSlot(binding).path
       const temp=stagedTemp ?? stage(path,payload)
       replaceFile(temp,path)
       if (temp===stagedTemp) stagedTemp=undefined
+      target=path
     },options?.busyTimeoutMs)
+    if (written.size>16) written.clear()
+    written.set(target,payload)
     return validated
   } finally {
     if (stagedTemp) {

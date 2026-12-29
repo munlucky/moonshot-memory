@@ -37,8 +37,7 @@ export function compare(check: Check | RelayCheck, root: string, environment?: s
 }
 
 // Share only file observations for one projectStatus call, never the verdict for a check.
-export function statusComparator(root: string, environment?: string) {
-  const observations = new Map<string, string>()
+export function statusComparator(root: string, environment?: string, observations = new Map<string, string>()) {
   return (check: Check | RelayCheck) => compareEvidence(check, root, environment, observations)
 }
 

@@ -7,8 +7,8 @@ import { readTurnWindow, type ValidatedSource } from './read.js'
 // Read only. The caller owns scope approval and must recheck the source mark
 // before committing. Never use parser.finished at the cut as a session hint.
 export async function readCompletedPrefix(binding:Binding,host:'codex'|'claude',source:string,
-  onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>) {
-  const {full,prefix}=await readTurnWindow(binding,host,source,onRead,validated,accepted)
+  onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>,rooted?:()=>boolean) {
+  const {full,prefix}=await readTurnWindow(binding,host,source,onRead,validated,accepted,rooted)
   const {batch,parser,report}=prefix
   const decision=decideCollection({host,child:prefix.child,unknownParent:prefix.unknownParent,
     pendingBytes:report.pending_bytes,terminalTurn:report.terminal_turn,validEventCount:report.events})

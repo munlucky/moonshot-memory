@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from '../../domain/z.js'
-import { inputDigest, requireThat, uuid } from '../../domain/records.js'
+import { order, inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, type Binding } from '../../store/bindings.js'
 import { replaceFile, stage } from '../../store/files.js'
 import type { IndexHealth } from '../../store/project.js'
@@ -180,7 +180,7 @@ export function buildHeldFingerprint(
   const approval = report?.approval ?? state?.status
   const collectionStatus = report?.collection.status ?? state?.collection?.status
   const derivation = report?.derivation ?? state?.derivation
-  const blockedEntries = Object.entries(report?.blocked ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  const blockedEntries = Object.entries(report?.blocked ?? {}).sort(([a], [b]) => order(a, b))
   if (approval === 'reapproval_required' || collectionStatus === 'blocked') {
     error_fingerprint = inputDigest('alert approval/blocked', [
       approval ?? null,

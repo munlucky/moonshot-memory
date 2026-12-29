@@ -1,13 +1,14 @@
 import { maxDecoded } from './limits.js'
 import { createHash } from 'node:crypto'
-import { constants, fstatSync, readSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createZstdDecompress } from 'node:zlib'
 import { Fault, hash, requireThat } from '../../domain/records.js'
-import { selectEvents, type ParserContext, type SessionBatch } from '../../domain/session.js'
+import { selectEvents, selectOnce, type ParserContext, type SessionBatch } from '../../domain/session.js'
 import type { Binding } from '../../store/bindings.js'
+import type { EarlyBytes } from '../../store/files.js'
 import { fingerprint, RecallDrift, stamp } from '../../store/recall-catalog.js'
 import { Codex } from './codex.js'
 import { Messages } from './messages.js'
@@ -36,7 +37,22 @@ export type IncrementalCheckpoint={
   partialMark?:string
 }
 
-function readExact(file:FileHandle,buf:Buffer,position:number) {
+// A short transcript is read in one call, so it does not need the thread pool to open and close it.
+export const SHORT=64*1024
+const sizeOf=(mark:string)=>Number(mark.slice(0,mark.indexOf(':')))
+// The bytes of a short transcript that was just validated, for one replay of its completed prefix.
+const shortBytes=new WeakMap<object,EarlyBytes>()
+// What a sync run knows. "early" are bytes of exactly the discovered file. Discovery resolved its folder, so the
+// caller resolves the path after this read, not before it. "rooted" tells that the approval covers the project folder.
+// "grouped": the run looks at all its files once more before it uses anything it read.
+export type RunReads={early?:EarlyBytes,grouped?:boolean,rooted?:()=>boolean}
+export function requirePlaced(path:string) {
+  let real:string
+  try { real=realpathSync.native(path) } catch { throw new Fault('SOURCE_READ_FAILED') }
+  requireThat(!relative(path,real),'UNSAFE_SOURCE')
+}
+
+function readExact(file:{fd:number},buf:Buffer,position:number) {
   let offset=0
   while (offset<buf.length) {
     const bytesRead=readSync(file.fd,buf,offset,buf.length-offset,position+offset)
@@ -54,8 +70,8 @@ export async function readSource(binding:Binding,host:SessionBatch['host'],sourc
 export type ValidatedSource=Awaited<ReturnType<typeof readValidated>>
 
 async function readValidated(binding:Binding,host:SessionBatch['host'],source:string,
-  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void,limit?:{position:number,mark:string},
-  accepted?:ReadonlySet<string>) {
+  prior?:{bytes:number,digest:string},access?:AgyAccess,onRead?:(bytes:number)=>void,limit?:{position:number,mark:string,bytes?:EarlyBytes},
+  accepted?:ReadonlySet<string>,run?:RunReads) {
   const startedAt=performance.now()
   if (host==='agy' && !access) {
     requireThat(source==='cli'||source==='app','UNSUPPORTED_SOURCE')
@@ -65,6 +81,9 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
   const compressed=/\.jsonl\.zst$/i.test(path)
   requireThat(/\.jsonl$/i.test(path) || compressed && host==='codex','UNSUPPORTED_FORMAT')
   let file:FileHandle|undefined
+  let fd:number|undefined
+  const again=limit?.bytes
+  const early=again??run?.early
   try {
     let agy:Agy|undefined
     if (host==='agy') {
@@ -72,14 +91,19 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
       const id=verifyAgyAccess(binding,path,access)
       agy=new Agy(binding,id)
     }
-    requireThat(!relative(path,realpathSync.native(path)),'UNSAFE_SOURCE')
-    const mark=stamp(path)
-    file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW))
-    const stat=fstatSync(file.fd,{bigint:true})
-    requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
-    const parser=host==='agy'?agy!:host==='codex'?new Codex(binding,undefined,accepted):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path))
-    let completedPosition=0
+    if (!early) requireThat(!relative(path,realpathSync.native(path)),'UNSAFE_SOURCE')
+    const mark=early?fingerprint(early.stat):stamp(path)
+    const flags=constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW)
+    if (!early) {
+      if (!compressed && sizeOf(mark)<=SHORT) fd=openSync(path,flags)
+      else file=await open(path,flags)
+    }
+    const handle=early?undefined:{fd:fd??file!.fd}
+    const stat=early?.stat??fstatSync(handle!.fd,{bigint:true})
     if (limit) requireThat(mark===limit.mark,'SOURCE_CHANGED')
+    requireThat(stat.isFile() && stat.nlink===1n && fingerprint(stat)===mark,'UNSAFE_SOURCE')
+    const parser=host==='agy'?agy!:host==='codex'?new Codex(binding,undefined,accepted,run?.rooted):new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path),undefined,run?.rooted)
+    let completedPosition=0
     const digest=createHash('sha256')
     const prefix=prior && createHash('sha256')
     if (prior) requireThat(!compressed && stat.size>=prior.bytes,'SOURCE_CHANGED')
@@ -113,17 +137,24 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
     // Short transcripts and completed prefixes fit in one stream chunk. Keep the
     // descriptor open across parsing and recheck both it and the path after reading.
     const length=limit?.position??Number(stat.size)
-    if (!compressed && length<=64*1024) {
+    let whole:Buffer|undefined
+    if (again) await consume(length?[again.chunk.subarray(0,length)]:[])
+    else if (early) {
+      whole=early.chunk
+      await consume(length?[whole]:[])
+    } else if (!compressed && length<=SHORT) {
       const chunk=Buffer.allocUnsafe(length)
-      readExact(file,chunk,0)
+      readExact(handle!,chunk,0)
+      if (!limit) whole=chunk
       await consume(length?[chunk]:[])
     } else {
-      const input=file.createReadStream({autoClose:false,...(limit?{end:limit.position-1}:{})})
+      const input=file!.createReadStream({autoClose:false,...(limit?{end:limit.position-1}:{})})
       if (compressed) await pipeline(input,createZstdDecompress(),consume)
       else await pipeline(input,consume)
     }
     if (limit) requireThat(bytes===limit.position && !pending.length,'SOURCE_CHANGED')
-    requireThat(fingerprint(fstatSync(file.fd,{bigint:true}))===mark && stamp(path)===mark,'SOURCE_CHANGED')
+    // The caller of a replay compares the path with this mark once more before it uses the result.
+    requireThat(again || early && run?.grouped || (!handle || fingerprint(fstatSync(handle.fd,{bigint:true}))===mark) && stamp(path)===mark,'SOURCE_CHANGED')
     if (prior) requireThat(prefix!.digest('hex')===prior.digest,'SOURCE_CHANGED')
     if (agy) verifyAgyAccess(binding,path,access!)
     const parsed=agy?agy.result(pending.length):parser.result()
@@ -133,7 +164,7 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
       cursor:agy?{format:'jsonl',position:0,fingerprint:sourceDigest}:
         compressed?{format:'zstd',position:lines,fingerprint:sourceDigest}:
         {format:'jsonl',position:bytes-pending.length,fingerprint:hash(tail)},events:parsed.events}
-    const selected=selectEvents(binding.project_id,batch)
+    const selected=(run?selectOnce:selectEvents)(binding.project_id,batch)
     const roles:Record<string,number>={}
     let held=0,masked=0
     for (const event of selected.events) {
@@ -151,28 +182,41 @@ async function readValidated(binding:Binding,host:SessionBatch['host'],source:st
       parsed.events.some(e=>Boolean(e.parent_session_id || e.parent_session_key))
     const metrics:ReadMetrics={mode:'full',read_bytes:compressed?Number(stat.size):bytes,
       elapsed_ms:Number((performance.now()-startedAt).toFixed(3))}
-    return {batch,sourceDigest,report,mark,fileId,completedPosition,fileIdHash:hash(fileId),
+    const result={batch,sourceDigest,report,mark,fileId,completedPosition,fileIdHash:hash(fileId),
       session_key:parsed.session_key,child,unknownParent:parsed.unknownParent,
       parser:compressed?undefined:parsed.parser,recheckRoot:parsed.recheckRoot,metrics}
+    if (whole && host!=='agy') shortBytes.set(result,{chunk:whole,stat})
+    return result
   } catch (e) {
+    // Nothing found in bytes from before counts for a file that has changed since.
+    if (early) {
+      let same=false
+      try { same=stamp(path)===fingerprint(early.stat) } catch { /* gone */ }
+      requireThat(same,'SOURCE_CHANGED')
+    }
     if (e instanceof Fault) throw e
     if (e instanceof SyntaxError || (e as NodeJS.ErrnoException).code==='ERR_ENCODING_INVALID_ENCODED_DATA')
       throw new Fault('INVALID_JSONL')
     throw new Fault(compressed?'ZSTD_READ_FAILED':'SOURCE_READ_FAILED')
-  } finally {await file?.close()}
+  } finally {
+    if (fd!==undefined) closeSync(fd)
+    await file?.close()
+  }
 }
 
 // Validate every complete row first. Replay at most once to recover the exact
 // ranking, deduplication and tool state without copying snapshots at every turn.
 export async function readTurnWindow(binding:Binding,host:'codex'|'claude',source:string,
-  onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>) {
+  onRead?:(bytes:number)=>void,validated?:ValidatedSource,accepted?:ReadonlySet<string>,rooted?:()=>boolean) {
   requireThat((host==='codex'||host==='claude') && /\.jsonl$/i.test(source),'UNSUPPORTED_FORMAT')
-  const full=validated??await readValidated(binding,host,source,undefined,undefined,onRead,undefined,accepted)
+  const full=validated??await readValidated(binding,host,source,undefined,undefined,onRead,undefined,accepted,rooted && {rooted})
   const position=full.completedPosition
+  const bytes=shortBytes.get(full)
+  shortBytes.delete(full)
   requireThat(!full.child && !full.unknownParent,'PARENT_UNKNOWN')
   requireThat(position>0,'INCOMPLETE_TURN')
   const prefix=position===full.report.decoded_bytes ? full :
-    await readValidated(binding,host,source,undefined,undefined,onRead,{position,mark:full.mark},accepted)
+    await readValidated(binding,host,source,undefined,undefined,onRead,{position,mark:full.mark,bytes},accepted,rooted && {rooted})
   return {full,prefix}
 }
 
@@ -180,7 +224,7 @@ export async function readTurnWindow(binding:Binding,host:'codex'|'claude',sourc
 // reading only newly appended JSONL bytes. Never applies byte offsets to zstd/db/agy.
 export async function readIncremental(
   binding:Binding,host:SessionBatch['host'],source:string,checkpoint?:IncrementalCheckpoint,
-  onRead?:(bytes:number)=>void,accepted?:ReadonlySet<string>
+  onRead?:(bytes:number)=>void,accepted?:ReadonlySet<string>,run?:RunReads
 ) {
   const startedAt=performance.now()
   if (host==='agy') {
@@ -191,13 +235,16 @@ export async function readIncremental(
   const compressed=/\.jsonl\.zst$/i.test(path)
   requireThat(/\.jsonl$/i.test(path) || compressed && host==='codex','UNSUPPORTED_FORMAT')
   const fallback=async (reason?:string)=>{
-    const full=await readValidated(binding,host,source,undefined,undefined,onRead,undefined,accepted)
-    return {
+    const full=await readValidated(binding,host,source,undefined,undefined,onRead,undefined,accepted,run)
+    const result={
       ...full,
       cursor:full.batch.cursor,
       metrics:{...full.metrics,elapsed_ms:Number((performance.now()-startedAt).toFixed(3)),
         ...(reason?{fallback_reason:reason}:{})} as ReadMetrics
     }
+    const bytes=shortBytes.get(full)
+    if (bytes) shortBytes.set(result,bytes)
+    return result
   }
   if (compressed || !checkpoint || checkpoint.cursor.format!=='jsonl' || checkpoint.parser.host!==host) {
     return fallback(compressed?'NON_JSONL':!checkpoint?'NO_CHECKPOINT':'INCOMPATIBLE_CHECKPOINT')
@@ -240,8 +287,8 @@ export async function readIncremental(
       }
       if (!fallbackReason) {
         const parser=host==='codex'
-          ? new Codex(binding,checkpoint.parser)
-          : new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path),checkpoint.parser)
+          ? new Codex(binding,checkpoint.parser,undefined,run?.rooted)
+          : new Messages(binding,host,/[\\/]subagents[\\/]/i.test(path),checkpoint.parser,run?.rooted)
         let pending=Buffer.alloc(0),newBytes=0,lines=0
         const decoder=new TextDecoder('utf8',{fatal:true})
         // An unchanged open suffix has already been validated. Only verify the cursor window.

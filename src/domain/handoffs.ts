@@ -1,4 +1,4 @@
-import { metadata, type Context, base, inputDigest, requestId, requireThat, validator, type Handoff, type RecordV1, type Snapshot } from './records.js'
+import { metadata, type Context, base, inputDigest, requestId, order, requireThat, validator, type Handoff, type RecordV1, type Snapshot } from './records.js'
 import { compare } from './check.js'
 import { safeAll, safeText } from './screen.js'
 import type { RecallView } from '../store/recall-index.js'
@@ -99,7 +99,7 @@ function latestRuns(p: RecallView, run?: string) {
     requireThat(!prior || prior.as_of !== r.as_of,'CONFLICT',3)
     if (!prior || prior.as_of < r.as_of) latest.set(r.run_id,r)
   }
-  return [...latest.values()].sort((a,b)=>b.as_of.localeCompare(a.as_of))
+  return [...latest.values()].sort((a,b)=>order(b.as_of,a.as_of))
 }
 
 function snapshotResult(p: RecallView, r: Snapshot) {

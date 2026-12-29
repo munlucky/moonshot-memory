@@ -2,6 +2,7 @@ import { errorKind, Fault } from '../domain/records.js'
 import { current } from '../store/bindings.js'
 import { withSummarySnapshot } from '../store/project.js'
 import { pendingIds } from '../domain/knowledge.js'
+import { print } from './print.js'
 import { timing } from '../diagnostics/timing.js'
 import { buildSyncSummary, syncStatusSnapshot, type SyncSummary } from '../adapters/sessions/sync-state.js'
 import { buildHeldFingerprint, decideAlert, deliverAlert, loadAlertWatermark } from '../adapters/sessions/alert-watermark.js'
@@ -35,30 +36,33 @@ function formatSummary(summary: SyncSummary, isQuiet: boolean, isJson: boolean) 
   return isJson ? summary : summary.status_line
 }
 
-try {
-  const binding = trace.measure('binding', current)
-  const { report, state } = syncStatusSnapshot(binding)
-  const ro = await withSummarySnapshot(binding, p => pendingIds(p), trace)
-  const pending = ro.index_state === 'ready' ? ro.result.length : ro.index_state === 'empty' ? 0 : null
-  const candidates = ro.index_state === 'ready' ? ro.result : []
-  const summary = buildSyncSummary(report, ro.index_state, pending)
-  const heldFp = buildHeldFingerprint(binding, state, candidates, report)
-  if (cmd === 'alert') {
-    await deliverAlert(binding, summary, heldFp, line =>
-      writeAlert(json ? JSON.stringify({ ...summary, alert_line: line }) : line))
-  } else {
-    const decision = decideAlert(summary, heldFp, loadAlertWatermark(binding.project_id))
-    const out = formatSummary({ ...summary, alert_line: decision.line }, quiet, json)
-    if (out !== undefined) console.log(typeof out === 'string' ? out : JSON.stringify(out))
+async function main() {
+  try {
+    const binding = trace.measure('binding', current)
+    const { report, state } = syncStatusSnapshot(binding)
+    const ro = await withSummarySnapshot(binding, p => pendingIds(p), trace)
+    const pending = ro.index_state === 'ready' ? ro.result.length : ro.index_state === 'empty' ? 0 : null
+    const candidates = ro.index_state === 'ready' ? ro.result : []
+    const summary = buildSyncSummary(report, ro.index_state, pending)
+    const heldFp = buildHeldFingerprint(binding, state, candidates, report)
+    if (cmd === 'alert') {
+      await deliverAlert(binding, summary, heldFp, line =>
+        writeAlert(json ? JSON.stringify({ ...summary, alert_line: line }) : line))
+    } else {
+      const decision = decideAlert(summary, heldFp, loadAlertWatermark(binding.project_id))
+      const out = formatSummary({ ...summary, alert_line: decision.line }, quiet, json)
+      if (out !== undefined) print(typeof out === 'string' ? out : JSON.stringify(out))
+    }
+    trace.finish(process.exitCode ? 'error' : 'ok')
+  } catch (error) {
+    const fault = error instanceof Fault ? error : new Fault('STORE_ERROR', 4, undefined, errorKind(error))
+    process.exitCode = fault.exit
+    trace.finish('error')
+    if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({ code: fault.code, retryable: true }))
+    else print(JSON.stringify({
+      code: fault.code, record_id: fault.record_id, detail: fault.detail,
+      retryable: ['BUSY', 'INDEX_PENDING'].includes(fault.code)
+    }))
   }
-  trace.finish(process.exitCode ? 'error' : 'ok')
-} catch (error) {
-  const fault = error instanceof Fault ? error : new Fault('STORE_ERROR', 4, undefined, errorKind(error))
-  process.exitCode = fault.exit
-  trace.finish('error')
-  if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({ code: fault.code, retryable: true }))
-  else console.log(JSON.stringify({
-    code: fault.code, record_id: fault.record_id, detail: fault.detail,
-    retryable: ['BUSY', 'INDEX_PENDING'].includes(fault.code)
-  }))
 }
+export const done = main()

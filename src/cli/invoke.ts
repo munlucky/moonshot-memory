@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util'
 import { readFileSync } from 'node:fs'
 import { errorKind, Fault, requireThat } from '../domain/records.js'
+import { print } from './print.js'
 import { timing } from '../diagnostics/timing.js'
 
 export const [cmd, ...args] = process.argv.slice(2)
@@ -59,7 +60,7 @@ export function readInput(cmd: string, positionals: string[]): unknown {
 export async function invoke(main: () => unknown) {
   try {
     const out = await main()
-    if (out !== undefined) console.log(typeof out === 'string' ? out : JSON.stringify(out))
+    if (out !== undefined) print(typeof out === 'string' ? out : JSON.stringify(out))
     if (cmd!=='install' && cmd!=='uninstall') trace.finish(process.exitCode ? 'error' : 'ok')
   } catch (error) {
     const fault = error instanceof Fault ? error : error instanceof SyntaxError ||
@@ -67,14 +68,14 @@ export async function invoke(main: () => unknown) {
       ? new Fault('INVALID_INPUT') : new Fault('STORE_ERROR', 4, undefined, errorKind(error))
     // A user-level hook also runs in folders without a binding. There it adds nothing and never fails the session.
     if (cmd==='hook-context' && args.some(arg=>arg==='--host' || arg.startsWith('--host='))) {
-      if (args.includes('--host=agy') || args[args.indexOf('--host')+1]==='agy') console.log('{}')
+      if (args.includes('--host=agy') || args[args.indexOf('--host')+1]==='agy') print('{}')
       process.exit(0)
     }
     process.exitCode = fault.exit
     if (cmd!=='install' && cmd!=='uninstall') trace.finish('error')
     if (process.argv[2] === 'serve') process.exit(fault.exit)
     if (fault.code === 'OUTPUT_ERROR') console.error(JSON.stringify({code:fault.code,retryable:true}))
-    else console.log(JSON.stringify({code:fault.code, record_id:fault.record_id, detail:fault.detail,
+    else print(JSON.stringify({code:fault.code, record_id:fault.record_id, detail:fault.detail,
       retryable:['BUSY','INDEX_PENDING'].includes(fault.code)}))
   }
 }

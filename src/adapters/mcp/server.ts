@@ -1,14 +1,17 @@
 import { realpathSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import './protocol-mode.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js'
 import { compile } from '../../domain/json-schema.js'
 import { catalog, Fault, requireThat } from '../../domain/records.js'
 import { handoff, resume } from '../../domain/handoffs.js'
 import { propose } from '../../domain/knowledge.js'
 import { safeAll } from '../../domain/screen.js'
-import { prepareRecall, read, recall } from '../../retrieval/query.js'
+import { prepareRead, prepareRecall, read, recall } from '../../retrieval/query.js'
 import { schedulePreparation } from '../../store/schedule-preparation.js'
 import { current, forMcp, type Binding } from '../../store/bindings.js'
 import { autoOn, startCard } from '../../store/auto-loop.js'
@@ -17,6 +20,15 @@ import { prepareStandingRules, standingRules } from '../../retrieval/standing-ru
 import { closeConnections, keepConnections, withProject, type Project } from '../../store/project.js'
 import { timing, type Failure, type Observation } from '../../diagnostics/timing.js'
 import { withBatchQuery, withQuery, type RecallView } from '../../store/recall-index.js'
+
+// The protocol library checks answers to a form with Ajv. This server never asks the client to fill one in,
+// so the library's own validator is made only if that ever happens.
+const formValidator: jsonSchemaValidator = {
+  getValidator: schema => {
+    const {AjvJsonSchemaValidator} = createRequire(import.meta.url)('@modelcontextprotocol/sdk/validation/ajv') as typeof import('@modelcontextprotocol/sdk/validation/ajv')
+    return new AjvJsonSchemaValidator().getValidator(schema)
+  }
+}
 
 const services = new Map<string, (p:Project,data:unknown) => Record<string,unknown>>([
   ['memory_handoff',handoff], ['memory_propose',propose]
@@ -43,6 +55,14 @@ function advertised(t: Tool): Tool {
   const properties = {...plain.properties,
     target_id:{...plain.properties?.target_id,description:'Approved wiki ID to replace. Required when kind is correction.'}}
   return {...t,inputSchema:{...plain,properties}}
+}
+
+// A host may stop this process without a normal exit, so the compiled code is kept for the next connection soon after
+// a new kind of request ran. The entry point gives the function. See src/cli/main.ts.
+const RAN = {start:0, query:1, write:2}
+function keepCompiled(kind:number) {
+  const ran = (process as unknown as Record<symbol,((kind:number)=>()=>void)|undefined>)[Symbol.for('moonmem.compiled')]
+  if (ran) setTimeout(ran(kind),1000).unref()
 }
 
 const learning = () => { try { return autoOn() } catch { return false } }
@@ -91,7 +111,7 @@ export async function serve(args: string[], observe?: Observer) {
   const bindings = args.slice(index)
   const cwd = launchFolder(bindings)
   const id = bindings[0] ?? (process.env.MOONSHOT_MEMORY_BINDING || undefined)
-  const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}}})
+  const server = new Server({name:'moonmem',version:'0.1.0'}, {capabilities:{tools:{}},jsonSchemaValidator:formValidator})
   const transport = new StdioServerTransport()
   let rules:ReturnType<typeof standingRules>
   let rulesPending: Promise<void> | undefined
@@ -216,18 +236,7 @@ export async function serve(args: string[], observe?: Observer) {
       }
       const structuredContent = inspect ? validate(inspect(binding,data))
         : name==='memory_read' && Array.isArray(data.ids) && data.ids.length <= 5
-          ? await withBatchQuery(binding, async p => {
-              const ids: string[] = data.ids.filter((x: unknown): x is string => typeof x === 'string')
-              if (!ids.length) return
-              const all = new Set<string>(ids)
-              try {
-                const ph = ids.map(() => '?').join(',')
-                for (const row of p.db.prepare(`SELECT dst FROM refs WHERE src IN (${ph}) AND relation='evidence'`).all(...ids) as Array<{ dst: string }>) {
-                  all.add(row.dst)
-                }
-              } catch { /* refs optional for prefetch; read() validates sources */ }
-              await p.prefetch([...all])
-            }, p => validate(query!(p, data)), trace)
+          ? await withBatchQuery(binding, p => prepareRead(p, data.ids.filter((x: unknown): x is string => typeof x === 'string')), p => validate(query!(p, data)), trace)
         : name==='memory_recall'
           ? await withBatchQuery(binding, p => prepareRecall(p, data), p => validate(query!(p, data)), trace)
         : query
@@ -246,7 +255,14 @@ export async function serve(args: string[], observe?: Observer) {
     }
   }
   server.setRequestHandler(ListToolsRequestSchema, list)
-  server.setRequestHandler(CallToolRequestSchema, ({params}) => call(params))
+  let ran = 0
+  server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+    const result = await call(params)
+    const kind = services.has(params.name) ? RAN.write : RAN.query
+    if (!(ran & kind)) keepCompiled(kind)
+    ran |= kind
+    return result
+  })
   // Only the initialize response can carry instructions. The SDK has negotiated the client's capabilities by now.
   const send = transport.send.bind(transport)
   transport.send = async message=>{
@@ -255,4 +271,5 @@ export async function serve(args: string[], observe?: Observer) {
   }
   await server.connect(transport)
   keepCards(bindings,writes)
+  keepCompiled(RAN.start)
 }

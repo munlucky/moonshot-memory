@@ -12,8 +12,8 @@ import {
   addRejectedEntry, loadRejectedIds, normalizeSourceKeys, removeRejectedEntry
 } from '../store/rejected.js'
 import { Fault, metadata, type Context, base, inputDigest, requestId, requireThat, reviewDigest, validator,
-  type Check, type Note, type Wiki } from './records.js'
-import { verifyFileMarksSync, type Entry, type Project } from '../store/project.js'
+  order, type Check, type Note, type Wiki } from './records.js'
+import { readWatchedGroups, verifyFileMarksSync, type Entry, type Project } from '../store/project.js'
 import { readPendingSnapshot, selectPendingIds } from '../store/pending-snapshot.js'
 
 const tool = 'memory_propose'
@@ -145,7 +145,7 @@ export function findClaimConflicts(
       RELATION_RANK[x.relation] - RELATION_RANK[y.relation] ||
       (x.kind === y.kind ? 0 : x.kind === 'wiki' ? -1 : 1) ||
       y._score - x._score ||
-      x.id.localeCompare(y.id)
+      order(x.id,y.id)
     )
     .slice(0, 12)
     .map(({ _score, ...item }) => item)
@@ -208,14 +208,14 @@ function groups(p:Project,task?:string,entries:Iterable<Entry> = p.entries.value
   }
   const byKey=new Map<string,Group>()
   const byId=new Map<string,Group>()
-  for (const n of notes.sort((a,b)=>a.recorded_at.localeCompare(b.recorded_at)||a.id.localeCompare(b.id))) {
+  for (const n of notes.sort((a,b)=>order(a.recorded_at,b.recorded_at)||order(a.id,b.id))) {
     let sources: string[] | undefined
     if (provCache?.has(n.id)) sources = provCache.get(n.id)
     else {
       sources = provenance(p, n)
       provCache?.set(n.id, sources)
     }
-    const refs=n.refs.map(r=>[r.dst,r.expected_digest] as const).sort(([a],[b])=>a.localeCompare(b))
+    const refs=n.refs.map(r=>[r.dst,r.expected_digest] as const).sort(([a],[b])=>order(a,b))
     const key=sources && n.refs.every(r=>r.expected_digest && p.lookup(r.dst)?.digest===r.expected_digest)
       ? inputDigest('review',[n.project_id,n.task_id,n.category,n.basis,normalizeClaim(n.claim),n.target_id,refs,sources])
       : n.id
@@ -377,6 +377,22 @@ function sealedTaskEntries(p: Project, taskId: string, kinds: 'knowledge' | 'all
     out.push(entry)
   }
   return out
+}
+
+// Reads what a review looks up first. It decides nothing: the review itself looks at every record again.
+export async function prepareReview(p: Project, taskId?: string) {
+  if (!p.isSealed()) return
+  try {
+    const ids = cachedStmt(p.db, "SELECT src AS id FROM refs WHERE relation='supersedes'").all()
+      .concat(taskId === undefined ? [] : cachedStmt(p.db, 'SELECT id FROM docs WHERE task_id=?').all(taskId)).map(r => String(r.id))
+    if (taskId !== undefined) return await p.warm(ids)
+    const cluster = reviewClusterIds(p)
+    await p.warm([...ids, ...cluster])
+    await p.warm([...cluster].flatMap(id => {
+      const record = p.entries.cached(id)?.record
+      return record?.kind === 'note' ? [...record.refs.map(r => r.dst), ...(record.target_id ? [record.target_id] : [])] : []
+    }))
+  } catch { /* the review reports it */ }
 }
 
 function reviewClusterIds(p: Project, taskId?: string) {
@@ -593,7 +609,7 @@ export function reviewTask(p: Project, task_id:string, environment?:string) {
   const sourceEntries = taskEntries ?? p.entries.values()
   const {pending:pendingGroups,rejectedIds}=groups(p,task_id,sourceEntries)
   const records = (taskEntries ? taskEntries.map(e=>e.record) : [...p.entries.values()].map(e=>e.record).filter(r=>r.task_id===task_id))
-    .sort((a,b)=>a.recorded_at.localeCompare(b.recorded_at) || a.id.localeCompare(b.id))
+    .sort((a,b)=>order(a.recorded_at,b.recorded_at) || order(a.id,b.id))
   const compareCheck = statusComparator(p.binding.root, environment)
   const events = records.map(r=>({
     id:r.id,kind:r.kind,at:r.recorded_at,summary:r.summary,refs:r.refs,review:p.review(r),
@@ -680,26 +696,14 @@ export function projectStatus(p:Project,environment?:string) {
       FROM docs`).get() as { checks: number | null, approved: number | null }
     const superseded = Number((cachedStmt(p.db, "SELECT count(DISTINCT dst) AS n FROM refs WHERE relation='supersedes'").get() as { n: number }).n)
     const comparisons: Record<string, number> = { matched: 0, changed: 0, unknown: 0 }
-    const fast = cachedStmt(p.db, `SELECT
-      SUM(CASE WHEN source='relay' THEN 1 ELSE 0 END) AS relay_n,
-      SUM(CASE WHEN source='check' AND watched_json='[]' AND (? IS NOT NULL AND env_digest IS NOT NULL AND env_digest<>?) THEN 1 ELSE 0 END) AS empty_changed,
-      SUM(CASE WHEN source='check' AND watched_json='[]' AND (? IS NULL OR env_digest IS NULL OR env_digest=?) THEN 1 ELSE 0 END) AS empty_unknown
-      FROM evidence_meta`).get(environment ?? null, environment ?? null, environment ?? null, environment ?? null) as
-      { relay_n: number | null, empty_changed: number | null, empty_unknown: number | null }
-    comparisons.unknown = (comparisons.unknown ?? 0) + Number(fast.relay_n ?? 0) + Number(fast.empty_unknown ?? 0)
-    comparisons.changed = (comparisons.changed ?? 0) + Number(fast.empty_changed ?? 0)
-    const watchedRows = cachedStmt(p.db, `SELECT env_digest, watched_json FROM evidence_meta
-      WHERE source='check' AND watched_json<>'[]'`).all() as Array<{ env_digest: string | null, watched_json: string }>
-    if (watchedRows.length) {
-      const compareCheck = statusComparator(p.binding.root, environment)
-      for (const row of watchedRows) {
-        const { comparison } = compareCheck({
-          source: 'check',
-          environment_digest: row.env_digest ?? undefined,
-          watched: JSON.parse(row.watched_json)
-        } as Check)
-        comparisons[comparison] = (comparisons[comparison] ?? 0) + 1
-      }
+    const compareCheck = statusComparator(p.binding.root, environment, p.observed)
+    for (const group of p.watchedGroups ?? readWatchedGroups(p.db)) {
+      const { comparison } = compareCheck({
+        source: group.source,
+        environment_digest: group.env ?? undefined,
+        watched: group.watched
+      } as Check)
+      comparisons[comparison] = (comparisons[comparison] ?? 0) + group.n
     }
     return {
       project_id: p.binding.project_id,

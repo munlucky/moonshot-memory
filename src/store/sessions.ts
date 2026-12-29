@@ -9,6 +9,7 @@ import { sameButPasswords, screenParts } from '../domain/screen.js'
 import type { Binding } from './bindings.js'
 import { stage } from './files.js'
 import { verifySource, type Project } from './project.js'
+import { cachedStmt } from './index-seal.js'
 import { count, hasFolder, isCollectionMetaFile, load, prepareSegments, publish, publishPrepared, purge, restore, save, segments, serializeState, sessionIds, state, transaction, valid, type Kept, type PreparedSegment, type State } from './session-index.js'
 
 function hasUnindexedSessionFiles(root: string): boolean {
@@ -140,6 +141,7 @@ export function showSession(binding:Binding,id:string,from?:number,limit=20) {
 }
 
 // Input ordinal tracks the adapter stream. Logical seq omits repeated host IDs.
+const identities=new WeakMap<object,string>()
 function identity(e:Partial<SessionEvent>) {
   const {seq,ordinal,collected_at,segment_id,...content}=e
   return inputDigest('event-content',content)
@@ -202,7 +204,9 @@ function compare(p:Project|undefined,s:State,b:Selected) {
         requireThat(record.kind==='evidence' && record.id===e.evidence_id &&
           (!e.task_id || e.task_id===record.task_id),'INVALID_REFERENCE')
       }
-      pending.push({...e,seq:s.count+pending.length,collected_at})
+      const added={...e,seq:s.count+pending.length,collected_at}
+      identities.set(added,digest)
+      pending.push(added)
     }
   }
   requireThat(b.start || matched===s.count,'SOURCE_CHANGED',3)
@@ -240,7 +244,7 @@ function inspectPending(binding:Binding,b:Selected,kept?:Kept,prefix?:PreviewChe
     }
     if (!prefix || !s) {
       valid(!s?.dirty && (!p || s || !hasFolder(p,id)))
-      if (p?.db.prepare("SELECT 1 FROM sqlite_master WHERE name='session_events'").get()) {
+      if (p && cachedStmt(p.db,"SELECT 1 FROM sqlite_master WHERE name='session_events'").get()) {
         valid(count(p,id)===(s?.count??0))
       } else valid(!s)
     }
@@ -264,7 +268,7 @@ export function previewSession(binding:Binding,input:SessionBatch,overlay?:Previ
   const added:{event_key:string,digest:string}[]=[]
   let matched=0
   for (const e of inspected.pending) {
-    const digest=identity(e)
+    const digest=identities.get(e)??identity(e)
     const existing=byKey.get(e.event_key)
     if (existing) {
       requireThat(existing.digest===digest,'CONFLICT',3)

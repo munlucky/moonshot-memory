@@ -70,7 +70,7 @@ export class Transcript {
   duplicates=0
   ignored=0
   finished=false
-  constructor(readonly binding:Binding,readonly host:SessionBatch['host'],seed?:ParserContext) {
+  constructor(readonly binding:Binding,readonly host:SessionBatch['host'],seed?:ParserContext,private readonly rooted?:()=>boolean) {
     if (seed) {
       requireThat(seed.host===host,'SOURCE_CHANGED')
       this.sessionKey=seed.session_key
@@ -85,6 +85,8 @@ export class Transcript {
   // Never resume past non-local metadata when a file grows.
   root(value:unknown,commit?:unknown,accepted?:ReadonlySet<string>) {
     if (typeof value==='string' && this.peers.has(value)) return value
+    // The approval check resolves this same folder, and the run checks again before it uses anything it read.
+    if (value===this.binding.root && this.rooted?.()) return this.binding.root
     const cwd=checkRoot(this.binding,value,commit,accepted)
     if (!matchesBindingRoot(this.binding.root,cwd))
       this.peers.set(cwd,()=>checkRoot(this.binding,cwd,commit,accepted))

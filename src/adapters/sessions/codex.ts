@@ -46,8 +46,8 @@ export class Codex {
   private baseTurn?:number
   private baseTurnRanks={user:0,assistant:0}
   private readonly positions:number[]=[]
-  constructor(binding:Binding,seed?:ParserContext,private accepted?:ReadonlySet<string>) {
-    this.transcript=new Transcript(binding,'codex',seed)
+  constructor(binding:Binding,seed?:ParserContext,private accepted?:ReadonlySet<string>,rooted?:()=>boolean) {
+    this.transcript=new Transcript(binding,'codex',seed,rooted)
     if (seed) {
       this.meta=true
       this.parentKey=seed.parent_session_key

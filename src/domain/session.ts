@@ -144,7 +144,18 @@ function select(e:z.infer<typeof source>, screened?:ReturnType<typeof screen>) {
   return {masking:values.length?'masked' as const:'clear' as const,masks:values,body}
 }
 
+// The reader has already selected the events of a batch that it built and nobody edits. Its next user takes that result.
+const selections=new WeakMap<SessionBatch,{project:string,selected:ReturnType<typeof selectAll>}>()
+export function selectOnce(project:string,input:SessionBatch) {
+  const selected=selectAll(project,input)
+  selections.set(input,{project,selected})
+  return selected
+}
 export function selectEvents(project:string, input:SessionBatch) {
+  const known=selections.get(input)
+  return known?.project===project ? known.selected : selectAll(project,input)
+}
+function selectAll(project:string, input:SessionBatch) {
   const parsed=batch.safeParse(input)
   requireThat(parsed.success)
   const b=parsed.data

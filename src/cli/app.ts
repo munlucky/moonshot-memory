@@ -3,7 +3,7 @@ import { readFileSync, accessSync, constants } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import { context, Fault, requireThat } from '../domain/records.js'
 import { bind, current, init } from '../store/bindings.js'
-import { withProject, withDoctorAsync, withReindexAsync, withSnapshot, withSummarySnapshot } from '../store/project.js'
+import { withProject, withDoctorAsync, withReindexAsync, withSummarySnapshot } from '../store/project.js'
 import type { BatchReviewAction } from '../domain/knowledge.js'
 import { args, cmd, hookRequest, invoke, parseCommand, readInput, trace } from './invoke.js'
 import { withBatchQuery, withQuery } from '../store/recall-index.js'
@@ -253,7 +253,6 @@ async function main() {
     const binding = trace.measure('binding', () => bind(root, project))
     return {project_id:binding.project_id, binding_id:binding.binding_id}
   }
-  if (cmd==='hook-context') return load('./hook.js').runHook(values.host,values.json,trace)
   const binding = trace.measure('binding', current)
   async function showSummary() {
     const {syncStatusSnapshot,buildSyncSummary}=await import('../adapters/sessions/sync-state.js')
@@ -447,21 +446,6 @@ async function main() {
   }
   const input = readInput(cmd,positionals)
   if (cmd === 'context') return withQuery(binding,p=>interventions().interventionContext(p,input,environment),trace)
-  if (cmd === 'status') return import('../adapters/sessions/sync-state.js').then(async ({syncStatus})=>{
-    const report=syncStatus(binding)
-    const {approval,collection,derivation,schedule,next}=report
-    const ro=await withSnapshot(binding,p=>knowledge().projectStatus(p,environment),trace)
-    const base=ro.index_state==='ready'
-      ? {...ro.result,index_state:ro.index_state}
-      : ro.index_state==='empty'
-        ? {project_id:binding.project_id,binding_id:binding.binding_id,index_state:ro.index_state,
-           sessions:0,events:0,checks:0,comparisons:{matched:0,changed:0,unknown:0},pending:0,
-           open_handoffs:[],episodes:0,approved:0,superseded:0,diagnostics:[]}
-        : {project_id:binding.project_id,binding_id:binding.binding_id,index_state:ro.index_state,
-           sessions:null,events:null,checks:null,comparisons:null,pending:null,
-           open_handoffs:null,episodes:null,approved:null,superseded:null,diagnostics:[]}
-    return {...base,sync:{approval,collection,derivation,schedule,next}}
-  })
   if (cmd === 'rules') {
     const {body,count,lessons,side} = await withBatchQuery(binding,standing().prepareRules,standing().ruleBlock,trace)
     const report = ruleFile().exportRules(binding.root,positionals[0]!,body,count,values,side)
@@ -534,8 +518,6 @@ async function main() {
         requireThat(values.from && values.trust !== '')
         return gitShare().importPackets(p,values.from,values.trust)
       case 'propose': return knowledge().propose(p,input)
-      case 'review': return task !== undefined ? knowledge().reviewTask(p,task,environment)
-        : positionals.length ? knowledge().review(p,positionals[0]!,environment) : knowledge().pendingReviews(p,environment)
       case 'approve':
         requireThat(values.digest)
         return knowledge().approve(p,positionals[0]!,values.digest,!!values['keep-target'])
@@ -560,12 +542,15 @@ async function main() {
   return ['approve','delete','import'].includes(cmd) ? {...result,...standing().refreshed(binding)} : result
 }
 
-try {
-  await invoke(main)
-} finally {
-  if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !process.env.NODE_TEST_CONTEXT &&
-      ((cmd==='auto' && ['card','run'].includes(args[0]!)) || (cmd==='remote' && args[0]==='sync'))) {
-    try { await import('./hook.js').then(api=>api.prepareKnown(process.argv[1]!,hookRequest)) }
-    catch { /* optional, including when the checkout was removed */ }
+async function run() {
+  try {
+    await invoke(main)
+  } finally {
+    if (process.env.MOONSHOT_MEMORY_AUTO_CHILD && !process.env.NODE_TEST_CONTEXT &&
+        ((cmd==='auto' && ['card','run'].includes(args[0]!)) || (cmd==='remote' && args[0]==='sync'))) {
+      try { await import('./hook.js').then(api=>api.prepareKnown(process.argv[1]!,hookRequest)) }
+      catch { /* optional, including when the checkout was removed */ }
+    }
   }
 }
+export const done = run()

@@ -445,7 +445,7 @@ export function derive(binding: Binding, name: string, data: unknown, apply?: st
     try {
       project = new Project(binding)
       const clean = project.syncFast(computed ? computed.snapshot.neededDocIds : [], busyTimeoutMs)
-      project.db.exec(sessionDDL)
+      project.db.exec(sessionDDL())
       options?.checkApproval?.()
       let res: ReturnType<typeof plan>
       if (computed && verifyPlanSnapshot(project, computed)) {

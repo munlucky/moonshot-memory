@@ -1,4 +1,6 @@
 import { runHook } from './hook.js'
+import { print } from './print.js'
 
-const result=await runHook(process.argv[4])
-if (result!==undefined) console.log(typeof result==='string' ? result : JSON.stringify(result))
+export const done = runHook(process.argv[4]).then(result=>{
+  if (result!==undefined) print(typeof result==='string' ? result : JSON.stringify(result))
+})

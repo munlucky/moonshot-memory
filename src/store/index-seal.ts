@@ -1,4 +1,4 @@
-import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { claimTokens, normalizeClaim, reviewTerms } from '../domain/claim-text.js'
 import { hash, type RecordV1 } from '../domain/records.js'
 import { safeText } from '../domain/screen.js'
@@ -189,21 +189,46 @@ export function beginBulkDerivedRebuild(db: DatabaseSync) {
   clearStmtCache(db)
 }
 
-export function finishBulkDerivedRebuild(db: DatabaseSync) {
+export function finishBulkDerivedRebuild(db: DatabaseSync, stmts: BulkDerivedStatements) {
+  populateDocTokensAndLayerStats(db, stmts.insertRecordMeta)
+  for (const s of Object.values(stmts)) if (s instanceof BulkInsert) s.flush()
   db.exec(CORE_SECONDARY_CREATE_DDL)
   db.exec(SECONDARY_INDEXES_DDL)
-  populateDocTokensAndLayerStats(db)
   db.exec(CREATE_TRIGGERS_DDL)
   clearStmtCache(db)
 }
 
-function populateDocTokensAndLayerStats(db: DatabaseSync) {
+// Prepare one statement for many rows. A row costs only its bindings and b-tree insert.
+// Rows stay in run() order, so contents are the same as with one statement per row.
+export class BulkInsert {
+  readonly rows: SQLInputValue[][] = []
+  constructor(private readonly db: DatabaseSync, private readonly into: string, private readonly width: number) {}
+  run(...row: SQLInputValue[]) { this.rows.push(row) }
+  flush() {
+    const { rows, width } = this
+    const tuple = '(' + Array(width).fill('?').join(',') + ')'
+    const prepare = (n: number) => this.db.prepare('INSERT INTO ' + this.into + ' VALUES ' + Array(n).fill(tuple).join(','))
+    const chunk = Math.max(1, Math.floor(BULK_PARAMETERS / width))
+    let stmt: StatementSync | undefined
+    for (let i = 0; i < rows.length; i += chunk) {
+      const part = rows.slice(i, i + chunk)
+      if (part.length === chunk) (stmt ??= prepare(chunk)).run(...part.flat())
+      else prepare(part.length).run(...part.flat())
+    }
+    rows.length = 0
+  }
+}
+const BULK_PARAMETERS = 400
+
+// Every body has its final topics before it is inserted, so each length is read once
+// and record_meta is written once.
+function populateDocTokensAndLayerStats(db: DatabaseSync, meta: BulkInsert) {
   db.exec('DELETE FROM layer_stats')
   const rows = db.prepare(`SELECT d.rid, d.kind, d.review, s.sz
     FROM docs d CROSS JOIN search_docsize s ON s.id=d.rid
     WHERE d.kind IN ('evidence','wiki','note')`).all() as
     Array<{ rid: number, kind: string, review: string, sz: Uint8Array }>
-  const updTok = db.prepare('UPDATE record_meta SET doc_tokens=? WHERE rid=?')
+  const metaOf = new Map(meta.rows.map(row => [row[0], row]))
   const stats = {
     evidence: { rows: 0, tokens: 0 },
     wiki_approved: { rows: 0, tokens: 0 },
@@ -212,7 +237,8 @@ function populateDocTokensAndLayerStats(db: DatabaseSync) {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!
     const tok = docsizeTokens(row.sz)
-    updTok.run(tok, row.rid)
+    const target = metaOf.get(row.rid)
+    if (target) target[4] = tok
     if (row.kind === 'evidence') {
       stats.evidence.rows++
       stats.evidence.tokens += tok
@@ -397,26 +423,42 @@ export type DerivedStatements = {
   deleteFileMark: StatementSync
 }
 
-export function derivedStatements(db: DatabaseSync, bulk = false): DerivedStatements {
-  const get = (sql: string) => bulk ? db.prepare(sql) : cachedStmt(db, sql)
+type DerivedInserts = 'insertWikiClaim' | 'insertNoteMeta' | 'insertRecordMeta' | 'insertEvidenceMeta' |
+  'insertReviewTok' | 'insertClaimTok' | 'insertFileMark'
+export type BulkDerivedStatements = Record<DerivedInserts, BulkInsert>
+export function bulkDerivedStatements(db: DatabaseSync): BulkDerivedStatements {
   return {
-    insertWikiClaim: get(`INSERT ${bulk ? '' : 'OR REPLACE '}INTO wiki_claims
-      (id, task_id, type, claim_hash, is_stated, supersedes_id, recorded_at, body, safe_text, proposal_id) VALUES (?,?,?,?,?,?,?,?,?,?)`),
-    insertNoteMeta: get(`INSERT ${bulk ? '' : 'OR REPLACE '}INTO note_meta
-      (id, task_id, category, basis, claim_hash, target_id, recorded_at) VALUES (?,?,?,?,?,?,?)`),
-    insertRecordMeta: get(`INSERT ${bulk ? '' : 'OR REPLACE '}INTO record_meta(rid, summary, has_ko, title_hash, doc_tokens) VALUES (?,?,?,?,?)`),
-    insertEvidenceMeta: get(`INSERT ${bulk ? '' : 'OR REPLACE '}INTO evidence_meta
-      (id, source, observed, observed_at, env_digest, watched_json) VALUES (?,?,?,?,?,?)`),
-    insertReviewTok: get(`INSERT ${bulk ? '' : 'OR IGNORE '}INTO review_tokens(token, rid) VALUES (?,?)`),
-    insertClaimTok: get(`INSERT ${bulk ? '' : 'OR IGNORE '}INTO claim_tokens(token, rid) VALUES (?,?)`),
-    insertFileMark: get(`INSERT ${bulk ? '' : 'OR REPLACE '}INTO file_marks(id, mark) VALUES (?,?)`),
-    deleteWikiClaim: get('DELETE FROM wiki_claims WHERE id=?'),
-    deleteNoteMeta: get('DELETE FROM note_meta WHERE id=?'),
-    deleteRecordMeta: get('DELETE FROM record_meta WHERE rid=?'),
-    deleteEvidenceMeta: get('DELETE FROM evidence_meta WHERE id=?'),
-    deleteReviewTok: get('DELETE FROM review_tokens WHERE rid=?'),
-    deleteClaimTok: get('DELETE FROM claim_tokens WHERE rid=?'),
-    deleteFileMark: get('DELETE FROM file_marks WHERE id=?')
+    insertWikiClaim: new BulkInsert(db, 'wiki_claims(id, task_id, type, claim_hash, is_stated, supersedes_id, recorded_at, body, safe_text, proposal_id)', 10),
+    insertNoteMeta: new BulkInsert(db, 'note_meta(id, task_id, category, basis, claim_hash, target_id, recorded_at)', 7),
+    insertRecordMeta: new BulkInsert(db, 'record_meta(rid, summary, has_ko, title_hash, doc_tokens)', 5),
+    insertEvidenceMeta: new BulkInsert(db, 'evidence_meta(id, source, observed, observed_at, env_digest, watched_json)', 6),
+    insertReviewTok: new BulkInsert(db, 'review_tokens(token, rid)', 2),
+    insertClaimTok: new BulkInsert(db, 'claim_tokens(token, rid)', 2),
+    insertFileMark: new BulkInsert(db, 'file_marks(id, mark)', 2)
+  }
+}
+
+// A record needs only the few statements of its kind. Each is prepared when it is first used.
+export function derivedStatements(db: DatabaseSync): DerivedStatements {
+  const get = (sql: string) => cachedStmt(db, sql)
+  return {
+    get insertWikiClaim() { return get(`INSERT OR REPLACE INTO wiki_claims
+      (id, task_id, type, claim_hash, is_stated, supersedes_id, recorded_at, body, safe_text, proposal_id) VALUES (?,?,?,?,?,?,?,?,?,?)`) },
+    get insertNoteMeta() { return get(`INSERT OR REPLACE INTO note_meta
+      (id, task_id, category, basis, claim_hash, target_id, recorded_at) VALUES (?,?,?,?,?,?,?)`) },
+    get insertRecordMeta() { return get(`INSERT OR REPLACE INTO record_meta(rid, summary, has_ko, title_hash, doc_tokens) VALUES (?,?,?,?,?)`) },
+    get insertEvidenceMeta() { return get(`INSERT OR REPLACE INTO evidence_meta
+      (id, source, observed, observed_at, env_digest, watched_json) VALUES (?,?,?,?,?,?)`) },
+    get insertReviewTok() { return get(`INSERT OR IGNORE INTO review_tokens(token, rid) VALUES (?,?)`) },
+    get insertClaimTok() { return get(`INSERT OR IGNORE INTO claim_tokens(token, rid) VALUES (?,?)`) },
+    get insertFileMark() { return get(`INSERT OR REPLACE INTO file_marks(id, mark) VALUES (?,?)`) },
+    get deleteWikiClaim() { return get('DELETE FROM wiki_claims WHERE id=?') },
+    get deleteNoteMeta() { return get('DELETE FROM note_meta WHERE id=?') },
+    get deleteRecordMeta() { return get('DELETE FROM record_meta WHERE rid=?') },
+    get deleteEvidenceMeta() { return get('DELETE FROM evidence_meta WHERE id=?') },
+    get deleteReviewTok() { return get('DELETE FROM review_tokens WHERE rid=?') },
+    get deleteClaimTok() { return get('DELETE FROM claim_tokens WHERE rid=?') },
+    get deleteFileMark() { return get('DELETE FROM file_marks WHERE id=?') }
   }
 }
 
@@ -426,7 +468,7 @@ export function indexDerivedRecord(
   searchTitle: string,
   searchBodyText: string,
   docTokens: number,
-  stmts: DerivedStatements,
+  stmts: Pick<DerivedStatements, DerivedInserts> | BulkDerivedStatements,
   proposalBasis?: (noteId: string, expectedDigest?: string) => string | undefined,
   fileMark?: string
 ) {

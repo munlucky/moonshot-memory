@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { z } from '../../domain/z.js'
 import { inputDigest, requireThat, uuid } from '../../domain/records.js'
 import { home, inside } from '../../store/bindings.js'
+import { look, lookAll, type Look } from '../../store/files.js'
 import { fingerprint } from '../../store/recall-catalog.js'
 import { maxDecoded } from './limits.js'
 import { agyPath, agyReasons, agyScopeBlocks, agyTarget, conversations, type AgyAccess } from './agy-scope.js'
@@ -61,13 +62,44 @@ export function readManifest(manifest:string) {
   return {file,stat,raw,entries,manifestDigest:inputDigest('batch manifest',[raw,entries])}
 }
 
+const disjointRoots=(roots:string[])=>roots.every((root,i)=>roots.every((other,j)=>i===j ||
+  (relative(root,other)!=='' && !inside(root,other))))
+
+// A discovered file is still the same candidate while its own identity, size and times are unchanged and its
+// folder still resolves to exactly the discovered path. Anything else goes through discovery again, which
+// also decides the reason. Discovery compared the path with the store. The caller watches the store itself.
+export const separateScopes=(entries:ScopeEntry[])=>disjointRoots(entries.map(e=>resolve(e.root)))
+export function candidateRecheck(entries:ScopeEntry[]) {
+  const disjoint=separateScopes(entries)
+  return (item:Candidate)=>{
+    if (!disjoint) return false
+    const s=lstatSync(item.path,{bigint:true,throwIfNoEntry:false})
+    if (!s?.isFile() || s.nlink!==1n || fingerprint(s)!==item.mark) return false
+    const dir=dirname(item.path)
+    try { return realpathSync.native(dir)===dir } catch { return false }
+  }
+}
+
 // After full discovery in this cycle, recheck only the path being checkpointed.
 // Overlapping scopes still require the full walk to reject duplicate candidates.
 export function discoverEntries(entries:ScopeEntry[], recheck?:string) {
+  const walk=walkEntries(entries,recheck)
+  let step=walk.next()
+  while (!step.done) step=walk.next(step.value.map(look))
+  return step.value
+}
+// The same walk. The system looks at all members of a folder at once.
+export async function discoverTogether(entries:ScopeEntry[]) {
+  const walk=walkEntries(entries)
+  let step=walk.next()
+  while (!step.done) step=walk.next(await lookAll(step.value))
+  return step.value
+}
+// Yields the paths to look at next and receives one look for each.
+function* walkEntries(entries:ScopeEntry[], recheck?:string):Generator<string[],Candidate[],Look[]> {
   if (recheck) {
     const roots=entries.map(e=>resolve(e.root))
-    const disjoint=roots.every((root,i)=>roots.every((other,j)=>i===j ||
-      (relative(root,other)!=='' && !inside(root,other))))
+    const disjoint=disjointRoots(roots)
     const target=recheck
     if (disjoint) entries=entries.filter(e=>!relative(e.root,target) || inside(e.root,target))
     else recheck=undefined
@@ -76,7 +108,7 @@ export function discoverEntries(entries:ScopeEntry[], recheck?:string) {
   const candidates:Candidate[]=[]
   const seen=new Set<string>()
   const store=realpathSync.native(home())
-  function visit(entry:ScopeEntry,path:string,parentCanonical=false) {
+  function* visit(entry:ScopeEntry,path:string,s:Look,parentCanonical=false):Generator<string[],void,Look[]> {
     const kind=entry.source
     const name=process.platform==='win32'?path.toLowerCase():path
     requireThat(!seen.has(name),'OVERLAPPING_SCOPE')
@@ -91,7 +123,7 @@ export function discoverEntries(entries:ScopeEntry[], recheck?:string) {
         conversations:entry.conversations.filter(c=>c.conversation_id===route.id)}}
     }
     try {
-      const s=lstatSync(path,{bigint:true})
+      if (s instanceof Error) throw s
       item.mark=fingerprint(s)
       item.bytes=s.isFile()?Number(s.size):0
       const needsRealpath=!parentCanonical || s.isSymbolicLink() || !s.isFile()
@@ -112,12 +144,15 @@ export function discoverEntries(entries:ScopeEntry[], recheck?:string) {
           names=names.filter(n=>(process.platform==='win32'?n.toLowerCase():n)===key)
         }
         names.sort()
+        const children:string[]=[]
         for (const child of names) {
           if (host==='agy' && route && (next===null ? !uuid.safeParse(child).success : child!==next)) continue
           if (host==='agy' && !route && !entry.conversations &&
             lstatSync(join(path,child)).isDirectory()) continue
-          visit(entry,join(path,child),true)
+          children.push(join(path,child))
         }
+        const looks=yield children
+        for (const [i,child] of children.entries()) yield* visit(entry,child,looks[i]!,true)
         return
       } else if (!s.isFile() || s.nlink!==1n) item.reason='UNSAFE_SOURCE'
       else if (host==='agy' && !item.agy) item.reason=source==='agy_cli'?agyReasons.cli:agyReasons.app
@@ -134,7 +169,10 @@ export function discoverEntries(entries:ScopeEntry[], recheck?:string) {
     }
     candidates.push(item)
   }
-  for (const entry of entries) visit(entry,resolve(entry.root))
+  for (const entry of entries) {
+    const root=resolve(entry.root)
+    yield* visit(entry,root,(yield [root])[0]!)
+  }
   return candidates
 }
 

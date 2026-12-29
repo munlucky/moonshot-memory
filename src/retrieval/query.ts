@@ -7,6 +7,7 @@ import { expansion, supplement } from './korean.js'
 import { scopedSearch, scopedSearchBoth } from './scoped-search.js'
 import { compare } from '../domain/check.js'
 import { cachedStmt, isIndexSealed } from '../store/index-seal.js'
+import { WARM_FILES } from '../store/verify-files.js'
 import type { BatchView, MarkRow, RecallView } from '../store/recall-index.js'
 
 type SealedWikiHit = {
@@ -53,7 +54,7 @@ function evidence(p:RecallView, ref:RecordV1['refs'][number], missing:Set<string
   return source.record
 }
 
-function inspector(p: RecallView, environment?:string, comparisons = new Map<string,ReturnType<typeof compare>>(), observations = new Map<string,string>()) {
+function inspector(p: RecallView, environment?:string, comparisons = new Map<string,ReturnType<typeof compare>>(), observations = p.observed ?? new Map<string,string>()) {
   function checked(record: Extract<RecordV1,{kind:'evidence'}>) {
     const prior = comparisons.get(record.id)
     if (prior) return prior
@@ -241,7 +242,7 @@ export function recall(p: RecallView, data: unknown, environment?:string, histor
       preparedSealedRecall.delete(p)
       precomputedPairs.delete(p)
       const comparisons = new Map<string, ReturnType<typeof compare>>()
-      const observations = new Map<string, string>()
+      const observations = p.observed ?? new Map<string, string>()
       const checkedEv = (ev: SealedEvidenceInfo) => {
         const prior = comparisons.get(ev.id)
         if (prior) return prior
@@ -379,9 +380,7 @@ export function inspectCurrentScope(p: RecallView, data: unknown, scope: Extract
   return {lexical,current,comparisons}
 }
 
-export async function prepareRecall(p: BatchView, data: unknown, mode: SearchMode = 'lexical', allowSealed = true) {
-  let input: Query
-  try { input = query(data) } catch { return }
+function planRecall(p: RecallView, input: Query, mode: SearchMode, allowSealed: boolean) {
   p.checkSearch?.()
   const sealed = isViewSealed(p)
   if (!sealed || mode === 'literal') return
@@ -402,14 +401,26 @@ export async function prepareRecall(p: BatchView, data: unknown, mode: SearchMod
   const wikiIds = pair.wiki.slice(0, limit).map(r => r.id)
   const evIds = pair.evidence.slice(0, limit).map(r => r.id)
 
-  if (allowSealed && mode === 'lexical' && p.verifyMarkRows &&
-      (evIds.length > 0 || !/^(failures?|success(?:es)?)(?:\s+reasons?)?[?.!]?$/i.test(title.trim()))) {
-    const sealedBundle = tryBuildSealedRecall(p, input, key, wikiIds, evIds)
-    if (sealedBundle) {
-      if (await p.verifyMarkRows(sealedBundle.markRows)) {
-        preparedSealedRecall.set(p, sealedBundle.prepared)
-        return
-      }
+  const bundle = allowSealed && mode === 'lexical' &&
+      (evIds.length > 0 || !/^(failures?|success(?:es)?)(?:\s+reasons?)?[?.!]?$/i.test(title.trim()))
+    ? tryBuildSealedRecall(p, input, key, wikiIds, evIds) : undefined
+  return {wikiIds, evIds, bundle}
+}
+
+export async function prepareRecall(p: BatchView, data: unknown, mode: SearchMode = 'lexical', allowSealed = true) {
+  let input: Query
+  try { input = query(data) } catch { return }
+  const plan = planRecall(p, input, mode, allowSealed && !!p.verifyMarkRows)
+  if (!plan) return
+  const {wikiIds, evIds, bundle} = plan
+  if (bundle) {
+    // Records and watched files are independent, so check both kinds at once.
+    const watched = [...bundle.prepared.evById.values()].flatMap(ev => ev.watched_json === '[]' ? []
+      : (JSON.parse(ev.watched_json) as Check['watched']).map(w => w.path))
+    const [verified] = await Promise.all([p.verifyMarkRows!(bundle.markRows), p.observe?.(watched)])
+    if (verified) {
+      preparedSealedRecall.set(p, bundle.prepared)
+      return
     }
   }
 
@@ -434,11 +445,19 @@ export async function prepareRecall(p: BatchView, data: unknown, mode: SearchMod
       if (latest && latest.recorded_at !== other?.recorded_at) toPrefetch.add(String(latest.id))
     }
   }
-  if (toPrefetch.size) await p.prefetch([...toPrefetch])
+  // A single command has no thread pool yet, and starting it for a few files takes longer than reading them.
+  if (toPrefetch.size < (allowSealed ? 1 : WARM_FILES)) return
+  await p.prefetch([...toPrefetch])
+  // The answer compares the files of these checks. Look at them together too.
+  const watched = [...toPrefetch].flatMap(id => {
+    const record = p.lookup(id)?.record
+    return record?.kind === 'evidence' && record.source === 'check' ? record.watched.map(w => w.path) : []
+  })
+  if (watched.length) await p.observe?.(watched)
 }
 
 function tryBuildSealedRecall(
-  p: BatchView,
+  p: RecallView,
   input: Query,
   key: string,
   wikiIds: string[],
@@ -615,6 +634,24 @@ function runRecall(p: RecallView, input: Query, environment?:string, comparisons
   const coverage = wiki ? evidence ? 'both_searched' : 'wiki_only' : evidence ? 'evidence_only' : 'unavailable'
   return {wiki:wiki ?? [],evidence:evidence ?? [],coverage,conflicts:[...conflicts].slice(0,12),
     missing_source_ids:[...missing].slice(0,12)}
+}
+
+// Fetch the records of one read, their evidence, and then the files those checks watched.
+export async function prepareRead(p: BatchView, ids: string[]) {
+  if (!ids.length) return
+  const all = new Set(ids)
+  try {
+    const ph = ids.map(() => '?').join(',')
+    for (const row of p.db.prepare(`SELECT dst FROM refs WHERE src IN (${ph}) AND relation='evidence'`).all(...ids) as Array<{ dst: string }>)
+      all.add(row.dst)
+  } catch { /* refs optional for prefetch; read() validates sources */ }
+  await p.prefetch([...all])
+  const watched: string[] = []
+  for (const id of all) {
+    const r = p.lookup(id)?.record
+    if (r?.kind === 'evidence' && r.source === 'check') for (const w of r.watched) watched.push(w.path)
+  }
+  await p.observe?.(watched)
 }
 
 export function read(p: RecallView, data: unknown, environment?:string) {

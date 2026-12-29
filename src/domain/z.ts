@@ -1,4 +1,5 @@
 import type * as zod from 'zod'
+import { characters } from './characters.js'
 
 // The part of zod that this program uses, with the same results. Loading the library costs every
 // command far more time than the parsing does. Types still come from zod, so a schema reads the same.
@@ -27,7 +28,8 @@ class Schema {
   }
   safeParse(value:unknown) {
     const data = this.read(value)
-    return data===BAD ? {success:false,error:new ZodError()} : {success:true,data}
+    // Most callers only ask whether the value fits. A stack trace nobody reads costs more than the check.
+    return data===BAD ? {success:false,get error() { return new ZodError() }} : {success:true,data}
   }
   get shape() { return this.extra.shape }
   get options() { return this.extra.options }
@@ -61,10 +63,7 @@ class Schema {
 // Text is measured in characters, not in UTF-16 units.
 function size(value:any):number {
   if (typeof value==='number') return value
-  if (typeof value!=='string') return value.length
-  let n = value.length
-  for (let i=value.length-1; i>0; i--) if ((value.charCodeAt(i)&0xfc00)===0xdc00 && (value.charCodeAt(i-1)&0xfc00)===0xd800) { n--; i-- }
-  return n
+  return typeof value==='string' ? characters(value) : value.length
 }
 
 const own = Object.prototype.hasOwnProperty

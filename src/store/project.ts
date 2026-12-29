@@ -1,20 +1,28 @@
 process.env.UV_THREADPOOL_SIZE ??= '32'
-import { DatabaseSync, type StatementSync } from 'node:sqlite'
-import { join, posix, sep } from 'node:path'
-import { existsSync, mkdirSync, readdirSync, readFileSync, readSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
-import * as fsp from 'node:fs/promises'
-import { verifyFiles } from './verify-files.js'
-import { type Context, sessionKey, Fault, hash, inputDigest, parseRecordByFolder, requireThat, schema, type RecordV1 } from '../domain/records.js'
+import { DatabaseSync } from 'node:sqlite'
+import { join, sep } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, unlinkSync, openSync, closeSync, fstatSync } from 'node:fs'
+import { verifyFiles, WARM_FILES } from './verify-files.js'
+import { openReadFlags, readFdExact, readStableFile } from './read-stable.js'
+import { readAhead } from './read-ahead.js'
+import { type Context, sessionKey, Fault, hash, inputDigest, order, parseRecordByFolder, requireThat, schema, type RecordV1 } from '../domain/records.js'
 import { home, type Binding } from './bindings.js'
 import { replaceFile, stage } from './files.js'
 import { keepDeletion } from './remote-config.js'
 import { folders, extension, stamp, fingerprint, directoryMark, directoryMarks, saveMarks, updateDirtyMarks, changedFolders, RecallDrift } from './recall-catalog.js'
-import { adjustEvidenceLayerTokens, adjustLayerStatsForSave, beginBulkDerivedRebuild, cachedStmt, deleteDerivedRecord, derivedStatements, docsizeTokens, finishBulkDerivedRebuild, indexDerivedRecord, isIndexSealed, readSealState, rebuildLayerStats, refreshSealFast, refreshWikiProposalStates, sealIndex, unsealIndex, type DerivedStatements } from './index-seal.js'
+import { adjustEvidenceLayerTokens, adjustLayerStatsForSave, beginBulkDerivedRebuild, BulkInsert, bulkDerivedStatements, cachedStmt, deleteDerivedRecord, derivedStatements, docsizeTokens, finishBulkDerivedRebuild, indexDerivedRecord, isIndexSealed, readSealState, rebuildLayerStats, refreshSealFast, refreshWikiProposalStates, sealIndex, unsealIndex, type BulkDerivedStatements, type DerivedStatements } from './index-seal.js'
 import { loadRejectedIds } from './rejected.js'
+import { observeFiles } from './observe-files.js'
 import { readPendingSnapshot, selectPendingIds, type PendingSnapshot } from './pending-snapshot.js'
 
-const ddl = readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
-export const sessionDDL = ddl.split('PRAGMA user_version=1;')[1]!
+let ddlText: string | undefined
+const ddl = () => ddlText ??= readFileSync(new URL('../../docs/sot/index.sql', import.meta.url), 'utf8')
+export const sessionDDL = () => ddl().split('PRAGMA user_version=1;')[1]!
+const tableDDL = (start: string) => {
+  const from = ddl().indexOf(start)
+  if (from < 0) throw new Error('index.sql: ' + start)
+  return ddl().slice(from, ddl().indexOf(';', from) + 1)
+}
 
 // Check summaries keep the observed status in English ("build failed"). The search
 // body also carries Korean status words so Korean queries find checks. Stored records
@@ -27,9 +35,15 @@ export function searchBody(r: RecordV1, terms: string[]) {
   if (r.kind === 'evidence' && statusWords[r.observed]) words.push(statusWords[r.observed]!)
   return words.join(' ').normalize()
 }
+function searchText(r: RecordV1, topics: readonly string[] = 'topics' in r ? r.topics ?? [] : []) {
+  return {
+    title: (r.kind === 'evidence' ? r.label : r.kind === 'wiki' ? r.title : '').normalize(),
+    body: searchBody(r, [...topics])
+  }
+}
 function searchFormat(db: DatabaseSync) {
-  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_format'").get()
-  return table && db.prepare('SELECT version FROM search_format').get()?.version
+  const table = cachedStmt(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_format'").get()
+  return table && cachedStmt(db, 'SELECT version FROM search_format').get()?.version
 }
 export function currentSearchFormat(db: DatabaseSync) {
   return searchFormat(db) === SEARCH_FORMAT
@@ -61,7 +75,7 @@ function saveSearchFormat(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS search_format(version INTEGER NOT NULL) STRICT;
     DELETE FROM search_format; INSERT INTO search_format VALUES (${SEARCH_FORMAT})`)
 }
-const pathOf = (r: RecordV1) => posix.join(folders[r.kind], r.id + extension(folders[r.kind]))
+const pathOf = (r: RecordV1) => folders[r.kind] + '/' + r.id + extension(folders[r.kind])
 
 // A JSON flow mapping is a data-only subset of YAML 1.2.
 export function encode(r: RecordV1) {
@@ -71,8 +85,6 @@ export function encode(r: RecordV1) {
 }
 const utf8 = new TextDecoder('utf8', {fatal: true})
 const folderSet = new Set<string>(Object.values(folders))
-const openExtra = process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
-const openReadFlags = constants.O_RDONLY | openExtra
 
 export function decode(folder: string, data: string) {
   if (folder !== 'wiki') return parseRecordByFolder(folder, JSON.parse(data))
@@ -93,7 +105,7 @@ function parseCanonicalPath(root: string, relativePath: string, checkedDirs?: Se
     if (!lstatSync(dir).isDirectory()) throw new RecallDrift()
     checkedDirs?.add(folder)
   }
-  return {path: join(dir,file), folder, flags: openReadFlags}
+  return {path: dir + sep + file, folder, flags: openReadFlags}
 }
 
 function sourceFile(root: string, relativePath: string, checkedDirs?: Set<string>) {
@@ -104,7 +116,13 @@ function sourceFile(root: string, relativePath: string, checkedDirs?: Set<string
   return {path,folder,mark,size:st.size,flags}
 }
 
-export function verifySource(root: string, projectId: string, relativePath: string, expected?: string, checkedDirs?: Set<string>, trusted = false): Entry {
+export function verifySource(root: string, projectId: string, relativePath: string, expected?: string, checkedDirs?: Set<string>, trusted = false, known?: string): Entry {
+  if (known !== undefined) {
+    const {path,folder} = parseCanonicalPath(root, relativePath, checkedDirs)
+    const {bytes,mark} = readStable(path, known)
+    // Another identity goes through lstat, which also rejects links.
+    if (mark === known) return verifyBytes(folder, bytes, projectId, relativePath, expected, trusted)
+  }
   const file = sourceFile(root, relativePath, checkedDirs)
   return verifyOpen(file,openSync(file.path,file.flags),projectId,relativePath,expected,trusted)
 }
@@ -122,36 +140,19 @@ export function decodeTrusted(folder: string, data: string): RecordV1 {
   return {...JSON.parse(parts[1]!), body: parts[2]} as RecordV1
 }
 
-function readFdExact(fd: number, expectedSize: bigint): Buffer {
-  const size = Number(expectedSize)
-  if (size === 0) return Buffer.alloc(0)
-  if (size <= 16_777_216) {
-    const buf = Buffer.allocUnsafe(size)
-    let offset = 0
-    while (offset < size) {
-      const n = readSync(fd, buf, offset, size - offset, offset)
-      if (n === 0) throw new RecallDrift()
-      offset += n
-    }
-    return buf
-  }
-  return readFileSync(fd)
+function readStable(path: string, known?: string) {
+  const read = readStableFile(path, known)
+  requireThat(read)
+  return read
 }
 
-async function readHandleExact(fh: fsp.FileHandle, expectedSize: bigint): Promise<Buffer> {
-  const size = Number(expectedSize)
-  if (size === 0) return Buffer.alloc(0)
-  if (size <= 16_777_216) {
-    const buf = Buffer.allocUnsafe(size)
-    let offset = 0
-    while (offset < size) {
-      const { bytesRead } = await fh.read(buf, offset, size - offset, offset)
-      if (bytesRead === 0) throw new RecallDrift()
-      offset += bytesRead
-    }
-    return buf
-  }
-  return await fh.readFile()
+// Only a hint for readStable and verifyFiles: a missing, old or damaged table means a full look.
+function readKnownMarks(db: DatabaseSync): Map<string, string> {
+  try {
+    const stmt = db.prepare('SELECT id, mark FROM file_marks')
+    stmt.setReturnArrays(true)
+    return new Map(stmt.all() as unknown as Array<[string, string]>)
+  } catch { return new Map() }
 }
 
 function verifyBytes(folder: string, bytes: Buffer, projectId: string, relativePath: string, expected?: string, trusted = false): Entry {
@@ -229,6 +230,14 @@ export function closeConnections() {
   idle.clear()
 }
 
+// One look at a folder that exists. Only a missing one, or a link to nothing, is created.
+function ensureFolder(dir: string) {
+  const stat = lstatSync(dir, {bigint: true, throwIfNoEntry: false})
+  if (stat && (stat.isDirectory() || existsSync(dir))) return stat
+  mkdirSync(dir, {recursive: true, mode: 0o700})
+  return lstatSync(dir, {bigint: true})
+}
+
 function sortedFiles(dir: string) {
   return readdirSync(dir, {withFileTypes: true}).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
@@ -245,6 +254,9 @@ export class Project {
   private sealPending = false
   sealedSnapshot = false
   pendingSnapshot?: PendingSnapshot
+  // Checks that name the same files with the same digests share one verdict.
+  watchedGroups?: WatchedGroup[]
+  readonly observed = new Map<string, string>()
   // Only a full scan knows every damaged file.
   get diagnostics() {
     if (this.sealedSnapshot) return this.problems
@@ -252,6 +264,10 @@ export class Project {
     return this.problems
   }
   published?: string
+  // The caller of this short read has just checked the folders and checks them again before it uses the result.
+  leased = false
+  // Sessions that a preview found without any stored file. It looks again before it returns.
+  absent?: (id: string) => boolean
 
   constructor(readonly binding: Binding, readOnly = false, driftOnFolderError = false) {
     this.root = join(home(), 'projects', binding.project_id)
@@ -272,15 +288,13 @@ export class Project {
 
   checkFolders(readOnly = true, driftOnFolderError = false) {
     for (const dir of [join(home(), 'projects'), this.root]) {
-      if (!readOnly && !existsSync(dir)) mkdirSync(dir, {recursive: true, mode: 0o700})
-      requireThat(lstatSync(dir).isDirectory(), 'INVALID_STORE', 4)
+      requireThat((readOnly ? lstatSync(dir) : ensureFolder(dir)).isDirectory(), 'INVALID_STORE', 4)
     }
     this.initialMarks.clear()
     this.checkedDirs.clear()
     for (const folder of Object.values(folders)) {
       const dir = join(this.root, folder)
-      if (!readOnly && !existsSync(dir)) mkdirSync(dir, {recursive: true, mode: 0o700})
-      const stat = lstatSync(dir, {bigint: true, throwIfNoEntry: driftOnFolderError})
+      const stat = readOnly ? lstatSync(dir, {bigint: true, throwIfNoEntry: driftOnFolderError}) : ensureFolder(dir)
       if (driftOnFolderError) {
         if (!stat || !stat.isDirectory()) throw new RecallDrift()
       } else {
@@ -327,7 +341,7 @@ export class Project {
     db.exec(`PRAGMA busy_timeout=${timeout}; BEGIN IMMEDIATE`)
     const version = db.prepare('PRAGMA user_version').get()!.user_version
     requireThat(version === 0 || version === 1, 'VERSION_CONFLICT', 3)
-    if (version === 0) db.exec(ddl)
+    if (version === 0) db.exec(ddl())
   }
 
   sync(rebuild: Rescan, busyTimeoutMs = 2000) {
@@ -374,10 +388,11 @@ export class Project {
     const replaced = cachedStmt(db, "SELECT 1 FROM refs WHERE relation='supersedes' AND dst=?")
     const all = () => this.scan(false)
     const find = (id: string, sealed = isIndexSealed(db)) => {
-      const row = doc.get(id)
+      const row = (sealed ? cachedStmt(db, 'SELECT d.relative_path, d.digest, m.mark FROM docs d LEFT JOIN file_marks m ON m.id=d.id WHERE d.id=?') : doc).get(id)
       if (!row) return undefined
       try {
-        const entry = verifySource(this.root, this.binding.project_id, String(row.relative_path), String(row.digest), this.checkedDirs, sealed)
+        const entry = verifySource(this.root, this.binding.project_id, String(row.relative_path), String(row.digest), this.checkedDirs, sealed,
+          typeof row.mark === 'string' ? row.mark : undefined)
         if (entry.record.id === id) return entry
       } catch { /* a changed or missing file: look at all of them */ }
       all()
@@ -398,6 +413,17 @@ export class Project {
     return true
   }
 
+  // Read and check records that the action is going to look up, many at once. Any problem is left for that lookup.
+  async warm(ids: Iterable<string>) {
+    if (!this.entries.source) return
+    const missing = [...new Set(ids)].filter(id => !this.entries.cached(id))
+    if (missing.length < WARM_FILES) return
+    const sealed = isIndexSealed(this.db)
+    const entries: Entry[] = []
+    try { await verifyRows(this, fetchDocRows(this, missing, sealed), (_row, entry) => entries.push(entry), sealed) } catch { return }
+    for (const entry of entries) this.entries.set(entry.record.id, entry)
+  }
+
   rescan(rebuild = false) {
     this.scan(rebuild)
   }
@@ -409,7 +435,7 @@ export class Project {
   }
 
   async rescanAsync() {
-    this.applyPreloadedScan(false, await preloadRecords(this.root, this.binding.project_id))
+    this.applyPreloadedScan(false, await preloadRecords(this.root, this.binding.project_id, this.db))
   }
 
   applyPreloadedScan(rebuild: boolean, preloaded: PreloadedScan) {
@@ -437,6 +463,7 @@ export class Project {
     const rows = db.prepare('SELECT id,digest,relative_path,rid FROM docs').all()
     const old = new Map(rows.map(r => [r.id, r.digest]))
     const fileMarks = new Map<string, string>()
+    let known: Map<string, string> | undefined
     if (preloaded) {
       for (const item of preloaded.items) {
         if (!item.ok) {
@@ -455,29 +482,23 @@ export class Project {
         }
       }
     } else {
-      for (const folder of Object.values(folders)) {
-        for (const file of sortedFiles(join(this.root, folder))) {
-          if (!file.name.endsWith(extension(folder))) continue
-          const path = posix.join(folder, file.name)
+      known = readKnownMarks(db)
+      const { items, queue } = listRecords(this.root, known)
+      const ahead = readAhead(queue)
+      let next = 0
+      try {
+        for (const { folder, path, regular } of items) {
           let entry: Entry
           let fileMark: string
           try {
-            requireThat(file.isFile())
-            const absolute = join(this.root,path)
-            const fd = openSync(absolute, openReadFlags)
-            let bytes: Buffer
-            try {
-              const stBefore = fstatSync(fd, {bigint: true})
-              requireThat(stBefore.isFile())
-              bytes = readFdExact(fd, stBefore.size)
-              const st = fstatSync(fd, {bigint: true})
-              requireThat(st.isFile() && fingerprint(st) === fingerprint(stBefore))
-              fileMark = fingerprint(st)
-            } finally {
-              closeSync(fd)
-            }
+            requireThat(regular)
+            const index = next++
+            const read: { bytes: Buffer, mark: string, digest?: string } =
+              ahead.take(index) ?? readStable(queue[index]!.path, queue[index]!.known)
+            const bytes = read.bytes
+            fileMark = read.mark
             const record = decode(folder, utf8.decode(bytes))
-            const digest = hash(bytes)
+            const digest = read.digest ?? hash(bytes)
             requireThat(pathOf(record) === path && record.project_id === this.binding.project_id)
             requireThat(!old.has(record.id) || old.get(record.id) === digest)
             entry = {record, digest}
@@ -491,7 +512,7 @@ export class Project {
             for (const ref of entry.record.refs) if (ref.relation === 'supersedes') this.superseded.add(ref.dst)
           }
         }
-      }
+      } finally { ahead.stop() }
     }
     const indexed = db.prepare('SELECT count(*) n FROM docs JOIN search_docsize ON docs.rid=search_docsize.id').get()!.n
     const needsRebuild = rebuild || indexed !== this.entries.size || old.size !== this.entries.size ||
@@ -504,7 +525,8 @@ export class Project {
     if (needsRebuild) {
       db.exec('PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000')
       beginBulkDerivedRebuild(db)
-      db.exec('DELETE FROM search; DELETE FROM refs')
+      // Deleting every row tokenizes each old text again and checks every parent key. Start from empty tables.
+      db.exec('DROP TABLE IF EXISTS search; DROP TABLE IF EXISTS refs')
       // Preserve the last known digest for damaged files across restarts.
       // No body or outgoing reference from these rows remains searchable.
       if (!this.problems.length) {
@@ -516,17 +538,11 @@ export class Project {
           if (!problemSet.has(String(row.relative_path))) remove.run(row.rid!)
         }
       }
-      const linked = new Set<string>()
-      const stmts = this.indexStatements(true)
-      const dStmts = derivedStatements(db, true)
-      const supEvidence = db.prepare("SELECT dst FROM refs WHERE src=? AND relation='evidence'")
-      for (const entry of this.entries.values()) {
-        this.index(entry, stmts, dStmts, proposalBasis, fileMarks.get(entry.record.id), true)
-        this.collectTopics(entry.record, linked, supEvidence)
-      }
-      this.refreshTopics(linked, false)
+      db.exec(tableDDL('CREATE TABLE refs ') + tableDDL('CREATE VIRTUAL TABLE search '))
+      const dStmts = bulkDerivedStatements(db)
+      this.indexAll(dStmts, proposalBasis, fileMarks)
       saveSearchFormat(db)
-      finishBulkDerivedRebuild(db)
+      finishBulkDerivedRebuild(db, dStmts)
     }
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recall_files_v1'").get()) {
       db.exec('DROP TABLE IF EXISTS recall_files_v1')
@@ -537,10 +553,7 @@ export class Project {
       this.marks = undefined
     } else {
       if (!needsRebuild && isIndexSealed(db)) {
-        const existingMarks = new Map(
-          (db.prepare('SELECT id, mark FROM file_marks').all() as Array<{ id: string, mark: string }>)
-            .map(r => [r.id, r.mark])
-        )
+        const existingMarks = known ?? readKnownMarks(db)
         let changed = existingMarks.size !== fileMarks.size
         if (!changed) {
           for (const [id, mark] of fileMarks) {
@@ -642,15 +655,14 @@ export class Project {
     const orderedReads = reads.length > 1
       ? [...reads].sort((a, b) => (a.entry.record.kind === 'note' ? 0 : 1) - (b.entry.record.kind === 'note' ? 0 : 1))
       : reads
-    const stmts = this.indexStatements()
     for (const { entry, mark } of orderedReads) {
       if (entry.record.kind === 'note') changedNoteIds.add(entry.record.id)
       if (entry.record.kind==='wiki') {
         affected.add(entry.record.id)
         for (const ref of entry.record.refs) if (ref.relation==='supersedes') affected.add(ref.dst)
       }
-      this.index(entry, stmts, dStmts, proposalBasis, mark)
-      this.collectTopics(entry.record, linked, evidence)
+      this.index(entry, dStmts, proposalBasis, mark)
+      this.collectTopics(entry.record, linked)
       if (entry.record.kind==='evidence') linked.add(entry.record.id)
     }
     const refresh = cachedStmt(db, "UPDATE docs SET review=CASE WHEN EXISTS(SELECT 1 FROM refs WHERE relation='supersedes' AND dst=docs.id) THEN 'superseded' ELSE 'approved' END WHERE kind='wiki' AND id=?")
@@ -677,7 +689,7 @@ export class Project {
       if (source.kind==='note' && source.target_id===id) relations.push('target_id')
       if (relations.length) incoming.push({id:source.id,kind:source.kind,digest,relations})
     }
-    incoming.sort((a,b)=>a.id.localeCompare(b.id))
+    incoming.sort((a,b)=>order(a.id,b.id))
     const outgoing: {relation:string,dst:string}[] = r.refs.map(({relation,dst})=>({relation,dst}))
     if (r.kind==='note' && r.target_id) outgoing.push({relation:'target_id',dst:r.target_id})
     const warnings = ['로컬 원본 한 건만 삭제합니다. Git 이력, 원격 및 백업 사본은 남을 수 있습니다.']
@@ -710,12 +722,12 @@ export class Project {
     return 'not_applicable'
   }
 
-  private collectTopics(r:RecordV1, ids:Set<string>, supEvidence?: StatementSync) {
+  private collectTopics(r:RecordV1, ids:Set<string>) {
     if (r.kind!=='wiki' && r.kind!=='handoff') return
     for (const ref of r.refs) {
       if (ref.relation==='evidence' && r.topics) ids.add(ref.dst)
       if (ref.relation==='supersedes') {
-        const q = supEvidence ?? cachedStmt(this.db, "SELECT dst FROM refs WHERE src=? AND relation='evidence'")
+        const q = cachedStmt(this.db, "SELECT dst FROM refs WHERE src=? AND relation='evidence'")
         for (const row of q.all(ref.dst))
           ids.add(String(row.dst))
       }
@@ -760,8 +772,54 @@ export class Project {
     return tokenDelta
   }
 
-  private indexStatements(bulk = false) {
-    const get = (sql: string) => bulk ? this.db.prepare(sql) : cachedStmt(this.db, sql)
+  // Topics that refreshTopics would add to each check, from the complete catalogue.
+  private linkedTopics() {
+    const topics = new Map<string, Set<string>>()
+    const linking = [...this.entries.values()]
+      .flatMap(({record: r}) => (r.kind === 'handoff' || r.kind === 'wiki' && !this.superseded.has(r.id)) && r.topics ? [r] : [])
+      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    for (const r of linking) for (const ref of r.refs) {
+      if (ref.relation !== 'evidence') continue
+      const target = this.entries.get(ref.dst)
+      if (target?.record.kind !== 'evidence' || target.digest !== ref.expected_digest) continue
+      let terms = topics.get(ref.dst)
+      if (!terms) topics.set(ref.dst, terms = new Set('topics' in target.record ? target.record.topics : []))
+      for (const topic of r.topics!) terms.add(topic)
+    }
+    return topics
+  }
+
+  // Fill the empty tables from the complete catalogue. The superseded set and linked topics
+  // are already final, so no inserted row or search text is changed afterwards.
+  private indexAll(dStmts: BulkDerivedStatements, proposalBasis: (noteId: string, expectedDigest?: string) => string | undefined,
+    fileMarks: Map<string, string>) {
+    const db = this.db
+    const topics = this.linkedTopics()
+    const docs = new BulkInsert(db, 'docs(rid,id,kind,task_id,run_id,session_id,recorded_at,digest,relative_path,review,check_label_hash)', 11)
+    const refs = new BulkInsert(db, 'refs', 4)
+    const insertSearch = db.prepare('INSERT INTO search(rowid,title,body) VALUES (?,?,?)')
+    let rid = Number(db.prepare('SELECT max(rid) AS n FROM docs').get()!.n ?? 0)
+    for (const {record: r, digest} of this.entries.values()) {
+      rid++
+      docs.run(rid, ...this.docRow(r, digest))
+      for (const ref of r.refs) refs.run(r.id, ref.relation, ref.dst, ref.expected_digest ?? null)
+      const linked = topics.get(r.id)
+      const {title, body} = searchText(r, linked ? [...linked] : undefined)
+      insertSearch.run(rid, title, body)
+      indexDerivedRecord(rid, r, title, body, 0, dStmts, proposalBasis, fileMarks.get(r.id))
+    }
+    docs.flush()
+    refs.flush()
+  }
+
+  private docRow(r: RecordV1, digest: string) {
+    return [r.id, r.kind, r.task_id, 'run_id' in r ? r.run_id : null,
+      sessionKey(r) ?? null, r.recorded_at, digest, pathOf(r), this.review(r),
+      r.kind==='evidence' && r.source==='check' ? hash(r.label.normalize()) : null] as const
+  }
+
+  private indexStatements() {
+    const get = (sql: string) => cachedStmt(this.db, sql)
     return {
       insertDoc: get(`INSERT INTO docs
         (id,kind,task_id,run_id,session_id,recorded_at,digest,relative_path,review,check_label_hash)
@@ -773,14 +831,9 @@ export class Project {
     }
   }
 
-  private index({record: r, digest}: Entry, stmts?: {
-    insertDoc: StatementSync, insertRef: StatementSync, markSuperseded: StatementSync, insertSearch: StatementSync, getDocsize: StatementSync
-  }, dStmts?: DerivedStatements, proposalBasis?: (noteId: string, expectedDigest?: string) => string | undefined, fileMark?: string, deferDocTokens = false) {
-    const s = stmts ?? this.indexStatements()
-    const result = s.insertDoc
-      .run(r.id, r.kind, r.task_id, 'run_id' in r ? r.run_id : null,
-        sessionKey(r) ?? null, r.recorded_at, digest, pathOf(r), this.review(r),
-        r.kind==='evidence' && r.source==='check' ? hash(r.label.normalize()) : null)
+  private index({record: r, digest}: Entry, dStmts?: DerivedStatements, proposalBasis?: (noteId: string, expectedDigest?: string) => string | undefined, fileMark?: string) {
+    const s = this.indexStatements()
+    const result = s.insertDoc.run(...this.docRow(r, digest))
     const newlySuperseded: string[] = []
     for (const ref of r.refs) {
       s.insertRef.run(r.id, ref.relation, ref.dst, ref.expected_digest ?? null)
@@ -789,11 +842,10 @@ export class Project {
         if (Number(s.markSuperseded.run(ref.dst).changes) > 0) newlySuperseded.push(ref.dst)
       }
     }
-    const title = (r.kind === 'evidence' ? r.label : r.kind === 'wiki' ? r.title : '').normalize()
-    const body = searchBody(r, 'topics' in r ? r.topics ?? [] : [])
+    const {title, body} = searchText(r)
     s.insertSearch.run(result.lastInsertRowid, title, body)
     if (dStmts) {
-      const docTokens = !deferDocTokens && (r.kind === 'wiki' || r.kind === 'note' || r.kind === 'evidence')
+      const docTokens = r.kind === 'wiki' || r.kind === 'note' || r.kind === 'evidence'
         ? docsizeTokens((s.getDocsize.get(result.lastInsertRowid) as { sz: Uint8Array }).sz)
         : 0
       indexDerivedRecord(result.lastInsertRowid, r, title, body, docTokens, dStmts, proposalBasis, fileMark)
@@ -840,7 +892,7 @@ export class Project {
       if (row && (!expectedDigest || row.digest === expectedDigest)) return row.basis
       return undefined
     } : undefined
-    const { rid, newlySuperseded } = this.index(entry, undefined, dStmts, proposalBasis, fileMark)
+    const { rid, newlySuperseded } = this.index(entry, dStmts, proposalBasis, fileMark)
     this.entries.set(record.id, entry)
     if (wasSealed && record.kind === 'note') refreshWikiProposalStates(this.db, [record.id])
     const linked = new Set<string>()
@@ -862,6 +914,21 @@ export class Project {
       }
     }
   }
+}
+
+export type WatchedGroup = { source: 'check' | 'relay', env: string | null, watched: Array<{ path: string, sha256: string }>, n: number }
+export function readWatchedGroups(db: DatabaseSync): WatchedGroup[] {
+  const stmt = cachedStmt(db, "SELECT source, env_digest, watched_json FROM evidence_meta WHERE source IN ('check','relay')")
+  stmt.setReturnArrays(true)
+  // Thousands of checks name a few sets of files. Counting them here is cheaper than sorting the long texts in SQLite.
+  const groups = new Map<string, WatchedGroup>()
+  for (const [source, env, json] of stmt.all() as unknown as Array<['check' | 'relay', string | null, string]>) {
+    const key = source + (env === null ? '-' : '+' + env) + json
+    const group = groups.get(key)
+    if (group) group.n++
+    else groups.set(key, { source, env, watched: JSON.parse(json), n: 1 })
+  }
+  return [...groups.values()]
 }
 
 export type IndexHealth = 'empty' | 'ready' | 'stale' | 'recovery_required'
@@ -1045,6 +1112,7 @@ export async function verifyRows(p:Project, rows:SourceRow[], accept:(row:Source
     count: parsed.length,
     flags: openReadFlags,
     path: i => parsed[i]!.path,
+    known: i => typeof parsed[i]!.row.mark === 'string' ? parsed[i]!.row.mark as string : undefined,
     readContent: () => true,
     consume(i, bytes) {
       const item = parsed[i]!
@@ -1180,20 +1248,23 @@ function pendingClusterIds(p: Project, full: boolean): string[] {
   return [...selectPendingIds(rows, rejected, 'sources')]
 }
 
-function fetchDocRows(p: Project, ids: string[]): SourceRow[] {
+function fetchDocRows(p: Project, ids: string[], marks = false): SourceRow[] {
   if (!ids.length) return []
   const rows: SourceRow[] = []
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500)
     const ph = chunk.map(() => '?').join(',')
-    for (const row of p.db.prepare(`SELECT id, relative_path, digest FROM docs WHERE id IN (${ph})`).all(...chunk)) {
+    for (const row of p.db.prepare(marks
+      ? `SELECT d.id, d.relative_path, d.digest, m.mark FROM docs d LEFT JOIN file_marks m ON m.id=d.id WHERE d.id IN (${ph})`
+      : `SELECT id, relative_path, digest FROM docs WHERE id IN (${ph})`).all(...chunk)) {
       rows.push(row)
     }
   }
   return rows
 }
 
-export async function withSnapshot<T>(binding:Binding, action:(p:Project)=>T, trace?:Timing):Promise<ReadOnlyProjectResult<T>> {
+// `watched`: the action compares the checks with the files that they name, so observe those files ahead of it.
+export async function withSnapshot<T>(binding:Binding, action:(p:Project)=>T, trace?:Timing, watched = false):Promise<ReadOnlyProjectResult<T>> {
   const p = openSnapshot(binding,trace)
   if (!(p instanceof Project)) return p
   try {
@@ -1202,6 +1273,12 @@ export async function withSnapshot<T>(binding:Binding, action:(p:Project)=>T, tr
       const markRows = snapshotFileMarks(p)
       if (markRows) {
         const prefetched = new Map<string, Entry>()
+        // The watched files are independent of the records. Observe them in the same pool while the records are
+        // checked. Nobody waits for this: a comparison reads what is not there yet by itself.
+        if (watched) try {
+          p.watchedGroups = readWatchedGroups(p.db)
+          void observeFiles(binding.root, p.watchedGroups.flatMap(g => g.source === 'check' ? g.watched.map(w => w.path) : []), p.observed)
+        } catch { p.watchedGroups = undefined }
         const loadSealed = async () => {
           await verifyMarkedPaths(p, markRows, seal.sealedAtNs)
           const pendingIds = pendingClusterIds(p, true)
@@ -1291,55 +1368,51 @@ export async function withSummarySnapshot<T>(
   } finally { p.close() }
 }
 
-type PreloadedScan = {
-  marks: Map<string, string>
-  items: Array<{ ok: true, path: string, entry: Entry, fileMark: string } | { ok: false, path: string }>
-}
-
-async function preloadRecords(root: string, projectId: string): Promise<PreloadedScan> {
-  const marks = directoryMarks(root)
-  const queue: Array<{ folder: string, path: string, absolute: string, isFile: boolean }> = []
+// Every file with the name of a record, in scan order. Only regular files are queued for reading.
+function listRecords(root: string, known: Map<string, string>) {
+  const items: Array<{ folder: string, path: string, regular: boolean }> = []
+  const queue: Array<{ path: string, known?: string }> = []
   for (const folder of Object.values(folders)) {
     const dir = join(root, folder)
     const suffix = extension(folder)
     for (const file of sortedFiles(dir)) {
       if (!file.name.endsWith(suffix)) continue
-      queue.push({ folder, path: posix.join(folder, file.name), absolute: join(dir, file.name), isFile: file.isFile() })
+      const regular = file.isFile()
+      items.push({ folder, path: folder + '/' + file.name, regular })
+      if (regular) queue.push({ path: dir + sep + file.name, known: known.get(file.name.slice(0, -suffix.length)) })
     }
   }
-  const items = new Array<PreloadedScan['items'][number]>(queue.length)
-  const workers = Math.min(16, queue.length)
-  let next = 0
-  await Promise.all(Array.from({length: workers}, async () => {
-    while (next < queue.length) {
-      const i = next++
-      const item = queue[i]!
-      try {
-        requireThat(item.isFile)
-        const stBefore = await fsp.lstat(item.absolute, {bigint: true})
-        requireThat(stBefore.isFile())
-        const markBefore = fingerprint(stBefore)
-        const fh = await fsp.open(item.absolute, openReadFlags)
-        let bytes: Buffer
-        let fileMark: string
-        try {
-          bytes = await readHandleExact(fh, stBefore.size)
-          const stAfter = await fh.stat({bigint: true})
-          requireThat(stAfter.isFile())
-          fileMark = fingerprint(stAfter)
-          requireThat(fileMark === markBefore)
-        } finally {
-          await fh.close()
-        }
-        const record = decode(item.folder, utf8.decode(bytes))
-        const digest = hash(bytes)
-        requireThat(pathOf(record) === item.path && record.project_id === projectId)
-        items[i] = { ok: true, path: item.path, entry: { record, digest }, fileMark }
-      } catch {
-        items[i] = { ok: false, path: item.path }
-      }
-    }
-  }))
+  return { items, queue }
+}
+
+type PreloadedScan = {
+  marks: Map<string, string>
+  items: Array<{ ok: true, path: string, entry: Entry, fileMark: string } | { ok: false, path: string }>
+}
+
+async function preloadRecords(root: string, projectId: string, db: DatabaseSync): Promise<PreloadedScan> {
+  const marks = directoryMarks(root)
+  const known = readKnownMarks(db)
+  const { items: listed, queue } = listRecords(root, known)
+  const items: PreloadedScan['items'] = listed.map(({ path }) => ({ ok: false, path }))
+  const slots: number[] = []
+  listed.forEach((item, i) => { if (item.regular) slots.push(i) })
+  await verifyFiles({
+    count: queue.length,
+    flags: openReadFlags,
+    path: i => queue[i]!.path,
+    known: i => queue[i]!.known,
+    readContent: () => true,
+    consume(i, bytes, fileMark) {
+      const { folder, path } = listed[slots[i]!]!
+      const record = decode(folder, utf8.decode(bytes))
+      const digest = hash(bytes)
+      requireThat(pathOf(record) === path && record.project_id === projectId)
+      items[slots[i]!] = { ok: true, path, entry: { record, digest }, fileMark }
+    },
+    // Also after consume, when the descriptor does not close.
+    recordError(i) { items[slots[i]!] = { ok: false, path: listed[slots[i]!]!.path } }
+  })
   return { marks, items }
 }
 
@@ -1367,7 +1440,7 @@ export function withReindexAsync<T>(
 ): Promise<T> {
   return withAsyncWrite(binding, async opened => {
     const sync = async () => {
-      const preloaded = await preloadRecords(opened.root, binding.project_id)
+      const preloaded = await preloadRecords(opened.root, binding.project_id, opened.db)
       opened.beginWrite(busyTimeoutMs)
       opened.applyPreloadedScan(true, preloaded)
     }
@@ -1397,6 +1470,12 @@ async function withAsyncWrite<T>(binding: Binding, run: (p: Project) => Promise<
   }
 }
 
+function projectFault(error: unknown, project?: Project) {
+  if (project?.published) return new Fault('INDEX_PENDING', 4, project.published)
+  if (error instanceof Fault) return error
+  return new Fault(isSqliteBusy(error) ? 'BUSY' : 'STORE_ERROR', 4)
+}
+
 export function withProject<T>(binding: Binding, action: (p: Project) => T, rebuild: Rescan = false,
   trace?: import('../diagnostics/timing.js').Timing, busyTimeoutMs = 2000): T {
   let project: Project | undefined
@@ -1412,10 +1491,32 @@ export function withProject<T>(binding: Binding, action: (p: Project) => T, rebu
     else commit()
     return result
   } catch (error) {
-    if (project?.published) throw new Fault('INDEX_PENDING', 4, project.published)
-    if (error instanceof Fault) throw error
-    if (isSqliteBusy(error)) throw new Fault('BUSY', 4)
-    throw new Fault('STORE_ERROR', 4)
+    throw projectFault(error, project)
+  } finally {
+    project?.close()
+  }
+}
+// The same request for a process that does nothing else: `prepare` reads ahead while the transaction is open.
+export async function withPreparedProject<T>(binding: Binding, prepare: (p: Project) => Promise<void>, action: (p: Project) => T,
+  trace?: Timing): Promise<T> {
+  let project: Project | undefined
+  try {
+    const open = () => new Project(binding)
+    const opened = project = trace ? trace.measure('open', open) : open()
+    const sync = () => opened.sync(false)
+    if (trace) trace.measure('reconcile', sync)
+    else sync()
+    const run = async () => {
+      await prepare(opened)
+      return action(opened)
+    }
+    const result = await (trace ? trace.measureAsync('service', run) : run())
+    const commit = () => opened.commit()
+    if (trace) trace.measure('commit', commit)
+    else commit()
+    return result
+  } catch (error) {
+    throw projectFault(error, project)
   } finally {
     project?.close()
   }
